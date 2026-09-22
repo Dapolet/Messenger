@@ -62,6 +62,7 @@ func NewRouter(d *Deps) http.Handler {
 			a.Get("/me", h.me)
 			a.Patch("/me", h.patchMe)
 			a.Get("/users/search", h.userSearch)
+			a.Get("/users/contacts", h.userContacts)
 			a.Get("/users/{id}", h.userGet)
 			a.Get("/auth/sessions", h.listSessions)
 			a.Post("/auth/sessions/{id}/revoke", h.revokeSession)

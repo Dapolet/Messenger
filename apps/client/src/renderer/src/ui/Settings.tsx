@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { User } from "@morse/shared"
 import {
   ApiError,
@@ -6,10 +6,12 @@ import {
   meFull,
   patchMe,
   revokeSession,
+  uploadFile,
   type Privacy,
   type SessionInfo,
 } from "../api"
 import { connStore, session, useStore } from "../stores"
+import { useAvatarUrl } from "../hooks"
 import { displayName } from "./helpers"
 import { Avatar } from "./Avatar"
 import * as I from "./icons"
@@ -57,6 +59,11 @@ export function SettingsView({
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [sessError, setSessError] = useState<string>()
   const [revoking, setRevoking] = useState<string>()
+
+  const avatarUrl = useAvatarUrl(user.avatarFileId)
+  const avatarInput = useRef<HTMLInputElement>(null)
+  const [avatarBusy, setAvatarBusy] = useState(false)
+  const [avatarError, setAvatarError] = useState<string>()
 
   useEffect(() => {
     let alive = true
@@ -143,6 +150,37 @@ export function SettingsView({
     onLogout()
   }
 
+  async function pickAvatar(e: React.ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setAvatarBusy(true)
+    setAvatarError(undefined)
+    try {
+      const uploaded = await uploadFile(file, "photo")
+      const r = await patchMe({ avatar_file_id: uploaded.id })
+      session.patch(r.user)
+    } catch (err) {
+      setAvatarError(err instanceof ApiError ? err.message : "avatar upload failed")
+    } finally {
+      setAvatarBusy(false)
+      e.target.value = ""
+    }
+  }
+
+  async function removeAvatar(): Promise<void> {
+    if (avatarBusy) return
+    setAvatarBusy(true)
+    setAvatarError(undefined)
+    try {
+      const r = await patchMe({ avatar_file_id: "" })
+      session.patch(r.user)
+    } catch {
+      setAvatarError("couldn't remove avatar")
+    } finally {
+      setAvatarBusy(false)
+    }
+  }
+
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-bg">
       <header className="flex items-center gap-3 border-b border-border px-4 py-3">
@@ -164,10 +202,37 @@ export function SettingsView({
           <section className="grid gap-4">
             <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">Profile</h3>
             <div className="flex items-center gap-3">
-              <Avatar name={displayName(user)} size="lg" />
-              <p className="text-sm text-muted">
-                Avatar uploads arrive with file attachments.
-              </p>
+              <Avatar name={displayName(user)} src={avatarUrl} online={false} size="lg" />
+              <div className="grid gap-1.5">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => avatarInput.current?.click()}
+                    disabled={avatarBusy}
+                    className="rounded-lg bg-elevated px-3 py-1.5 text-sm font-medium text-text transition hover:brightness-110 disabled:opacity-50"
+                  >
+                    {avatarBusy ? "Uploading…" : user.avatarFileId ? "Change photo" : "Upload photo"}
+                  </button>
+                  {user.avatarFileId && (
+                    <button
+                      type="button"
+                      onClick={() => void removeAvatar()}
+                      disabled={avatarBusy}
+                      className="rounded-lg px-3 py-1.5 text-sm font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                {avatarError && <p className="text-sm text-danger">{avatarError}</p>}
+                <input
+                  ref={avatarInput}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => void pickAvatar(e)}
+                />
+              </div>
             </div>
             <label className="grid gap-1.5 text-sm text-muted">
               Display name

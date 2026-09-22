@@ -169,6 +169,35 @@ func (db *DB) UpdateUserProfile(ctx context.Context, id, displayName, bio string
 	return scanUser(row)
 }
 
+// SetUserAvatar points the user's avatar at a files row, or clears it when
+// avatarFileID is nil. The caller validates existence/ownership/kind.
+func (db *DB) SetUserAvatar(ctx context.Context, id string, avatarFileID *string) (*User, error) {
+	row := db.Pool.QueryRow(ctx, `
+		update users set avatar_file_id = $2::uuid
+		where id = $1::uuid
+		returning `+userColumnsPlain, id, avatarFileID)
+	return scanUser(row)
+}
+
+// ListContacts returns every distinct user sharing a direct 1:1 conversation
+// with me, ordered by display name (see migration 0004).
+func (db *DB) ListContacts(ctx context.Context, id string) ([]*User, error) {
+	rows, err := db.Pool.Query(ctx, `select * from list_contacts($1::uuid)`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 // UpdateUserPrivacy sets a single key in the users.privacy jsonb document,
 // preserving any other keys.
 func (db *DB) UpdateUserPrivacy(ctx context.Context, id, key, value string) error {

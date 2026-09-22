@@ -1,0 +1,89 @@
+import { useEffect, useState } from "react"
+import type { User } from "@morse/shared"
+import { listContacts } from "../api"
+import { presenceStore, useStore } from "../stores"
+import { useAvatarUrl } from "../hooks"
+import { displayName } from "./helpers"
+import { Avatar } from "./Avatar"
+import * as I from "./icons"
+
+function ContactRow({
+  contact,
+  onMessage,
+}: {
+  contact: User
+  onMessage: (peerId: string) => void
+}) {
+  const avatar = useAvatarUrl(contact.avatarFileId)
+  const { map: presenceMap } = useStore(presenceStore)
+  const online = presenceMap[contact.id]?.online ?? false
+  return (
+    <button
+      onClick={() => onMessage(contact.id)}
+      className="flex w-full items-center gap-3 border-b border-border/60 px-4 py-3 text-left transition hover:bg-elevated/60"
+    >
+      <Avatar name={displayName(contact)} online={online} src={avatar} />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-medium text-text">{displayName(contact)}</div>
+        <div className="truncate text-xs text-muted">@{contact.username}</div>
+      </div>
+      <span className="shrink-0 text-muted">
+        <I.ChatIcon className="h-4 w-4" />
+      </span>
+    </button>
+  )
+}
+
+export function ContactsView({
+  onBack,
+  onMessage,
+}: {
+  onBack: () => void
+  onMessage: (peerId: string) => void
+}) {
+  const [contacts, setContacts] = useState<User[]>()
+  const [error, setError] = useState<string>()
+
+  useEffect(() => {
+    let alive = true
+    setContacts(undefined)
+    setError(undefined)
+    listContacts()
+      .then((c) => alive && setContacts(c))
+      .catch(() => alive && setError("Couldn't load your contacts"))
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  return (
+    <section className="flex h-full min-w-0 flex-1 flex-col bg-bg">
+      <header className="flex items-center gap-3 border-b border-border px-4 py-3">
+        <button
+          onClick={onBack}
+          className="-ml-1 rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
+          aria-label="Back to chats"
+        >
+          <I.BackIcon />
+        </button>
+        <div>
+          <h2 className="text-lg font-semibold text-text">Contacts</h2>
+          <p className="text-sm text-muted">People you have chatted with</p>
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {error && <p className="px-4 py-6 text-sm text-danger">{error}</p>}
+        {!contacts && !error && (
+          <p className="px-4 py-6 text-sm text-muted">Loading contacts…</p>
+        )}
+        {contacts && contacts.length === 0 && (
+          <div className="px-4 py-6 text-sm text-muted">
+            No contacts yet. Search for someone above to start a conversation.
+          </div>
+        )}
+        {contacts?.map((c) => <ContactRow key={c.id} contact={c} onMessage={onMessage} />)}
+      </div>
+    </section>
+  )
+}

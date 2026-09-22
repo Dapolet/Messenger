@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -226,10 +227,11 @@ func meJSON(u *store.User) map[string]any {
 
 func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		DisplayName *string `json:"display_name"`
-		Username    *string `json:"username"`
-		Bio         *string `json:"bio"`
-		Privacy     *struct {
+		DisplayName  *string `json:"display_name"`
+		Username     *string `json:"username"`
+		Bio          *string `json:"bio"`
+		AvatarFileID *string `json:"avatar_file_id"`
+		Privacy      *struct {
 			LastSeen *string `json:"last_seen"`
 		} `json:"privacy"`
 	}
@@ -244,6 +246,26 @@ func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Privacy != nil {
 		in.LastSeen = body.Privacy.LastSeen
+	}
+	if body.AvatarFileID != nil {
+		// "" clears the avatar; otherwise the file must exist, be owned by
+		// the caller, and be a photo before it can become a profile avatar.
+		if *body.AvatarFileID != "" {
+			if _, err := uuid.Parse(*body.AvatarFileID); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid avatar_file_id")
+				return
+			}
+			row, err := h.deps.Files.OwnedFile(r.Context(), h.userID(r), *body.AvatarFileID)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "avatar file not found or not owned")
+				return
+			}
+			if row.Kind != store.FileKindPhoto {
+				writeError(w, http.StatusBadRequest, "avatar must be a photo")
+				return
+			}
+		}
+		in.Avatar = body.AvatarFileID
 	}
 	_, err := h.deps.Users.UpdateProfile(r.Context(), h.userID(r), in)
 	switch {
@@ -291,6 +313,20 @@ func (h *Handlers) userGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, pbJSON(users.ToProto(u, u.ID == h.userID(r))))
+}
+
+// userContacts lists the caller's direct-chat peers (see migration 0004).
+func (h *Handlers) userContacts(w http.ResponseWriter, r *http.Request) {
+	users_, err := h.deps.Users.ListContacts(r.Context(), h.userID(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list contacts")
+		return
+	}
+	items := make([]json.RawMessage, 0, len(users_))
+	for _, u := range users_ {
+		items = append(items, pbJSON(u))
+	}
+	writeJSON(w, http.StatusOK, items)
 }
 
 // ---------------------------------------------------------------------------

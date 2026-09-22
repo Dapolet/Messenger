@@ -214,12 +214,14 @@ export async function patchMe(patch: {
   username?: string
   bio?: string
   privacy?: { last_seen?: string }
+  avatar_file_id?: string | null
 }): Promise<MeFull> {
   const body: Record<string, unknown> = {}
   if (patch.display_name !== undefined) body.display_name = patch.display_name
   if (patch.username !== undefined) body.username = patch.username
   if (patch.bio !== undefined) body.bio = patch.bio
   if (patch.privacy !== undefined) body.privacy = patch.privacy
+  if (patch.avatar_file_id !== undefined) body.avatar_file_id = patch.avatar_file_id
   const res = await request<MeRaw>("/v1/me", { method: "PATCH", body, auth: true })
   return {
     user: fromJson(UserSchema, res as never),
@@ -334,6 +336,11 @@ export async function searchUsers(q: string): Promise<User[]> {
 export async function userGet(id: string): Promise<User> {
   const res = await request<MeSchema>(`/v1/users/${encodeURIComponent(id)}`, { auth: true })
   return fromJson(UserSchema, res as never)
+}
+
+export async function listContacts(): Promise<User[]> {
+  const res = await request<{ [k: string]: unknown }[]>("/v1/users/contacts", { auth: true })
+  return res.map((u) => fromJson(UserSchema, u as never))
 }
 
 export interface MessagesPage {

@@ -3,6 +3,7 @@ import type { User } from "@morse/shared"
 import * as realtime from "./realtime"
 import { chats, chatsStore, session, sessionStore, useStore } from "./stores"
 import { ChatList } from "./ui/ChatList"
+import { ContactsView } from "./ui/Contacts"
 import { Conversation } from "./ui/Conversation"
 import { Login } from "./ui/Login"
 import { ProfileModal } from "./ui/Profile"
@@ -41,7 +42,7 @@ export function App() {
   return <Shell key={user!.id} user={user!} />
 }
 
-type MainView = "chat" | "settings"
+type MainView = "chat" | "contacts" | "settings"
 
 function Shell({ user }: { user: User }) {
   const [activeId, setActiveId] = useState<string>()
@@ -89,6 +90,8 @@ function Shell({ user }: { user: User }) {
 
       {view === "settings" ? (
         <SettingsView user={user} onBack={() => setView("chat")} onLogout={logout} />
+      ) : view === "contacts" ? (
+        <ContactsView onBack={() => setView("chat")} onMessage={openChat} />
       ) : active ? (
         <Conversation
           key={active.id}

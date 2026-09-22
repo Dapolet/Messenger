@@ -3,6 +3,7 @@ import type { User } from "@morse/shared"
 import { chats, chatsStore, connStore, presenceStore, typingStore, useStore } from "../stores"
 import * as realtime from "../realtime"
 import { displayName, fmtChatTime, msgText } from "./helpers"
+import { useAvatarUrl } from "../hooks"
 import { Avatar } from "./Avatar"
 import * as I from "./icons"
 import type { ChatItem } from "../stores"
@@ -25,9 +26,9 @@ export function ChatList({
 }: {
   activeId?: string
   user: User
-  view: "chat" | "settings"
+  view: "chat" | "contacts" | "settings"
   onSelect: (id: string) => void
-  onNav: (view: "chat" | "settings") => void
+  onNav: (view: "chat" | "contacts" | "settings") => void
   onLogout: () => void
   onSettings: () => void
 }) {
@@ -35,6 +36,7 @@ export function ChatList({
   const { map: presenceMap } = useStore(presenceStore)
   const { map: typingMap } = useStore(typingStore)
   const conn = useStore(connStore)
+  const selfAvatar = useAvatarUrl(user.avatarFileId)
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchDebounced, setSearchDebounced] = useState("")
   const debounceRef = useRef<number | undefined>(undefined)
@@ -64,7 +66,7 @@ export function ChatList({
   return (
     <aside className="flex h-full w-full flex-col border-r border-border bg-panel">
       <header className="flex items-center gap-2 border-b border-border px-4 py-3">
-        <Avatar name={displayName(user)} online={false} size="sm" />
+        <Avatar name={displayName(user)} src={selfAvatar} online={false} size="sm" />
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold text-text">{displayName(user)}</div>
           <div className="flex items-center gap-1.5 text-xs text-muted">
@@ -206,6 +208,15 @@ export function ChatList({
         >
           <I.ChatIcon className="h-5 w-5" />
           Chats
+        </button>
+        <button
+          onClick={() => onNav("contacts")}
+          className={`flex flex-1 items-center justify-center gap-2 py-3 text-sm font-medium transition ${
+            view === "contacts" ? "text-accent" : "text-muted hover:text-text"
+          }`}
+        >
+          <I.ContactsIcon className="h-5 w-5" />
+          Contacts
         </button>
         <button
           onClick={() => onNav("settings")}

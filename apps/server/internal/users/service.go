@@ -37,6 +37,20 @@ func (s *Service) Get(ctx context.Context, id string) (*store.User, error) {
 	return u, err
 }
 
+// ListContacts returns the caller's direct-chat peers as rpc.User protos
+// (is_self always false; avatars referenced but not resolved).
+func (s *Service) ListContacts(ctx context.Context, id string) ([]*rpc.User, error) {
+	rows, err := s.db.ListContacts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*rpc.User, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ToProto(r, false))
+	}
+	return out, nil
+}
+
 func (s *Service) Search(ctx context.Context, q string) ([]*rpc.User, error) {
 	rows, err := s.db.SearchUsers(ctx, q, 20)
 	if err != nil {
@@ -60,6 +74,10 @@ type UpdateIn struct {
 	Username    *string
 	Bio         *string
 	LastSeen    *string
+	// Avatar is a validated files row id; an empty string clears the avatar.
+	// Validation of ownership/kind happens in the HTTP layer (the users
+	// service has no files dependency).
+	Avatar *string
 }
 
 // validPrivacyChoice reports whether v is an acceptable privacy value.
@@ -117,6 +135,19 @@ func (s *Service) UpdateProfile(ctx context.Context, id string, in UpdateIn) (*r
 			return nil, err
 		}
 		u.Username = *in.Username
+	}
+
+	if in.Avatar != nil {
+		var av *string
+		if *in.Avatar != "" {
+			v := *in.Avatar
+			av = &v
+		}
+		updated, err := s.db.SetUserAvatar(ctx, id, av)
+		if err != nil {
+			return nil, err
+		}
+		u = updated
 	}
 	return ToProto(u, true), nil
 }
