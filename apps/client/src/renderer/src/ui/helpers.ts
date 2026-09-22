@@ -45,12 +45,12 @@ export function fmtChatTime(date?: Date): string {
   return date.toLocaleDateString(undefined, { day: "numeric", month: "short" })
 }
 
-/** Relative-ish last-seen label. */
+/** Relative-ish last-seen label; 0 means unknown or privacy-hidden. */
 export function fmtLastSeen(lastSeenAt: bigint): string {
-  if (lastSeenAt <= 0n) return "recently"
+  if (lastSeenAt <= 0n) return "offline"
   const date = new Date(Number(lastSeenAt))
   const diffMs = Date.now() - Number(lastSeenAt)
-  if (diffMs < 60_000) return "online"
+  if (diffMs < 60_000) return "last seen just now"
   if (diffMs < 3_600_000) return `last seen ${Math.floor(diffMs / 60_000)}m ago`
   if (diffMs < 86_400_000) {
     const diffH = Math.floor(diffMs / 3_600_000)

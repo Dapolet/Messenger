@@ -32,13 +32,13 @@ const LAST_SEEN_OPTIONS: { value: Privacy["last_seen"]; label: string }[] = [
   { value: "nobody", label: "Nobody" },
 ]
 
-export function SettingsModal({
+export function SettingsView({
   user,
-  onClose,
+  onBack,
   onLogout,
 }: {
   user: User
-  onClose: () => void
+  onBack: () => void
   onLogout: () => void
 }) {
   const conn = useStore(connStore)
@@ -144,28 +144,23 @@ export function SettingsModal({
   }
 
   return (
-    <div
-      className="absolute inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-panel p-6 shadow-2xl">
-        <div className="mb-5 flex items-start justify-between">
-          <div>
-            <h2 className="text-lg font-semibold text-text">Settings</h2>
-            <p className="text-sm text-muted">Signed in as {displayName(user)}</p>
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
-            aria-label="Close"
-          >
-            <I.CloseIcon />
-          </button>
+    <section className="flex h-full min-w-0 flex-1 flex-col bg-bg">
+      <header className="flex items-center gap-3 border-b border-border px-4 py-3">
+        <button
+          onClick={onBack}
+          className="-ml-1 rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
+          aria-label="Back to chats"
+        >
+          <I.BackIcon />
+        </button>
+        <div>
+          <h2 className="text-lg font-semibold text-text">Settings</h2>
+          <p className="text-sm text-muted">Signed in as {displayName(user)}</p>
         </div>
+      </header>
 
-        <form onSubmit={save} className="grid gap-5">
+      <div className="min-h-0 flex-1 overflow-y-auto p-6">
+        <form onSubmit={save} className="mx-auto grid max-w-md gap-5">
           <section className="grid gap-4">
             <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">Profile</h3>
             <div className="flex items-center gap-3">
@@ -316,6 +311,6 @@ export function SettingsModal({
           </div>
         </form>
       </div>
-    </div>
+    </section>
   )
 }

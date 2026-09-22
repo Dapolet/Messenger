@@ -178,6 +178,23 @@ func (db *DB) UpdateUserPrivacy(ctx context.Context, id, key, value string) erro
 	return err
 }
 
+// HasDirectChat reports whether the two users share a direct 1:1
+// conversation; it backs the "contacts" last-seen privacy tier.
+func (db *DB) HasDirectChat(ctx context.Context, a, b string) (bool, error) {
+	var ok bool
+	err := db.Pool.QueryRow(ctx, `
+		select exists(
+			select 1
+			from conversation_members ma
+			join conversation_members mb on mb.conversation_id = ma.conversation_id
+			join conversations cv on cv.id = ma.conversation_id
+			where cv.kind = 'direct'
+			  and ma.user_id = $1::uuid
+			  and mb.user_id = $2::uuid
+		)`, a, b).Scan(&ok)
+	return ok, err
+}
+
 func (db *DB) SetUsername(ctx context.Context, id, username string) error {
 	_, err := db.Pool.Exec(ctx, `update users set username = $2 where id = $1::uuid`, id, username)
 	var pgErr *pgconn.PgError

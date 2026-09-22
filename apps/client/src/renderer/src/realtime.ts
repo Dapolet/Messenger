@@ -180,7 +180,7 @@ function sendSyncQuery(): void {
   socket.syncQuery(cursors)
 }
 
-function subscribePeerPresence(): void {
+export function subscribePeerPresence(): void {
   const peers = chatsStore
     .get()
     .items.map((i) => i.peer?.id)

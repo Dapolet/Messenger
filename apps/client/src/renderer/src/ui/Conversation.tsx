@@ -19,10 +19,12 @@ export function Conversation({
   chat,
   user,
   onBack,
+  onOpenProfile,
 }: {
   chat: ChatItem
   user: User
   onBack: () => void
+  onOpenProfile: (peer: User) => void
 }) {
   const { items, loading, loadingOlder, hasMore, error } = useStore(messagesStore)
   const { map: presenceMap } = useStore(presenceStore)
@@ -139,13 +141,20 @@ export function Conversation({
         >
           <I.BackIcon />
         </button>
-        <Avatar name={peerName} online={presence?.online} size="sm" />
-        <div className="min-w-0">
-          <div className="truncate text-sm font-semibold text-text">{peerName}</div>
-          <div className={`truncate text-xs ${peerTyping ? "text-teal" : "text-muted"}`}>
-            {headerPresence}
+        <button
+          onClick={() => peer && onOpenProfile(peer)}
+          className="flex min-w-0 items-center gap-3 rounded-lg p-1 text-left transition hover:bg-elevated/60"
+          disabled={!peer}
+          aria-label={`View ${peerName}'s profile`}
+        >
+          <Avatar name={peerName} online={presence?.online} size="sm" />
+          <div className="min-w-0">
+            <div className="truncate text-sm font-semibold text-text">{peerName}</div>
+            <div className={`truncate text-xs ${peerTyping ? "text-teal" : "text-muted"}`}>
+              {headerPresence}
+            </div>
           </div>
-        </div>
+        </button>
       </header>
 
       <div

@@ -50,8 +50,14 @@ export const sessionStore = createStore<SessionState>({ phase: "loading" })
 
 export const session = {
   async restore(): Promise<void> {
-    const user = await api.restoreSession()
-    sessionStore.set(user ? { phase: "ready", user } : { phase: "anon" })
+    try {
+      const user = await api.restoreSession()
+      sessionStore.set(user ? { phase: "ready", user } : { phase: "anon" })
+    } catch (err) {
+      console.error("session restore failed", err)
+      api.clearTokens()
+      sessionStore.set({ phase: "anon" })
+    }
   },
   async login(destination: string, code: string): Promise<User> {
     const { user } = await api.verifyCode(destination, code)

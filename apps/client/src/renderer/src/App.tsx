@@ -5,7 +5,8 @@ import { chats, chatsStore, session, sessionStore, useStore } from "./stores"
 import { ChatList } from "./ui/ChatList"
 import { Conversation } from "./ui/Conversation"
 import { Login } from "./ui/Login"
-import { SettingsModal } from "./ui/Settings"
+import { ProfileModal } from "./ui/Profile"
+import { SettingsView } from "./ui/Settings"
 
 export function App() {
   const { phase, user } = useStore(sessionStore)
@@ -21,7 +22,7 @@ export function App() {
       realtime.stopRealtime()
       return
     }
-    void chats.load()
+    chats.load().then(() => realtime.subscribePeerPresence())
     realtime.startRealtime()
   }, [ready])
 
@@ -40,9 +41,12 @@ export function App() {
   return <Shell key={user!.id} user={user!} />
 }
 
+type MainView = "chat" | "settings"
+
 function Shell({ user }: { user: User }) {
   const [activeId, setActiveId] = useState<string>()
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [view, setView] = useState<MainView>("chat")
+  const [profilePeer, setProfilePeer] = useState<User>()
   const chatStore = useStore(chatsStore)
   const active = chatStore.items.find((i) => i.id === activeId)
 
@@ -50,24 +54,48 @@ function Shell({ user }: { user: User }) {
     session.logout()
   }
 
+  function openChat(peerId: string): void {
+    setView("chat")
+    setProfilePeer(undefined)
+    const existing = chatStore.items.find((i) => i.peer?.id === peerId)
+    if (existing) {
+      setActiveId(existing.id)
+      return
+    }
+    void chats.startDirect(peerId).then((dto) => {
+      if (dto) {
+        realtime.subscribePresence([peerId])
+        setActiveId(dto.id)
+      }
+    })
+  }
+
   return (
     <div className="relative flex h-screen w-full overflow-hidden bg-bg text-text">
       <div className="w-72 shrink-0 border-r border-border md:w-80">
         <ChatList
-          activeId={activeId}
+          activeId={view === "chat" ? activeId : undefined}
           user={user}
-          onSelect={setActiveId}
+          view={view}
+          onSelect={(id) => {
+            setView("chat")
+            setActiveId(id)
+          }}
+          onNav={setView}
           onLogout={logout}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onSettings={() => setView("settings")}
         />
       </div>
 
-      {active ? (
+      {view === "settings" ? (
+        <SettingsView user={user} onBack={() => setView("chat")} onLogout={logout} />
+      ) : active ? (
         <Conversation
           key={active.id}
           chat={active}
           user={user}
           onBack={() => setActiveId(undefined)}
+          onOpenProfile={setProfilePeer}
         />
       ) : (
         <main className="flex flex-1 items-center justify-center bg-bg">
@@ -81,12 +109,8 @@ function Shell({ user }: { user: User }) {
         </main>
       )}
 
-      {settingsOpen && (
-        <SettingsModal
-          user={user}
-          onClose={() => setSettingsOpen(false)}
-          onLogout={logout}
-        />
+      {profilePeer && (
+        <ProfileModal peer={profilePeer} onClose={() => setProfilePeer(undefined)} onMessage={openChat} />
       )}
     </div>
   )

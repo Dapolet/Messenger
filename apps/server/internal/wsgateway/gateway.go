@@ -2,6 +2,7 @@ package wsgateway
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net"
 	"net/http"
@@ -48,6 +49,17 @@ type Gateway struct {
 	ps     *redis.PubSub
 	subMu  sync.Mutex
 	subbed map[string]struct{}
+
+	privMu    sync.Mutex
+	privChats map[string]lastSeenEntry
+}
+
+// lastSeenEntry caches a privacy decision keyed by subject id (level) or
+// observer:subject (direct-chat relationship).
+type lastSeenEntry struct {
+	value     string
+	direct    bool
+	fetchedAt time.Time
 }
 
 // New wires the gateway with the service composition used by cmd/api.
@@ -58,19 +70,20 @@ func New(logger *slog.Logger, rdb *redis.Client, db *store.DB,
 	syncSvc *internalSync.Detector, usersSvc *users.Service,
 ) *Gateway {
 	return &Gateway{
-		logger:   logger,
-		rdb:      rdb,
-		db:       db,
-		metrics:  metrics,
-		auth:     authSvc,
-		chats:    chatsSvc,
-		messages: messagesSvc,
-		presence: presenceSvc,
-		typing:   typingSvc,
-		sync:     syncSvc,
-		users:    usersSvc,
-		clients:  make(map[*Client]struct{}),
-		subbed:   make(map[string]struct{}),
+		logger:    logger,
+		rdb:       rdb,
+		db:        db,
+		metrics:   metrics,
+		auth:      authSvc,
+		chats:     chatsSvc,
+		messages:  messagesSvc,
+		presence:  presenceSvc,
+		typing:    typingSvc,
+		sync:      syncSvc,
+		users:     usersSvc,
+		clients:   make(map[*Client]struct{}),
+		subbed:    make(map[string]struct{}),
+		privChats: make(map[string]lastSeenEntry),
 	}
 }
 
@@ -185,6 +198,7 @@ func (g *Gateway) HandleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		g.logger.Warn("ws: presence connect failed", "error", err)
 	}
+	g.logger.Info("ws: presence connect", "user", uid, "offline", offline)
 	if offline {
 		_ = g.publishUser(ctx, uid, presenceChanged(uid, true, time.Now().UnixMilli()))
 	}
@@ -197,7 +211,8 @@ func (g *Gateway) register(c *Client) {
 }
 
 // unregister tears the client out of the local set and mirrors the node-side
-// side-effects (typing/presence) of a disconnect.
+// side-effects (typing/presence) of a disconnect. c.ctx is already cancelled
+// here, so the side-effects run on a fresh background context.
 func (g *Gateway) unregister(c *Client) {
 	g.mu.Lock()
 	if _, ok := g.clients[c]; !ok {
@@ -211,15 +226,20 @@ func (g *Gateway) unregister(c *Client) {
 	c.cancel()
 	g.logger.Info("ws disconnected", "user", c.userID, "session", c.sessionID)
 
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 	for chatID := range c.chatIDs {
-		_ = g.typing.ClearAll(c.ctx, chatID)
+		_ = g.typing.ClearAll(ctx, chatID)
 	}
-	offline, err := g.presence.Disconnect(c.ctx, c.userID, time.Now().UnixMilli())
+	offline, err := g.presence.Disconnect(ctx, c.userID, time.Now().UnixMilli())
 	if err != nil {
 		g.logger.Warn("ws: presence disconnect failed", "error", err)
 	}
 	if offline {
-		_ = g.publishUser(c.ctx, c.userID, presenceChanged(c.userID, false, time.Now().UnixMilli()))
+		g.logger.Info("ws: presence offline", "user", c.userID)
+		if err := g.publishUser(ctx, c.userID, presenceChanged(c.userID, false, time.Now().UnixMilli())); err != nil {
+			g.logger.Warn("ws: presence publish failed", "error", err)
+		}
 	}
 }
 
@@ -289,23 +309,104 @@ func (g *Gateway) pubsubLoop() {
 // route delivers a fan-out envelope to every local socket entitled to it.
 func (g *Gateway) route(kind ChannelKind, id string, env *rpc.ServerEnvelope) {
 	g.mu.RLock()
-	defer g.mu.RUnlock()
+	var chatTargets, sessionTargets, presenceTargets []*Client
 	for c := range g.clients {
 		switch kind {
 		case ChannelChat:
 			if _, ok := c.chatIDs[id]; ok {
-				c.sendEnvelope(env)
+				chatTargets = append(chatTargets, c)
 			}
 		case ChannelUser:
-			if c.userID == id {
-				c.sendEnvelope(env)
+			if _, ok := c.presenceSubs[id]; ok || c.userID == id {
+				presenceTargets = append(presenceTargets, c)
 			}
 		case ChannelSession:
 			if c.sessionID == id {
-				c.sendEnvelope(env)
+				sessionTargets = append(sessionTargets, c)
 			}
 		}
 	}
+	g.mu.RUnlock()
+
+	for _, c := range chatTargets {
+		c.sendEnvelope(env)
+	}
+	for _, c := range sessionTargets {
+		c.sendEnvelope(env)
+	}
+	for _, c := range presenceTargets {
+		// Last-seen payloads respect the subject's own privacy tier, applied
+		// per observer (the "contacts" tier keys off a shared direct chat).
+		c.sendEnvelope(g.maskPresence(c.ctx, c.userID, env))
+	}
+}
+
+// maskPresence rewrites a PresenceChanged fan-out envelope to drop the
+// subject's last-seen timestamp when the observer isn't entitled to it.
+// Online state is always visible.
+func (g *Gateway) maskPresence(ctx context.Context, observerID string, env *rpc.ServerEnvelope) *rpc.ServerEnvelope {
+	pc := env.GetPresenceChanged()
+	if pc == nil || pc.GetPresence().GetOnline() {
+		return env
+	}
+	subjectID := pc.GetUserId()
+	if observerID == subjectID || observerID == "" || g.lastSeenVisible(ctx, observerID, subjectID) {
+		return env
+	}
+	return &rpc.ServerEnvelope{
+		Msg: &rpc.ServerEnvelope_PresenceChanged{PresenceChanged: &rpc.PresenceChanged{
+			UserId: subjectID,
+			Presence: &rpc.Presence{
+				Online:     false,
+				LastSeenAt: 0,
+			},
+		}},
+	}
+}
+
+// lastSeenVisible resolves the subject's stored privacy tier against the
+// observer, caching both the tier and the relationship lookup briefly.
+func (g *Gateway) lastSeenVisible(ctx context.Context, observerID, subjectID string) bool {
+	switch g.lastSeenLevel(ctx, subjectID) {
+	case "", "everyone":
+		return true
+	case "nobody":
+		return false
+	}
+	return g.hasDirectChat(ctx, observerID, subjectID)
+}
+
+func (g *Gateway) lastSeenLevel(ctx context.Context, subjectID string) string {
+	u, err := g.users.Get(ctx, subjectID)
+	if err != nil {
+		return "everyone"
+	}
+	var p struct {
+		LastSeen string `json:"last_seen"`
+	}
+	if len(u.Privacy) > 0 {
+		_ = json.Unmarshal(u.Privacy, &p)
+	}
+	return p.LastSeen
+}
+
+func (g *Gateway) hasDirectChat(ctx context.Context, observerID, subjectID string) bool {
+	key := observerID + ":" + subjectID
+	g.privMu.Lock()
+	if e, ok := g.privChats[key]; ok && time.Since(e.fetchedAt) < time.Minute {
+		g.privMu.Unlock()
+		return e.direct
+	}
+	g.privMu.Unlock()
+
+	ok, err := g.db.HasDirectChat(ctx, observerID, subjectID)
+	if err != nil {
+		return true
+	}
+	g.privMu.Lock()
+	g.privChats[key] = lastSeenEntry{direct: ok, fetchedAt: time.Now()}
+	g.privMu.Unlock()
+	return ok
 }
 
 // LocalUsers returns the distinct users connected to this node (for metrics).

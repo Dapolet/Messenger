@@ -96,10 +96,12 @@ async function request<T>(
   const headers: Record<string, string> = {}
   if (init?.body !== undefined) headers["Content-Type"] = "application/json"
   if (init?.auth && accessToken) headers["Authorization"] = `Bearer ${accessToken}`
+  const signal = "timeout" in AbortSignal ? AbortSignal.timeout(10_000) : undefined
   const res = await fetch(`${BASE}${path}`, {
     method: init?.method ?? "GET",
     headers,
     body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+    signal,
   })
   if (res.status === 401 && init?.auth && !retried) {
     const ok = await tryRefresh()
@@ -320,6 +322,11 @@ export async function searchUsers(q: string): Promise<User[]> {
     auth: true,
   })
   return res.map((u) => fromJson(UserSchema, u as never))
+}
+
+export async function userGet(id: string): Promise<User> {
+  const res = await request<MeSchema>(`/v1/users/${encodeURIComponent(id)}`, { auth: true })
+  return fromJson(UserSchema, res as never)
 }
 
 export interface MessagesPage {

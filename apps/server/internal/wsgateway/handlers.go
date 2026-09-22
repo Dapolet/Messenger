@@ -188,13 +188,18 @@ func (g *Gateway) handleTyping(c *Client, req *rpc.Typing) {
 }
 
 func (g *Gateway) handlePresenceSubscribe(c *Client, reqID string, req *rpc.PresenceSubscribe) {
+	g.logger.Info("ws: presence subscribe", "user", c.userID, "ids", req.GetUserIds())
 	items := make([]*rpc.PresenceChanged, 0, len(req.UserIds))
 	for _, uid := range req.UserIds {
 		if uid == "" || uid == c.userID {
 			continue
 		}
+		g.mu.Lock()
 		c.presenceSubs[uid] = struct{}{}
-		items = append(items, g.snapshot(c.ctx, uid))
+		g.mu.Unlock()
+		// Follow the subject's channel so other nodes' transitions reach us.
+		g.ensureSubscribed(c.ctx, userChannel(uid))
+		items = append(items, g.snapshot(c.ctx, c.userID, uid))
 	}
 	if len(items) > 0 {
 		c.sendEnvelope(&rpc.ServerEnvelope{
@@ -209,7 +214,7 @@ func (g *Gateway) handlePresenceGet(c *Client, reqID string, req *rpc.PresenceGe
 		if uid == "" {
 			continue
 		}
-		items = append(items, g.snapshot(c.ctx, uid))
+		items = append(items, g.snapshot(c.ctx, c.userID, uid))
 	}
 	if len(items) > 0 {
 		c.sendEnvelope(&rpc.ServerEnvelope{
@@ -219,14 +224,19 @@ func (g *Gateway) handlePresenceGet(c *Client, reqID string, req *rpc.PresenceGe
 	}
 }
 
-func (g *Gateway) snapshot(ctx context.Context, uid string) *rpc.PresenceChanged {
+func (g *Gateway) snapshot(ctx context.Context, observerID, uid string) *rpc.PresenceChanged {
 	st, err := g.presence.Get(ctx, uid)
 	if err != nil {
 		return &rpc.PresenceChanged{UserId: uid, Presence: &rpc.Presence{}}
 	}
+	online := st.Online
+	lastSeen := st.LastSeenAt
+	if !online && !g.lastSeenVisible(ctx, observerID, uid) {
+		lastSeen = 0
+	}
 	return &rpc.PresenceChanged{
 		UserId:   uid,
-		Presence: &rpc.Presence{Online: st.Online, LastSeenAt: uint64(st.LastSeenAt)},
+		Presence: &rpc.Presence{Online: online, LastSeenAt: uint64(lastSeen)},
 	}
 }
 

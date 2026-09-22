@@ -19081,10 +19081,12 @@ async function request(path, init, retried = false) {
   const headers = {};
   if (init?.body !== void 0) headers["Content-Type"] = "application/json";
   if (init?.auth && accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
+  const signal = "timeout" in AbortSignal ? AbortSignal.timeout(1e4) : void 0;
   const res = await fetch(`${BASE}${path}`, {
     method: init?.method ?? "GET",
     headers,
-    body: init?.body !== void 0 ? JSON.stringify(init.body) : void 0
+    body: init?.body !== void 0 ? JSON.stringify(init.body) : void 0,
+    signal
   });
   if (res.status === 401 && init?.auth && !retried) {
     const ok = await tryRefresh();
@@ -19205,6 +19207,10 @@ async function searchUsers(q) {
     auth: true
   });
   return res.map((u) => fromJson(UserSchema, u));
+}
+async function userGet(id) {
+  const res = await request(`/v1/users/${encodeURIComponent(id)}`, { auth: true });
+  return fromJson(UserSchema, res);
 }
 async function chatMessages(chatId, beforeSeq = 18446744073709551615n, limit = 50) {
   const raw = await request(
@@ -19446,8 +19452,14 @@ function useStore(store) {
 const sessionStore = createStore({ phase: "loading" });
 const session = {
   async restore() {
-    const user = await restoreSession();
-    sessionStore.set(user ? { phase: "ready", user } : { phase: "anon" });
+    try {
+      const user = await restoreSession();
+      sessionStore.set(user ? { phase: "ready", user } : { phase: "anon" });
+    } catch (err) {
+      console.error("session restore failed", err);
+      clearTokens();
+      sessionStore.set({ phase: "anon" });
+    }
   },
   async login(destination, code) {
     const { user } = await verifyCode(destination, code);
@@ -19996,10 +20008,10 @@ function fmtChatTime(date) {
   return date.toLocaleDateString(void 0, { day: "numeric", month: "short" });
 }
 function fmtLastSeen(lastSeenAt) {
-  if (lastSeenAt <= 0n) return "recently";
+  if (lastSeenAt <= 0n) return "offline";
   const date = new Date(Number(lastSeenAt));
   const diffMs = Date.now() - Number(lastSeenAt);
-  if (diffMs < 6e4) return "online";
+  if (diffMs < 6e4) return "last seen just now";
   if (diffMs < 36e5) return `last seen ${Math.floor(diffMs / 6e4)}m ago`;
   if (diffMs < 864e5) {
     const diffH = Math.floor(diffMs / 36e5);
@@ -20116,6 +20128,15 @@ const EditIcon = ({ className }) => /* @__PURE__ */ jsxRuntimeExports.jsx(Svg, {
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5Z" }),
   /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "m15 5 4 4" })
 ] }) });
+const ChatIcon = ({ className }) => /* @__PURE__ */ jsxRuntimeExports.jsx(Svg, { className, children: /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M8 9h8" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M8 13h5" })
+] }) });
+const GearIcon = ({ className }) => /* @__PURE__ */ jsxRuntimeExports.jsx(Svg, { className, children: /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+  /* @__PURE__ */ jsxRuntimeExports.jsx("circle", { cx: "12", cy: "12", r: "3" }),
+  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" })
+] }) });
 function chatLastTime(chat) {
   if (chat.lastMessageAt) return chat.lastMessageAt;
   if (chat.lastMessage && chat.lastMessage.createdAt !== void 0)
@@ -20125,9 +20146,11 @@ function chatLastTime(chat) {
 function ChatList({
   activeId,
   user,
+  view,
   onSelect,
+  onNav,
   onLogout,
-  onOpenSettings
+  onSettings
 }) {
   const { items, loading, error, search, searchQuery } = useStore(chatsStore);
   const { map: presenceMap } = useStore(presenceStore);
@@ -20185,7 +20208,7 @@ function ChatList({
           {
             onClick: () => {
               setMenuOpen(false);
-              onOpenSettings();
+              onSettings();
             },
             className: "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-text hover:bg-bg",
             children: [
@@ -20273,13 +20296,38 @@ function ChatList({
           chat.id
         );
       })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("footer", { className: "flex border-t border-border", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "button",
+        {
+          onClick: () => onNav("chat"),
+          className: `flex flex-1 items-center justify-center gap-2 py-3 text-sm font-medium transition ${view === "chat" ? "text-accent" : "text-muted hover:text-text"}`,
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx(ChatIcon, { className: "h-5 w-5" }),
+            "Chats"
+          ]
+        }
+      ),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "button",
+        {
+          onClick: () => onNav("settings"),
+          className: `flex flex-1 items-center justify-center gap-2 py-3 text-sm font-medium transition ${view === "settings" ? "text-accent" : "text-muted hover:text-text"}`,
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx(GearIcon, { className: "h-5 w-5" }),
+            "Settings"
+          ]
+        }
+      )
     ] })
   ] });
 }
 function Conversation({
   chat,
   user,
-  onBack
+  onBack,
+  onOpenProfile
 }) {
   const { items, loading, loadingOlder, hasMore, error } = useStore(messagesStore);
   const { map: presenceMap } = useStore(presenceStore);
@@ -20379,11 +20427,22 @@ function Conversation({
           children: /* @__PURE__ */ jsxRuntimeExports.jsx(BackIcon, {})
         }
       ),
-      /* @__PURE__ */ jsxRuntimeExports.jsx(Avatar, { name: peerName, online: presence2?.online, size: "sm" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "min-w-0", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "truncate text-sm font-semibold text-text", children: peerName }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: `truncate text-xs ${peerTyping ? "text-teal" : "text-muted"}`, children: headerPresence })
-      ] })
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "button",
+        {
+          onClick: () => peer && onOpenProfile(peer),
+          className: "flex min-w-0 items-center gap-3 rounded-lg p-1 text-left transition hover:bg-elevated/60",
+          disabled: !peer,
+          "aria-label": `View ${peerName}'s profile`,
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx(Avatar, { name: peerName, online: presence2?.online, size: "sm" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "min-w-0", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "truncate text-sm font-semibold text-text", children: peerName }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: `truncate text-xs ${peerTyping ? "text-teal" : "text-muted"}`, children: headerPresence })
+            ] })
+          ]
+        }
+      )
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs(
       "div",
@@ -20629,6 +20688,84 @@ function Login({ onDone }) {
     ] })
   ] }) });
 }
+function ProfileModal({
+  peer,
+  onClose,
+  onMessage
+}) {
+  const { map: presenceMap } = useStore(presenceStore);
+  const [profile, setProfile] = reactExports.useState(peer);
+  reactExports.useEffect(() => {
+    let alive = true;
+    subscribePresence([peer.id]);
+    userGet(peer.id).then((u) => alive && setProfile(u)).catch(() => void 0);
+    return () => {
+      alive = false;
+    };
+  }, [peer.id]);
+  const presence2 = presenceMap[peer.id];
+  const online = presence2?.online === true || profile.presence?.online === true;
+  const status = online ? "online" : fmtLastSeen(presence2?.lastSeenAt ?? 0n);
+  return /* @__PURE__ */ jsxRuntimeExports.jsx(
+    "div",
+    {
+      className: "absolute inset-0 z-40 flex items-center justify-center bg-black/50 p-4",
+      onMouseDown: (e) => {
+        if (e.target === e.currentTarget) onClose();
+      },
+      children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "w-full max-w-sm overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-start justify-between border-b border-border px-5 py-4", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-lg font-semibold text-text", children: "Profile" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "button",
+            {
+              onClick: onClose,
+              className: "rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text",
+              "aria-label": "Close",
+              children: /* @__PURE__ */ jsxRuntimeExports.jsx(CloseIcon, {})
+            }
+          )
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-col items-center gap-3 px-6 py-6 text-center", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx(Avatar, { name: displayName(profile), online: presence2?.online, size: "lg" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "text-lg font-semibold text-text", children: displayName(profile) }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "text-sm text-muted", children: [
+              "@",
+              profile.username
+            ] })
+          ] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "text-xs text-muted", children: status })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "border-t border-border px-6 py-4", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "mb-1 text-xs font-semibold uppercase tracking-wide text-muted", children: "Bio" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "whitespace-pre-wrap break-words text-sm text-text", children: profile.bio ? profile.bio : "No bio yet." })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex justify-end gap-2 border-t border-border px-6 py-4", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "button",
+            {
+              onClick: onClose,
+              className: "rounded-lg px-4 py-2 text-sm text-muted transition hover:bg-elevated hover:text-text",
+              children: "Close"
+            }
+          ),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs(
+            "button",
+            {
+              onClick: () => onMessage(peer.id),
+              className: "flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-ink transition hover:brightness-110",
+              children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx(SendIcon, { className: "h-4 w-4" }),
+                " Message"
+              ]
+            }
+          )
+        ] })
+      ] })
+    }
+  );
+}
 function fmtAgo(iso) {
   const then = new Date(iso).getTime();
   if (Number.isNaN(then)) return "unknown";
@@ -20645,9 +20782,9 @@ const LAST_SEEN_OPTIONS = [
   { value: "contacts", label: "My contacts" },
   { value: "nobody", label: "Nobody" }
 ];
-function SettingsModal({
+function SettingsView({
   user,
-  onClose,
+  onBack,
   onLogout
 }) {
   const conn2 = useStore(connStore);
@@ -20739,175 +20876,166 @@ function SettingsModal({
   function logout() {
     onLogout();
   }
-  return /* @__PURE__ */ jsxRuntimeExports.jsx(
-    "div",
-    {
-      className: "absolute inset-0 z-40 flex items-center justify-center bg-black/50 p-4",
-      onMouseDown: (e) => {
-        if (e.target === e.currentTarget) onClose();
-      },
-      children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-panel p-6 shadow-2xl", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "mb-5 flex items-start justify-between", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-lg font-semibold text-text", children: "Settings" }),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "text-sm text-muted", children: [
-              "Signed in as ",
-              displayName(user)
-            ] })
-          ] }),
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "flex h-full min-w-0 flex-1 flex-col bg-bg", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "flex items-center gap-3 border-b border-border px-4 py-3", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "button",
+        {
+          onClick: onBack,
+          className: "-ml-1 rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text",
+          "aria-label": "Back to chats",
+          children: /* @__PURE__ */ jsxRuntimeExports.jsx(BackIcon, {})
+        }
+      ),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-lg font-semibold text-text", children: "Settings" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "text-sm text-muted", children: [
+          "Signed in as ",
+          displayName(user)
+        ] })
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "min-h-0 flex-1 overflow-y-auto p-6", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("form", { onSubmit: save, className: "mx-auto grid max-w-md gap-5", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "grid gap-4", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-sm font-semibold uppercase tracking-wide text-muted", children: "Profile" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-3", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx(Avatar, { name: displayName(user), size: "lg" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-muted", children: "Avatar uploads arrive with file attachments." })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
+          "Display name",
           /* @__PURE__ */ jsxRuntimeExports.jsx(
-            "button",
+            "input",
             {
-              onClick: onClose,
-              className: "rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text",
-              "aria-label": "Close",
-              children: /* @__PURE__ */ jsxRuntimeExports.jsx(CloseIcon, {})
+              value: displayNameVal,
+              onChange: (e) => setDisplayName(e.target.value),
+              className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
             }
           )
         ] }),
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("form", { onSubmit: save, className: "grid gap-5", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "grid gap-4", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-sm font-semibold uppercase tracking-wide text-muted", children: "Profile" }),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-3", children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx(Avatar, { name: displayName(user), size: "lg" }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-muted", children: "Avatar uploads arrive with file attachments." })
-            ] }),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
-              "Display name",
-              /* @__PURE__ */ jsxRuntimeExports.jsx(
-                "input",
-                {
-                  value: displayNameVal,
-                  onChange: (e) => setDisplayName(e.target.value),
-                  className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-                }
-              )
-            ] }),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
-              "Username",
-              /* @__PURE__ */ jsxRuntimeExports.jsx(
-                "input",
-                {
-                  value: username,
-                  onChange: (e) => setUsername(e.target.value.replace(/\s/g, "")),
-                  className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-                }
-              )
-            ] }),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
-              "Bio",
-              /* @__PURE__ */ jsxRuntimeExports.jsx(
-                "textarea",
-                {
-                  rows: 3,
-                  value: bio,
-                  onChange: (e) => setBio(e.target.value.slice(0, 160)),
-                  className: "resize-none rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-                }
-              )
-            ] }),
-            saved && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-teal", children: "Saved." }),
-            error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger", children: error })
-          ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "grid gap-3 border-t border-border pt-4", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-sm font-semibold uppercase tracking-wide text-muted", children: "Privacy" }),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
-              "Who can see when I was last online",
-              /* @__PURE__ */ jsxRuntimeExports.jsx(
-                "select",
-                {
-                  value: privacy.last_seen,
-                  disabled: privSaving,
-                  onChange: (e) => void savePrivacy(e.target.value),
-                  className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent",
-                  children: LAST_SEEN_OPTIONS.map((o) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: o.value, children: o.label }, o.value))
-                }
-              )
-            ] }),
-            privSaved && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-teal", children: "Privacy saved." }),
-            privError && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-danger", children: privError })
-          ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "grid gap-3 border-t border-border pt-4", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-baseline justify-between", children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-sm font-semibold uppercase tracking-wide text-muted", children: "Devices" }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx(
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
+          "Username",
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "input",
+            {
+              value: username,
+              onChange: (e) => setUsername(e.target.value.replace(/\s/g, "")),
+              className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
+            }
+          )
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
+          "Bio",
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "textarea",
+            {
+              rows: 3,
+              value: bio,
+              onChange: (e) => setBio(e.target.value.slice(0, 160)),
+              className: "resize-none rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
+            }
+          )
+        ] }),
+        saved && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-teal", children: "Saved." }),
+        error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger", children: error })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "grid gap-3 border-t border-border pt-4", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-sm font-semibold uppercase tracking-wide text-muted", children: "Privacy" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
+          "Who can see when I was last online",
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "select",
+            {
+              value: privacy.last_seen,
+              disabled: privSaving,
+              onChange: (e) => void savePrivacy(e.target.value),
+              className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent",
+              children: LAST_SEEN_OPTIONS.map((o) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: o.value, children: o.label }, o.value))
+            }
+          )
+        ] }),
+        privSaved && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-teal", children: "Privacy saved." }),
+        privError && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-danger", children: privError })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "grid gap-3 border-t border-border pt-4", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-baseline justify-between", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-sm font-semibold uppercase tracking-wide text-muted", children: "Devices" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "button",
+            {
+              type: "button",
+              onClick: () => loadSessions().catch(
+                () => setSessError("Couldn't load your sessions")
+              ),
+              className: "text-xs font-medium text-accent transition hover:brightness-110",
+              children: "Refresh"
+            }
+          )
+        ] }),
+        sessions.length === 0 && !sessError && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-muted", children: "Loading sessions…" }),
+        sessError && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-danger", children: sessError }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "grid gap-2", children: sessions.map((s) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          "li",
+          {
+            className: "flex items-center gap-3 rounded-lg border border-border bg-bg px-3 py-2",
+            children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "min-w-0 flex-1", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "truncate text-sm text-text", children: [
+                  s.device_name,
+                  s.is_current && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "ml-2 rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent", children: "this device" })
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "truncate text-xs text-muted", children: s.is_revoked ? "Signed out" : `${s.platform} · last active ${fmtAgo(s.last_seen_at)}` })
+              ] }),
+              !s.is_revoked && /* @__PURE__ */ jsxRuntimeExports.jsx(
                 "button",
                 {
                   type: "button",
-                  onClick: () => loadSessions().catch(
-                    () => setSessError("Couldn't load your sessions")
-                  ),
-                  className: "text-xs font-medium text-accent transition hover:brightness-110",
-                  children: "Refresh"
+                  disabled: revoking === s.id,
+                  onClick: () => void revoke(s),
+                  className: "shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50",
+                  children: "Sign out"
                 }
               )
-            ] }),
-            sessions.length === 0 && !sessError && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-muted", children: "Loading sessions…" }),
-            sessError && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-danger", children: sessError }),
-            /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "grid gap-2", children: sessions.map((s) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
-              "li",
-              {
-                className: "flex items-center gap-3 rounded-lg border border-border bg-bg px-3 py-2",
-                children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "min-w-0 flex-1", children: [
-                    /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "truncate text-sm text-text", children: [
-                      s.device_name,
-                      s.is_current && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "ml-2 rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent", children: "this device" })
-                    ] }),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "truncate text-xs text-muted", children: s.is_revoked ? "Signed out" : `${s.platform} · last active ${fmtAgo(s.last_seen_at)}` })
-                  ] }),
-                  !s.is_revoked && /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    "button",
-                    {
-                      type: "button",
-                      disabled: revoking === s.id,
-                      onClick: () => void revoke(s),
-                      className: "shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50",
-                      children: "Sign out"
-                    }
-                  )
-                ]
-              },
-              s.id
-            )) })
-          ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-2 text-sm text-muted", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              "span",
-              {
-                className: `inline-block h-2 w-2 rounded-full ${conn2.phase === "online" ? "bg-emerald-500" : conn2.phase === "connecting" ? "bg-amber-400 animate-pulse" : "bg-danger"}`
-              }
-            ),
-            "Connection: ",
-            conn2.phase
-          ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-3 border-t border-border pt-4", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-              "button",
-              {
-                type: "button",
-                onClick: logout,
-                className: "flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-danger transition hover:bg-danger/10",
-                children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(LogoutIcon, { className: "h-4 w-4" }),
-                  " Sign out"
-                ]
-              }
-            ),
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              "button",
-              {
-                type: "submit",
-                disabled: saving,
-                className: "ml-auto rounded-lg bg-accent px-4 py-2 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50",
-                children: saving ? "Saving…" : "Save profile"
-              }
-            )
-          ] })
-        ] })
+            ]
+          },
+          s.id
+        )) })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-2 text-sm text-muted", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(
+          "span",
+          {
+            className: `inline-block h-2 w-2 rounded-full ${conn2.phase === "online" ? "bg-emerald-500" : conn2.phase === "connecting" ? "bg-amber-400 animate-pulse" : "bg-danger"}`
+          }
+        ),
+        "Connection: ",
+        conn2.phase
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-3 border-t border-border pt-4", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          "button",
+          {
+            type: "button",
+            onClick: logout,
+            className: "flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-danger transition hover:bg-danger/10",
+            children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx(LogoutIcon, { className: "h-4 w-4" }),
+              " Sign out"
+            ]
+          }
+        ),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(
+          "button",
+          {
+            type: "submit",
+            disabled: saving,
+            className: "ml-auto rounded-lg bg-accent px-4 py-2 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50",
+            children: saving ? "Saving…" : "Save profile"
+          }
+        )
       ] })
-    }
-  );
+    ] }) })
+  ] });
 }
 function App() {
   const { phase, user } = useStore(sessionStore);
@@ -20920,7 +21048,7 @@ function App() {
       stopRealtime();
       return;
     }
-    void chats.load();
+    chats.load().then(() => subscribePeerPresence());
     startRealtime();
   }, [ready]);
   reactExports.useEffect(() => () => stopRealtime(), []);
@@ -20934,29 +21062,51 @@ function App() {
 }
 function Shell({ user }) {
   const [activeId, setActiveId] = reactExports.useState();
-  const [settingsOpen, setSettingsOpen] = reactExports.useState(false);
+  const [view, setView] = reactExports.useState("chat");
+  const [profilePeer, setProfilePeer] = reactExports.useState();
   const chatStore = useStore(chatsStore);
   const active = chatStore.items.find((i) => i.id === activeId);
   function logout() {
     session.logout();
   }
+  function openChat(peerId) {
+    setView("chat");
+    setProfilePeer(void 0);
+    const existing = chatStore.items.find((i) => i.peer?.id === peerId);
+    if (existing) {
+      setActiveId(existing.id);
+      return;
+    }
+    void chats.startDirect(peerId).then((dto) => {
+      if (dto) {
+        subscribePresence([peerId]);
+        setActiveId(dto.id);
+      }
+    });
+  }
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "relative flex h-screen w-full overflow-hidden bg-bg text-text", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-72 shrink-0 border-r border-border md:w-80", children: /* @__PURE__ */ jsxRuntimeExports.jsx(
       ChatList,
       {
-        activeId,
+        activeId: view === "chat" ? activeId : void 0,
         user,
-        onSelect: setActiveId,
+        view,
+        onSelect: (id) => {
+          setView("chat");
+          setActiveId(id);
+        },
+        onNav: setView,
         onLogout: logout,
-        onOpenSettings: () => setSettingsOpen(true)
+        onSettings: () => setView("settings")
       }
     ) }),
-    active ? /* @__PURE__ */ jsxRuntimeExports.jsx(
+    view === "settings" ? /* @__PURE__ */ jsxRuntimeExports.jsx(SettingsView, { user, onBack: () => setView("chat"), onLogout: logout }) : active ? /* @__PURE__ */ jsxRuntimeExports.jsx(
       Conversation,
       {
         chat: active,
         user,
-        onBack: () => setActiveId(void 0)
+        onBack: () => setActiveId(void 0),
+        onOpenProfile: setProfilePeer
       },
       active.id
     ) : /* @__PURE__ */ jsxRuntimeExports.jsx("main", { className: "flex flex-1 items-center justify-center bg-bg", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "text-center", children: [
@@ -20964,14 +21114,7 @@ function Shell({ user }) {
       /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-medium text-text", children: "Morse" }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-muted", children: "Pick a chat or search for someone to talk to." })
     ] }) }),
-    settingsOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(
-      SettingsModal,
-      {
-        user,
-        onClose: () => setSettingsOpen(false),
-        onLogout: logout
-      }
-    )
+    profilePeer && /* @__PURE__ */ jsxRuntimeExports.jsx(ProfileModal, { peer: profilePeer, onClose: () => setProfilePeer(void 0), onMessage: openChat })
   ] });
 }
 const root = document.querySelector("#app");

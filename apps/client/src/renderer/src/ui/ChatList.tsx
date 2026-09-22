@@ -17,15 +17,19 @@ function chatLastTime(chat: ChatItem): Date | undefined {
 export function ChatList({
   activeId,
   user,
+  view,
   onSelect,
+  onNav,
   onLogout,
-  onOpenSettings,
+  onSettings,
 }: {
   activeId?: string
   user: User
+  view: "chat" | "settings"
   onSelect: (id: string) => void
+  onNav: (view: "chat" | "settings") => void
   onLogout: () => void
-  onOpenSettings: () => void
+  onSettings: () => void
 }) {
   const { items, loading, error, search, searchQuery } = useStore(chatsStore)
   const { map: presenceMap } = useStore(presenceStore)
@@ -88,7 +92,7 @@ export function ChatList({
             <button
               onClick={() => {
                 setMenuOpen(false)
-                onOpenSettings()
+                onSettings()
               }}
               className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-text hover:bg-bg"
             >
@@ -192,6 +196,27 @@ export function ChatList({
           )
         })}
       </nav>
+
+      <footer className="flex border-t border-border">
+        <button
+          onClick={() => onNav("chat")}
+          className={`flex flex-1 items-center justify-center gap-2 py-3 text-sm font-medium transition ${
+            view === "chat" ? "text-accent" : "text-muted hover:text-text"
+          }`}
+        >
+          <I.ChatIcon className="h-5 w-5" />
+          Chats
+        </button>
+        <button
+          onClick={() => onNav("settings")}
+          className={`flex flex-1 items-center justify-center gap-2 py-3 text-sm font-medium transition ${
+            view === "settings" ? "text-accent" : "text-muted hover:text-text"
+          }`}
+        >
+          <I.GearIcon className="h-5 w-5" />
+          Settings
+        </button>
+      </footer>
     </aside>
   )
 }
