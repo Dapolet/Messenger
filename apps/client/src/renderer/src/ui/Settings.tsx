@@ -1,9 +1,36 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { User } from "@morse/shared"
-import { ApiError, patchMe } from "../api"
-import { connStore, session, sessionStore, useStore } from "../stores"
+import {
+  ApiError,
+  listSessions,
+  meFull,
+  patchMe,
+  revokeSession,
+  type Privacy,
+  type SessionInfo,
+} from "../api"
+import { connStore, session, useStore } from "../stores"
 import { displayName } from "./helpers"
+import { Avatar } from "./Avatar"
 import * as I from "./icons"
+
+function fmtAgo(iso: string): string {
+  const then = new Date(iso).getTime()
+  if (Number.isNaN(then)) return "unknown"
+  const diff = Math.max(0, Date.now() - then)
+  const min = Math.floor(diff / 60_000)
+  if (min < 1) return "just now"
+  if (min < 60) return `${min}m ago`
+  const hrs = Math.floor(min / 60)
+  if (hrs < 24) return `${hrs}h ago`
+  return new Date(iso).toLocaleDateString()
+}
+
+const LAST_SEEN_OPTIONS: { value: Privacy["last_seen"]; label: string }[] = [
+  { value: "everyone", label: "Everyone" },
+  { value: "contacts", label: "My contacts" },
+  { value: "nobody", label: "Nobody" },
+]
 
 export function SettingsModal({
   user,
@@ -22,6 +49,38 @@ export function SettingsModal({
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<string>()
 
+  const [privacy, setPrivacy] = useState<Privacy>({ last_seen: "everyone" })
+  const [privSaving, setPrivSaving] = useState(false)
+  const [privError, setPrivError] = useState<string>()
+  const [privSaved, setPrivSaved] = useState(false)
+
+  const [sessions, setSessions] = useState<SessionInfo[]>([])
+  const [sessError, setSessError] = useState<string>()
+  const [revoking, setRevoking] = useState<string>()
+
+  useEffect(() => {
+    let alive = true
+    meFull()
+      .then((r) => {
+        if (!alive) return
+        setPrivacy(r.privacy)
+        session.patch(r.user)
+      })
+      .catch(() => undefined)
+    loadSessions()
+      .then((s) => alive && setSessions(s))
+      .catch(() => alive && setSessError("Couldn't load your sessions"))
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  async function loadSessions(): Promise<SessionInfo[]> {
+    const s = await listSessions()
+    setSessions(s)
+    return s
+  }
+
   async function save(e: React.FormEvent): Promise<void> {
     e.preventDefault()
     if (saving) return
@@ -29,17 +88,54 @@ export function SettingsModal({
     setError(undefined)
     setSaved(false)
     try {
-      const updated = await patchMe({
+      const r = await patchMe({
         display_name: displayNameVal.trim() || undefined,
         username: username.trim() || undefined,
         bio: bio.trim() || undefined,
       })
-      session.patch(updated)
+      session.patch(r.user)
+      setPrivacy(r.privacy)
       setSaved(true)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "save failed")
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function savePrivacy(v: Privacy["last_seen"]): Promise<void> {
+    if (privSaving) return
+    setPrivSaving(true)
+    setPrivError(undefined)
+    setPrivSaved(false)
+    try {
+      const r = await patchMe({ privacy: { last_seen: v } })
+      setPrivacy(r.privacy)
+      setPrivSaved(true)
+    } catch {
+      setPrivError("couldn't save privacy setting")
+    } finally {
+      setPrivSaving(false)
+    }
+  }
+
+  async function revoke(s: SessionInfo): Promise<void> {
+    if (revoking) return
+    setRevoking(s.id)
+    setSessError(undefined)
+    try {
+      await revokeSession(s.id)
+      if (s.is_current) {
+        onLogout()
+        return
+      }
+      setSessions((prev) =>
+        prev.map((x) => (x.id === s.id ? { ...x, is_revoked: true } : x)),
+      )
+    } catch {
+      setSessError("couldn't revoke that session")
+    } finally {
+      setRevoking(undefined)
     }
   }
 
@@ -54,10 +150,10 @@ export function SettingsModal({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="w-full max-w-md rounded-2xl border border-border bg-panel p-6 shadow-2xl">
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-panel p-6 shadow-2xl">
         <div className="mb-5 flex items-start justify-between">
           <div>
-            <h2 className="text-lg font-semibold text-text">Profile</h2>
+            <h2 className="text-lg font-semibold text-text">Settings</h2>
             <p className="text-sm text-muted">Signed in as {displayName(user)}</p>
           </div>
           <button
@@ -69,32 +165,125 @@ export function SettingsModal({
           </button>
         </div>
 
-        <form onSubmit={save} className="grid gap-4">
-          <label className="grid gap-1.5 text-sm text-muted">
-            Display name
-            <input
-              value={displayNameVal}
-              onChange={(e) => setDisplayName(e.target.value)}
-              className="rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-            />
-          </label>
-          <label className="grid gap-1.5 text-sm text-muted">
-            Username
-            <input
-              value={username}
-              onChange={(e) => setUsername(e.target.value.replace(/\s/g, ""))}
-              className="rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-            />
-          </label>
-          <label className="grid gap-1.5 text-sm text-muted">
-            Bio
-            <textarea
-              rows={3}
-              value={bio}
-              onChange={(e) => setBio(e.target.value.slice(0, 160))}
-              className="resize-none rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-            />
-          </label>
+        <form onSubmit={save} className="grid gap-5">
+          <section className="grid gap-4">
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">Profile</h3>
+            <div className="flex items-center gap-3">
+              <Avatar name={displayName(user)} size="lg" />
+              <p className="text-sm text-muted">
+                Avatar uploads arrive with file attachments.
+              </p>
+            </div>
+            <label className="grid gap-1.5 text-sm text-muted">
+              Display name
+              <input
+                value={displayNameVal}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
+              />
+            </label>
+            <label className="grid gap-1.5 text-sm text-muted">
+              Username
+              <input
+                value={username}
+                onChange={(e) => setUsername(e.target.value.replace(/\s/g, ""))}
+                className="rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
+              />
+            </label>
+            <label className="grid gap-1.5 text-sm text-muted">
+              Bio
+              <textarea
+                rows={3}
+                value={bio}
+                onChange={(e) => setBio(e.target.value.slice(0, 160))}
+                className="resize-none rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
+              />
+            </label>
+            {saved && <p className="text-sm text-teal">Saved.</p>}
+            {error && (
+              <p className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+                {error}
+              </p>
+            )}
+          </section>
+
+          <section className="grid gap-3 border-t border-border pt-4">
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">Privacy</h3>
+            <label className="grid gap-1.5 text-sm text-muted">
+              Who can see when I was last online
+              <select
+                value={privacy.last_seen}
+                disabled={privSaving}
+                onChange={(e) => void savePrivacy(e.target.value as Privacy["last_seen"])}
+                className="rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
+              >
+                {LAST_SEEN_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {privSaved && <p className="text-sm text-teal">Privacy saved.</p>}
+            {privError && (
+              <p className="text-sm text-danger">{privError}</p>
+            )}
+          </section>
+
+          <section className="grid gap-3 border-t border-border pt-4">
+            <div className="flex items-baseline justify-between">
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">Devices</h3>
+              <button
+                type="button"
+                onClick={() =>
+                  loadSessions().catch(() =>
+                    setSessError("Couldn't load your sessions"),
+                  )
+                }
+                className="text-xs font-medium text-accent transition hover:brightness-110"
+              >
+                Refresh
+              </button>
+            </div>
+            {sessions.length === 0 && !sessError && (
+              <p className="text-sm text-muted">Loading sessions…</p>
+            )}
+            {sessError && <p className="text-sm text-danger">{sessError}</p>}
+            <ul className="grid gap-2">
+              {sessions.map((s) => (
+                <li
+                  key={s.id}
+                  className="flex items-center gap-3 rounded-lg border border-border bg-bg px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm text-text">
+                      {s.device_name}
+                      {s.is_current && (
+                        <span className="ml-2 rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent">
+                          this device
+                        </span>
+                      )}
+                    </p>
+                    <p className="truncate text-xs text-muted">
+                      {s.is_revoked
+                        ? "Signed out"
+                        : `${s.platform} · last active ${fmtAgo(s.last_seen_at)}`}
+                    </p>
+                  </div>
+                  {!s.is_revoked && (
+                    <button
+                      type="button"
+                      disabled={revoking === s.id}
+                      onClick={() => void revoke(s)}
+                      className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50"
+                    >
+                      Sign out
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
 
           <div className="flex items-center gap-2 text-sm text-muted">
             <span
@@ -109,13 +298,6 @@ export function SettingsModal({
             Connection: {conn.phase}
           </div>
 
-          {saved && <p className="text-sm text-teal">Saved.</p>}
-          {error && (
-            <p className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
-              {error}
-            </p>
-          )}
-
           <div className="flex items-center gap-3 border-t border-border pt-4">
             <button
               type="button"
@@ -129,7 +311,7 @@ export function SettingsModal({
               disabled={saving}
               className="ml-auto rounded-lg bg-accent px-4 py-2 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50"
             >
-              {saving ? "Saving…" : "Save"}
+              {saving ? "Saving…" : "Save profile"}
             </button>
           </div>
         </form>

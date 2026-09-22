@@ -17,6 +17,7 @@ import (
 	"morse/server/internal/chats"
 	"morse/server/internal/messages"
 	"morse/server/internal/rpc"
+	"morse/server/internal/store"
 	"morse/server/internal/users"
 )
 
@@ -203,7 +204,24 @@ func (h *Handlers) revokeSession(w http.ResponseWriter, r *http.Request) {
 // users
 
 func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, pbJSON(users.ToProto(h.user(r), true)))
+	writeJSON(w, http.StatusOK, meJSON(h.user(r)))
+}
+
+// meJSON renders the caller's profile and merges the users.privacy jsonb
+// document (the wire User proto has no privacy field yet).
+func meJSON(u *store.User) map[string]any {
+	out := map[string]any{}
+	if u != nil {
+		_ = json.Unmarshal(pbJSON(users.ToProto(u, true)), &out)
+		var privacy map[string]any
+		if len(u.Privacy) > 0 {
+			_ = json.Unmarshal(u.Privacy, &privacy)
+		}
+		if privacy != nil {
+			out["privacy"] = privacy
+		}
+	}
+	return out
 }
 
 func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
@@ -211,16 +229,23 @@ func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
 		DisplayName *string `json:"display_name"`
 		Username    *string `json:"username"`
 		Bio         *string `json:"bio"`
+		Privacy     *struct {
+			LastSeen *string `json:"last_seen"`
+		} `json:"privacy"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	u, err := h.deps.Users.UpdateProfile(r.Context(), h.userID(r), users.UpdateIn{
+	in := users.UpdateIn{
 		DisplayName: body.DisplayName,
 		Username:    body.Username,
 		Bio:         body.Bio,
-	})
+	}
+	if body.Privacy != nil {
+		in.LastSeen = body.Privacy.LastSeen
+	}
+	_, err := h.deps.Users.UpdateProfile(r.Context(), h.userID(r), in)
 	switch {
 	case errors.Is(err, users.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid profile field")
@@ -232,7 +257,12 @@ func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "profile update failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, pbJSON(u))
+	u, err := h.deps.Users.Get(r.Context(), h.userID(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "profile update failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, meJSON(u))
 }
 
 func (h *Handlers) userSearch(w http.ResponseWriter, r *http.Request) {

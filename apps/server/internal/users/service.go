@@ -59,6 +59,16 @@ type UpdateIn struct {
 	DisplayName *string
 	Username    *string
 	Bio         *string
+	LastSeen    *string
+}
+
+// validPrivacyChoice reports whether v is an acceptable privacy value.
+func validPrivacyChoice(v string) bool {
+	switch v {
+	case "everyone", "contacts", "nobody":
+		return true
+	}
+	return false
 }
 
 // UpdateProfile applies the provided fields; invalid values are rejected.
@@ -85,6 +95,15 @@ func (s *Service) UpdateProfile(ctx context.Context, id string, in UpdateIn) (*r
 	u, err := s.db.UpdateUserProfile(ctx, id, name, bio)
 	if err != nil {
 		return nil, err
+	}
+
+	if in.LastSeen != nil {
+		if !validPrivacyChoice(*in.LastSeen) {
+			return nil, fmt.Errorf("%w: invalid last_seen", ErrInvalid)
+		}
+		if err := s.db.UpdateUserPrivacy(ctx, id, "last_seen", *in.LastSeen); err != nil {
+			return nil, err
+		}
 	}
 
 	if in.Username != nil && *in.Username != current.Username && *in.Username != "" {

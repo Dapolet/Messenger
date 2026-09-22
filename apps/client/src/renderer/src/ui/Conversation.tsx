@@ -30,7 +30,7 @@ export function Conversation({
   const peer = chat.peer
   const peerName = displayName(peer)
   const presence = peer ? presenceMap[peer.id] : undefined
-  const peerTyping = typingMap[chat.id] === true
+  const peerTyping = peer ? typingMap[peer.id] === true : false
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)

@@ -169,6 +169,15 @@ func (db *DB) UpdateUserProfile(ctx context.Context, id, displayName, bio string
 	return scanUser(row)
 }
 
+// UpdateUserPrivacy sets a single key in the users.privacy jsonb document,
+// preserving any other keys.
+func (db *DB) UpdateUserPrivacy(ctx context.Context, id, key, value string) error {
+	_, err := db.Pool.Exec(ctx, `
+		update users set privacy = jsonb_set(privacy, $2::text[], to_jsonb($3::text), true)
+		where id = $1::uuid`, id, "{"+key+"}", value)
+	return err
+}
+
 func (db *DB) SetUsername(ctx context.Context, id, username string) error {
 	_, err := db.Pool.Exec(ctx, `update users set username = $2 where id = $1::uuid`, id, username)
 	var pgErr *pgconn.PgError

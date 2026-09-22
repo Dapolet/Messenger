@@ -77,6 +77,7 @@
     --font-weight-semibold: 600;
     --font-weight-bold: 700;
     --tracking-tight: -.025em;
+    --tracking-wide: .025em;
     --leading-snug: 1.375;
     --radius-md: .375rem;
     --radius-lg: .5rem;
@@ -443,6 +444,10 @@
     margin-left: calc(var(--spacing) * -1);
   }
 
+  .ml-2 {
+    margin-left: calc(var(--spacing) * 2);
+  }
+
   .ml-auto {
     margin-left: auto;
   }
@@ -517,6 +522,10 @@
 
   .max-h-64 {
     max-height: calc(var(--spacing) * 64);
+  }
+
+  .max-h-full {
+    max-height: 100%;
   }
 
   .min-h-full {
@@ -672,6 +681,10 @@
     gap: calc(var(--spacing) * 4);
   }
 
+  .gap-5 {
+    gap: calc(var(--spacing) * 5);
+  }
+
   .truncate {
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -688,6 +701,10 @@
 
   .overflow-y-auto {
     overflow-y: auto;
+  }
+
+  .rounded {
+    border-radius: .25rem;
   }
 
   .rounded-2xl {
@@ -768,6 +785,16 @@
 
   .bg-accent {
     background-color: var(--color-accent);
+  }
+
+  .bg-accent\/15 {
+    background-color: #ffb02026;
+  }
+
+  @supports (color: color-mix(in lab, red, red)) {
+    .bg-accent\/15 {
+      background-color: color-mix(in oklab, var(--color-accent) 15%, transparent);
+    }
   }
 
   .bg-amber-400 {
@@ -908,6 +935,10 @@
     padding-inline: calc(var(--spacing) * 4);
   }
 
+  .py-0\.5 {
+    padding-block: calc(var(--spacing) * .5);
+  }
+
   .py-1 {
     padding-block: var(--spacing);
   }
@@ -1037,6 +1068,11 @@
     letter-spacing: var(--tracking-tight);
   }
 
+  .tracking-wide {
+    --tw-tracking: var(--tracking-wide);
+    letter-spacing: var(--tracking-wide);
+  }
+
   .break-words {
     overflow-wrap: break-word;
   }
@@ -1081,6 +1117,10 @@
 
   .text-white {
     color: var(--color-white);
+  }
+
+  .uppercase {
+    text-transform: uppercase;
   }
 
   .italic {

@@ -180,17 +180,68 @@ export async function me(): Promise<User> {
   return fromJson(UserSchema, res as never)
 }
 
+export interface Privacy {
+  last_seen: "everyone" | "contacts" | "nobody"
+  profile_photo?: string
+}
+
+export interface MeFull {
+  user: User
+  privacy: Privacy
+}
+
+type MeRaw = MeSchema & { privacy?: unknown }
+
+export async function meFull(): Promise<MeFull> {
+  const res = await request<MeRaw>("/v1/me", { auth: true })
+  return {
+    user: fromJson(UserSchema, res as never),
+    privacy: (res.privacy as Privacy) ?? { last_seen: "everyone" },
+  }
+}
+
 export async function patchMe(patch: {
   display_name?: string
   username?: string
   bio?: string
-}): Promise<User> {
-  const body: Record<string, string> = {}
+  privacy?: { last_seen?: string }
+}): Promise<MeFull> {
+  const body: Record<string, unknown> = {}
   if (patch.display_name !== undefined) body.display_name = patch.display_name
   if (patch.username !== undefined) body.username = patch.username
   if (patch.bio !== undefined) body.bio = patch.bio
-  const res = await request<MeSchema>("/v1/me", { method: "PATCH", body, auth: true })
-  return fromJson(UserSchema, res as never)
+  if (patch.privacy !== undefined) body.privacy = patch.privacy
+  const res = await request<MeRaw>("/v1/me", { method: "PATCH", body, auth: true })
+  return {
+    user: fromJson(UserSchema, res as never),
+    privacy: (res.privacy as Privacy) ?? { last_seen: "everyone" },
+  }
+}
+
+// ---- sessions ------------------------------------------------------------
+
+export interface SessionInfo {
+  id: string
+  device_name: string
+  platform: string
+  user_agent: string
+  ip: string
+  created_at: string
+  last_seen_at: string
+  expires_at?: string
+  is_current: boolean
+  is_revoked: boolean
+}
+
+export async function listSessions(): Promise<SessionInfo[]> {
+  return request<SessionInfo[]>("/v1/auth/sessions", { auth: true })
+}
+
+export async function revokeSession(id: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/v1/auth/sessions/${encodeURIComponent(id)}/revoke`, {
+    method: "POST",
+    auth: true,
+  })
 }
 
 // ---- chats ---------------------------------------------------------------

@@ -459,10 +459,10 @@ interface TypingState {
 export const typingStore = createStore<TypingState>({ map: {} })
 
 export const typing = {
-  set(chatId: string, isTyping: boolean): void {
+  set(userId: string, isTyping: boolean): void {
     const cur = typingStore.get()
-    if (cur.map[chatId] === isTyping) return
-    typingStore.set({ map: { ...cur.map, [chatId]: isTyping } })
+    if (cur.map[userId] === isTyping) return
+    typingStore.set({ map: { ...cur.map, [userId]: isTyping } })
   },
 }
 

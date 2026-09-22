@@ -155,7 +155,7 @@ export function ChatList({
           const peer = chat.peer
           const name = chat.title ?? displayName(peer)
           const preview = chat.lastMessage ? msgText(chat.lastMessage) : "No messages"
-          const typingNow = chat.peer ? typingMap[chat.id] === true : false
+          const typingNow = chat.peer ? typingMap[chat.peer.id] === true : false
           const online = peer ? presenceMap[peer.id]?.online : undefined
           const unread = Number(chat.unreadCount)
           const active = chat.id === activeId

@@ -128,8 +128,9 @@ function wire(s: MorseSocket): void {
     chats.setReceipt(conversationId, seq, false)
   })
 
-  s.on("typing", ({ conversationId, isTyping }) => {
-    typing.set(conversationId, isTyping)
+  s.on("typing", ({ userId, isTyping }) => {
+    if (userId === selfId) return
+    typing.set(userId, isTyping)
   })
 
   s.on("presenceChanged", ({ userId, online, lastSeenAt }) => {

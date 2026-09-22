@@ -19139,13 +19139,33 @@ async function me() {
   const res = await request("/v1/me", { auth: true });
   return fromJson(UserSchema, res);
 }
+async function meFull() {
+  const res = await request("/v1/me", { auth: true });
+  return {
+    user: fromJson(UserSchema, res),
+    privacy: res.privacy ?? { last_seen: "everyone" }
+  };
+}
 async function patchMe(patch) {
   const body = {};
   if (patch.display_name !== void 0) body.display_name = patch.display_name;
   if (patch.username !== void 0) body.username = patch.username;
   if (patch.bio !== void 0) body.bio = patch.bio;
+  if (patch.privacy !== void 0) body.privacy = patch.privacy;
   const res = await request("/v1/me", { method: "PATCH", body, auth: true });
-  return fromJson(UserSchema, res);
+  return {
+    user: fromJson(UserSchema, res),
+    privacy: res.privacy ?? { last_seen: "everyone" }
+  };
+}
+async function listSessions() {
+  return request("/v1/auth/sessions", { auth: true });
+}
+async function revokeSession(id) {
+  return request(`/v1/auth/sessions/${encodeURIComponent(id)}/revoke`, {
+    method: "POST",
+    auth: true
+  });
 }
 function toBigInt(v) {
   if (v === null || v === void 0) return 0n;
@@ -19750,10 +19770,10 @@ const presence = {
 };
 const typingStore = createStore({ map: {} });
 const typing = {
-  set(chatId, isTyping) {
+  set(userId, isTyping) {
     const cur = typingStore.get();
-    if (cur.map[chatId] === isTyping) return;
-    typingStore.set({ map: { ...cur.map, [chatId]: isTyping } });
+    if (cur.map[userId] === isTyping) return;
+    typingStore.set({ map: { ...cur.map, [userId]: isTyping } });
   }
 };
 const connStore = createStore({ phase: "connecting" });
@@ -19857,8 +19877,9 @@ function wire(s) {
     conversation.receipt("delivered", seq);
     chats.setReceipt(conversationId, seq, false);
   });
-  s.on("typing", ({ conversationId, isTyping }) => {
-    typing.set(conversationId, isTyping);
+  s.on("typing", ({ userId, isTyping }) => {
+    if (userId === selfId) return;
+    typing.set(userId, isTyping);
   });
   s.on("presenceChanged", ({ userId, online, lastSeenAt }) => {
     presence.set(userId, { online, lastSeenAt });
@@ -20226,7 +20247,7 @@ function ChatList({
         const peer = chat.peer;
         const name = chat.title ?? displayName(peer);
         const preview = chat.lastMessage ? msgText(chat.lastMessage) : "No messages";
-        const typingNow = chat.peer ? typingMap[chat.id] === true : false;
+        const typingNow = chat.peer ? typingMap[chat.peer.id] === true : false;
         const online = peer ? presenceMap[peer.id]?.online : void 0;
         const unread = Number(chat.unreadCount);
         const active = chat.id === activeId;
@@ -20266,7 +20287,7 @@ function Conversation({
   const peer = chat.peer;
   const peerName = displayName(peer);
   const presence2 = peer ? presenceMap[peer.id] : void 0;
-  const peerTyping = typingMap[chat.id] === true;
+  const peerTyping = peer ? typingMap[peer.id] === true : false;
   const scrollRef = reactExports.useRef(null);
   const stickRef = reactExports.useRef(true);
   const itemEls = reactExports.useRef(/* @__PURE__ */ new Map());
@@ -20608,6 +20629,22 @@ function Login({ onDone }) {
     ] })
   ] }) });
 }
+function fmtAgo(iso) {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "unknown";
+  const diff = Math.max(0, Date.now() - then);
+  const min = Math.floor(diff / 6e4);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min}m ago`;
+  const hrs = Math.floor(min / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+const LAST_SEEN_OPTIONS = [
+  { value: "everyone", label: "Everyone" },
+  { value: "contacts", label: "My contacts" },
+  { value: "nobody", label: "Nobody" }
+];
 function SettingsModal({
   user,
   onClose,
@@ -20620,6 +20657,30 @@ function SettingsModal({
   const [saving, setSaving] = reactExports.useState(false);
   const [saved, setSaved] = reactExports.useState(false);
   const [error, setError] = reactExports.useState();
+  const [privacy, setPrivacy] = reactExports.useState({ last_seen: "everyone" });
+  const [privSaving, setPrivSaving] = reactExports.useState(false);
+  const [privError, setPrivError] = reactExports.useState();
+  const [privSaved, setPrivSaved] = reactExports.useState(false);
+  const [sessions, setSessions] = reactExports.useState([]);
+  const [sessError, setSessError] = reactExports.useState();
+  const [revoking, setRevoking] = reactExports.useState();
+  reactExports.useEffect(() => {
+    let alive = true;
+    meFull().then((r) => {
+      if (!alive) return;
+      setPrivacy(r.privacy);
+      session.patch(r.user);
+    }).catch(() => void 0);
+    loadSessions().then((s) => alive && setSessions(s)).catch(() => alive && setSessError("Couldn't load your sessions"));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  async function loadSessions() {
+    const s = await listSessions();
+    setSessions(s);
+    return s;
+  }
   async function save(e) {
     e.preventDefault();
     if (saving) return;
@@ -20627,17 +20688,52 @@ function SettingsModal({
     setError(void 0);
     setSaved(false);
     try {
-      const updated = await patchMe({
+      const r = await patchMe({
         display_name: displayNameVal.trim() || void 0,
         username: username.trim() || void 0,
         bio: bio.trim() || void 0
       });
-      session.patch(updated);
+      session.patch(r.user);
+      setPrivacy(r.privacy);
       setSaved(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "save failed");
     } finally {
       setSaving(false);
+    }
+  }
+  async function savePrivacy(v) {
+    if (privSaving) return;
+    setPrivSaving(true);
+    setPrivError(void 0);
+    setPrivSaved(false);
+    try {
+      const r = await patchMe({ privacy: { last_seen: v } });
+      setPrivacy(r.privacy);
+      setPrivSaved(true);
+    } catch {
+      setPrivError("couldn't save privacy setting");
+    } finally {
+      setPrivSaving(false);
+    }
+  }
+  async function revoke(s) {
+    if (revoking) return;
+    setRevoking(s.id);
+    setSessError(void 0);
+    try {
+      await revokeSession(s.id);
+      if (s.is_current) {
+        onLogout();
+        return;
+      }
+      setSessions(
+        (prev) => prev.map((x) => x.id === s.id ? { ...x, is_revoked: true } : x)
+      );
+    } catch {
+      setSessError("couldn't revoke that session");
+    } finally {
+      setRevoking(void 0);
     }
   }
   function logout() {
@@ -20650,10 +20746,10 @@ function SettingsModal({
       onMouseDown: (e) => {
         if (e.target === e.currentTarget) onClose();
       },
-      children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "w-full max-w-md rounded-2xl border border-border bg-panel p-6 shadow-2xl", children: [
+      children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-border bg-panel p-6 shadow-2xl", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "mb-5 flex items-start justify-between", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-lg font-semibold text-text", children: "Profile" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-lg font-semibold text-text", children: "Settings" }),
             /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "text-sm text-muted", children: [
               "Signed in as ",
               displayName(user)
@@ -20669,40 +20765,111 @@ function SettingsModal({
             }
           )
         ] }),
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("form", { onSubmit: save, className: "grid gap-4", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
-            "Display name",
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              "input",
-              {
-                value: displayNameVal,
-                onChange: (e) => setDisplayName(e.target.value),
-                className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-              }
-            )
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("form", { onSubmit: save, className: "grid gap-5", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "grid gap-4", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-sm font-semibold uppercase tracking-wide text-muted", children: "Profile" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-3", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx(Avatar, { name: displayName(user), size: "lg" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-muted", children: "Avatar uploads arrive with file attachments." })
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
+              "Display name",
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                "input",
+                {
+                  value: displayNameVal,
+                  onChange: (e) => setDisplayName(e.target.value),
+                  className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
+                }
+              )
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
+              "Username",
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                "input",
+                {
+                  value: username,
+                  onChange: (e) => setUsername(e.target.value.replace(/\s/g, "")),
+                  className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
+                }
+              )
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
+              "Bio",
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                "textarea",
+                {
+                  rows: 3,
+                  value: bio,
+                  onChange: (e) => setBio(e.target.value.slice(0, 160)),
+                  className: "resize-none rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
+                }
+              )
+            ] }),
+            saved && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-teal", children: "Saved." }),
+            error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger", children: error })
           ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
-            "Username",
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              "input",
-              {
-                value: username,
-                onChange: (e) => setUsername(e.target.value.replace(/\s/g, "")),
-                className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-              }
-            )
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "grid gap-3 border-t border-border pt-4", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-sm font-semibold uppercase tracking-wide text-muted", children: "Privacy" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
+              "Who can see when I was last online",
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                "select",
+                {
+                  value: privacy.last_seen,
+                  disabled: privSaving,
+                  onChange: (e) => void savePrivacy(e.target.value),
+                  className: "rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent",
+                  children: LAST_SEEN_OPTIONS.map((o) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: o.value, children: o.label }, o.value))
+                }
+              )
+            ] }),
+            privSaved && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-teal", children: "Privacy saved." }),
+            privError && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-danger", children: privError })
           ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "grid gap-1.5 text-sm text-muted", children: [
-            "Bio",
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              "textarea",
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "grid gap-3 border-t border-border pt-4", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-baseline justify-between", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-sm font-semibold uppercase tracking-wide text-muted", children: "Devices" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => loadSessions().catch(
+                    () => setSessError("Couldn't load your sessions")
+                  ),
+                  className: "text-xs font-medium text-accent transition hover:brightness-110",
+                  children: "Refresh"
+                }
+              )
+            ] }),
+            sessions.length === 0 && !sessError && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-muted", children: "Loading sessions…" }),
+            sessError && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-danger", children: sessError }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "grid gap-2", children: sessions.map((s) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
+              "li",
               {
-                rows: 3,
-                value: bio,
-                onChange: (e) => setBio(e.target.value.slice(0, 160)),
-                className: "resize-none rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-              }
-            )
+                className: "flex items-center gap-3 rounded-lg border border-border bg-bg px-3 py-2",
+                children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "min-w-0 flex-1", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "truncate text-sm text-text", children: [
+                      s.device_name,
+                      s.is_current && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "ml-2 rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent", children: "this device" })
+                    ] }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "truncate text-xs text-muted", children: s.is_revoked ? "Signed out" : `${s.platform} · last active ${fmtAgo(s.last_seen_at)}` })
+                  ] }),
+                  !s.is_revoked && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    "button",
+                    {
+                      type: "button",
+                      disabled: revoking === s.id,
+                      onClick: () => void revoke(s),
+                      className: "shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50",
+                      children: "Sign out"
+                    }
+                  )
+                ]
+              },
+              s.id
+            )) })
           ] }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-2 text-sm text-muted", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -20714,8 +20881,6 @@ function SettingsModal({
             "Connection: ",
             conn2.phase
           ] }),
-          saved && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-teal", children: "Saved." }),
-          error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger", children: error }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-3 border-t border-border pt-4", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsxs(
               "button",
@@ -20735,7 +20900,7 @@ function SettingsModal({
                 type: "submit",
                 disabled: saving,
                 className: "ml-auto rounded-lg bg-accent px-4 py-2 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50",
-                children: saving ? "Saving…" : "Save"
+                children: saving ? "Saving…" : "Save profile"
               }
             )
           ] })
