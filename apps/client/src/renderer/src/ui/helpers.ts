@@ -98,6 +98,41 @@ export function fmtLastSeen(lastSeenAt: bigint): string {
   return `last seen ${date.toLocaleDateString()}`
 }
 
+/** Reaction row shape carried on Message.reactions. */
+export interface ReactionRow {
+  emoji: string
+  count: number
+  mine: boolean
+}
+
+/**
+ * Computes the optimistic reaction summary after the current user sets or
+ * removes emoji. heldEmoji is the observer's current reaction (if any);
+ * targetEmoji undefined removes it. One reaction per user is preserved: an
+ * old held emoji is dropped when switching. Pure, so it is unit-testable.
+ */
+export function recomputeReactions(
+  current: ReactionRow[],
+  heldEmoji: string | undefined,
+  targetEmoji: string | undefined,
+): ReactionRow[] {
+  const counts = new Map<string, number>()
+  for (const r of current) counts.set(r.emoji, r.count)
+  const adjust = (emoji: string, delta: number): void => {
+    const next = (counts.get(emoji) ?? 0) + delta
+    if (next <= 0) counts.delete(emoji)
+    else counts.set(emoji, next)
+  }
+  if (heldEmoji && heldEmoji !== targetEmoji) adjust(heldEmoji, -1)
+  if (targetEmoji && targetEmoji !== heldEmoji) adjust(targetEmoji, 1)
+  return [...counts.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([emoji, count]) => ({ emoji, count, mine: emoji === targetEmoji }))
+}
+
+/** Quick-reaction palette shown over a message. */
+export const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"]
+
 export function isToday(date: Date): boolean {
   return date.toDateString() === new Date().toDateString()
 }

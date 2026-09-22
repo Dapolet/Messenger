@@ -25,6 +25,8 @@ func (g *Gateway) dispatch(c *Client, env *rpc.ClientEnvelope) {
 		g.handleEdit(c, reqID, m.EditMessage)
 	case *rpc.ClientEnvelope_DeleteMessage:
 		g.handleDelete(c, reqID, m.DeleteMessage)
+	case *rpc.ClientEnvelope_ReactMessage:
+		g.handleReact(c, reqID, m.ReactMessage)
 	case *rpc.ClientEnvelope_ReadUpTo:
 		g.handleRead(c, m.ReadUpTo)
 	case *rpc.ClientEnvelope_DeliveredUpTo:
@@ -130,6 +132,38 @@ func (g *Gateway) handleDelete(c *Client, reqID string, req *rpc.DeleteMessage) 
 		RequestId: reqID,
 		Msg:       &rpc.ServerEnvelope_Pong{Pong: &rpc.Pong{ServerTime: uint64(time.Now().UnixMilli())}},
 	})
+}
+
+func (g *Gateway) handleReact(c *Client, reqID string, req *rpc.ReactMessage) {
+	if req == nil {
+		return
+	}
+	if _, ok := c.chatIDs[req.GetConversationId()]; !ok {
+		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_FORBIDDEN, "not a member")
+		return
+	}
+	msg, err := g.messages.React(c.ctx, c.userID, req.ConversationId, req.MessageId, req.Emoji, req.Remove)
+	if err != nil {
+		g.sendMessageError(c, reqID, err)
+		return
+	}
+	// Broadcasts carry counts only; each client knows which reactions are its
+	// own (mine is recomputed per-observer on page fetch).
+	_ = g.publishChat(c.ctx, msg.ConversationId, &rpc.ServerEnvelope{
+		Msg: &rpc.ServerEnvelope_MessageReacted{MessageReacted: &rpc.MessageReacted{
+			ConversationId: msg.ConversationId,
+			MessageId:      msg.Id,
+			Reactions:      summariesWithoutMine(msg.Reactions),
+		}},
+	})
+}
+
+func summariesWithoutMine(in []*rpc.Reaction) []*rpc.Reaction {
+	out := make([]*rpc.Reaction, 0, len(in))
+	for _, r := range in {
+		out = append(out, &rpc.Reaction{Emoji: r.Emoji, Count: r.Count})
+	}
+	return out
 }
 
 func (g *Gateway) handleRead(c *Client, req *rpc.ReadUpTo) {

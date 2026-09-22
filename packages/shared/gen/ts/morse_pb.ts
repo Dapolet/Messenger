@@ -17,7 +17,7 @@ import type { Message as Message$1 } from "@bufbuild/protobuf";
  * Describes the file morse.proto.
  */
 export const file_morse: GenFile = /*@__PURE__*/
-  fileDesc("Cgttb3JzZS5wcm90bxIIbW9yc2UudjEi/QMKDkNsaWVudEVudmVsb3BlEhIKCnJlcXVlc3RfaWQYASABKAkSKAoJaGVhcnRiZWF0GAIgASgLMhMubW9yc2UudjEuSGVhcnRiZWF0SAASLQoMc2VuZF9tZXNzYWdlGAMgASgLMhUubW9yc2UudjEuU2VuZE1lc3NhZ2VIABItCgxlZGl0X21lc3NhZ2UYBCABKAsyFS5tb3JzZS52MS5FZGl0TWVzc2FnZUgAEjEKDmRlbGV0ZV9tZXNzYWdlGAUgASgLMhcubW9yc2UudjEuRGVsZXRlTWVzc2FnZUgAEigKCnJlYWRfdXBfdG8YBiABKAsyEi5tb3JzZS52MS5SZWFkVXBUb0gAEjIKD2RlbGl2ZXJlZF91cF90bxgHIAEoCzIXLm1vcnNlLnYxLkRlbGl2ZXJlZFVwVG9IABIiCgZ0eXBpbmcYCCABKAsyEC5tb3JzZS52MS5UeXBpbmdIABI5ChJwcmVzZW5jZV9zdWJzY3JpYmUYCSABKAsyGy5tb3JzZS52MS5QcmVzZW5jZVN1YnNjcmliZUgAEi0KDHByZXNlbmNlX2dldBgKIAEoCzIVLm1vcnNlLnYxLlByZXNlbmNlR2V0SAASKQoKc3luY19xdWVyeRgLIAEoCzITLm1vcnNlLnYxLlN5bmNRdWVyeUgAQgUKA21zZyLvBAoOU2VydmVyRW52ZWxvcGUSEgoKcmVxdWVzdF9pZBgBIAEoCRIeCgRwb25nGAIgASgLMg4ubW9yc2UudjEuUG9uZ0gAEiAKBWhlbGxvGAMgASgLMg8ubW9yc2UudjEuSGVsbG9IABIcCgNhY2sYBCABKAsyDS5tb3JzZS52MS5BY2tIABItCgxuZXdfbWVzc2FnZXMYBSABKAsyFS5tb3JzZS52MS5OZXdNZXNzYWdlc0gAEjMKD21lc3NhZ2VfdXBkYXRlZBgGIAEoCzIYLm1vcnNlLnYxLk1lc3NhZ2VVcGRhdGVkSAASMwoPbWVzc2FnZV9kZWxldGVkGAcgASgLMhgubW9yc2UudjEuTWVzc2FnZURlbGV0ZWRIABItCgxyZWFkX3JlY2VpcHQYCCABKAsyFS5tb3JzZS52MS5SZWFkUmVjZWlwdEgAEjcKEWRlbGl2ZXJlZF9yZWNlaXB0GAkgASgLMhoubW9yc2UudjEuRGVsaXZlcmVkUmVjZWlwdEgAEiIKBnR5cGluZxgKIAEoCzIQLm1vcnNlLnYxLlR5cGluZ0gAEjUKEHByZXNlbmNlX2NoYW5nZWQYCyABKAsyGS5tb3JzZS52MS5QcmVzZW5jZUNoYW5nZWRIABI3ChFwcmVzZW5jZV9zbmFwc2hvdBgMIAEoCzIaLm1vcnNlLnYxLlByZXNlbmNlU25hcHNob3RIABIlCghzeW5jX2dhcBgNIAEoCzIRLm1vcnNlLnYxLlN5bmNHYXBIABImCgVlcnJvchgOIAEoCzIVLm1vcnNlLnYxLlNlcnZlckVycm9ySABCBQoDbXNnIgsKCUhlYXJ0YmVhdCJyCglTeW5jUXVlcnkSNAoJbGFzdF9zZXFzGAEgAygLMiEubW9yc2UudjEuU3luY1F1ZXJ5Lkxhc3RTZXFzRW50cnkaLwoNTGFzdFNlcXNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAQ6AjgBIqsBCgtTZW5kTWVzc2FnZRIXCg9jb252ZXJzYXRpb25faWQYASABKAkSGQoRY2xpZW50X21lc3NhZ2VfaWQYAiABKAkSKQoHY29udGVudBgDIAEoCzIYLm1vcnNlLnYxLk1lc3NhZ2VDb250ZW50EhkKDHJlcGx5X3RvX3NlcRgEIAEoBEgAiAEBEhEKCWNsaWVudF90cxgFIAEoBEIPCg1fcmVwbHlfdG9fc2VxImUKC0VkaXRNZXNzYWdlEhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCRISCgptZXNzYWdlX2lkGAIgASgJEikKB2NvbnRlbnQYAyABKAsyGC5tb3JzZS52MS5NZXNzYWdlQ29udGVudCJSCg1EZWxldGVNZXNzYWdlEhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCRISCgptZXNzYWdlX2lkGAIgASgJEhQKDGZvcl9ldmVyeW9uZRgDIAEoCCIwCghSZWFkVXBUbxIXCg9jb252ZXJzYXRpb25faWQYASABKAkSCwoDc2VxGAIgASgEIjUKDURlbGl2ZXJlZFVwVG8SFwoPY29udmVyc2F0aW9uX2lkGAEgASgJEgsKA3NlcRgCIAEoBCJFCgZUeXBpbmcSFwoPY29udmVyc2F0aW9uX2lkGAEgASgJEg8KB3VzZXJfaWQYAiABKAkSEQoJaXNfdHlwaW5nGAMgASgIIiUKEVByZXNlbmNlU3Vic2NyaWJlEhAKCHVzZXJfaWRzGAEgAygJIh8KC1ByZXNlbmNlR2V0EhAKCHVzZXJfaWRzGAEgAygJIhsKBFBvbmcSEwoLc2VydmVyX3RpbWUYASABKAQiOgoFSGVsbG8SHAoEc2VsZhgBIAEoCzIOLm1vcnNlLnYxLlVzZXISEwoLc2VydmVyX3RpbWUYAiABKAQiWgoDQWNrEhkKEWNsaWVudF9tZXNzYWdlX2lkGAEgASgJEhIKCm1lc3NhZ2VfaWQYAiABKAkSFwoPY29udmVyc2F0aW9uX2lkGAMgASgJEgsKA3NlcRgEIAEoBCIyCgtOZXdNZXNzYWdlcxIjCghtZXNzYWdlcxgBIAMoCzIRLm1vcnNlLnYxLk1lc3NhZ2UiNAoOTWVzc2FnZVVwZGF0ZWQSIgoHbWVzc2FnZRgBIAEoCzIRLm1vcnNlLnYxLk1lc3NhZ2UiUwoOTWVzc2FnZURlbGV0ZWQSFwoPY29udmVyc2F0aW9uX2lkGAEgASgJEhIKCm1lc3NhZ2VfaWQYAiABKAkSFAoMZm9yX2V2ZXJ5b25lGAMgASgIIlUKC1JlYWRSZWNlaXB0EhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCRIPCgd1c2VyX2lkGAIgASgJEgsKA3NlcRgDIAEoBBIPCgdyZWFkX2F0GAQgASgEIkkKEERlbGl2ZXJlZFJlY2VpcHQSFwoPY29udmVyc2F0aW9uX2lkGAEgASgJEg8KB3VzZXJfaWQYAiABKAkSCwoDc2VxGAMgASgEIkgKD1ByZXNlbmNlQ2hhbmdlZBIPCgd1c2VyX2lkGAEgASgJEiQKCHByZXNlbmNlGAIgASgLMhIubW9yc2UudjEuUHJlc2VuY2UiPAoQUHJlc2VuY2VTbmFwc2hvdBIoCgVpdGVtcxgBIAMoCzIZLm1vcnNlLnYxLlByZXNlbmNlQ2hhbmdlZCI1CgdTeW5jR2FwEhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCRIRCglhZnRlcl9zZXEYAiABKAQiVQoLU2VydmVyRXJyb3ISEgoKcmVxdWVzdF9pZBgBIAEoCRIhCgRjb2RlGAIgASgOMhMubW9yc2UudjEuRXJyb3JDb2RlEg8KB21lc3NhZ2UYAyABKAkiqAEKBFVzZXISCgoCaWQYASABKAkSEAoIdXNlcm5hbWUYAiABKAkSFAoMZGlzcGxheV9uYW1lGAMgASgJEgsKA2JpbxgEIAEoCRIPCgdpc19zZWxmGAUgASgIEiQKCHByZXNlbmNlGAYgASgLMhIubW9yc2UudjEuUHJlc2VuY2USFgoOYXZhdGFyX2ZpbGVfaWQYByABKAlKBAgIEAlKBAgJEApKBAgKEAsiMAoIUHJlc2VuY2USDgoGb25saW5lGAEgASgIEhQKDGxhc3Rfc2Vlbl9hdBgCIAEoBCLHAgoHTWVzc2FnZRIKCgJpZBgBIAEoCRIXCg9jb252ZXJzYXRpb25faWQYAiABKAkSCwoDc2VxGAMgASgEEhEKCXNlbmRlcl9pZBgEIAEoCRIZChFjbGllbnRfbWVzc2FnZV9pZBgFIAEoCRIjCgRraW5kGAYgASgOMhUubW9yc2UudjEuTWVzc2FnZUtpbmQSKQoHY29udGVudBgHIAEoCzIYLm1vcnNlLnYxLk1lc3NhZ2VDb250ZW50EhkKDHJlcGx5X3RvX3NlcRgIIAEoBEgAiAEBEhYKCWVkaXRlZF9hdBgJIAEoBEgBiAEBEhcKCmRlbGV0ZWRfYXQYCiABKARIAogBARISCgpjcmVhdGVkX2F0GAsgASgEQg8KDV9yZXBseV90b19zZXFCDAoKX2VkaXRlZF9hdEINCgtfZGVsZXRlZF9hdCKtAQoERmlsZRIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEgwKBG1pbWUYAyABKAkSDAoEc2l6ZRgEIAEoBBISCgV3aWR0aBgFIAEoDUgAiAEBEhMKBmhlaWdodBgGIAEoDUgBiAEBEg4KBnNoYTI1NhgHIAEoCRIhCgRraW5kGAggASgOMhMubW9yc2UudjEuTWVkaWFLaW5kQggKBl93aWR0aEIJCgdfaGVpZ2h0Ij0KDE1lZGlhQ29udGVudBIcCgRmaWxlGAEgASgLMg4ubW9yc2UudjEuRmlsZRIPCgdjYXB0aW9uGAIgASgJImgKDk1lc3NhZ2VDb250ZW50EiUKBHRleHQYASABKAsyFS5tb3JzZS52MS5UZXh0Q29udGVudEgAEicKBW1lZGlhGAIgASgLMhYubW9yc2UudjEuTWVkaWFDb250ZW50SABCBgoEdHlwZSJDCgtUZXh0Q29udGVudBIMCgR0ZXh0GAEgASgJEiYKCGVudGl0aWVzGAIgAygLMhQubW9yc2UudjEuVGV4dEVudGl0eSJuCgpUZXh0RW50aXR5EiIKBHR5cGUYASABKA4yFC5tb3JzZS52MS5FbnRpdHlUeXBlEg4KBm9mZnNldBgCIAEoDRIOCgZsZW5ndGgYAyABKA0SCwoDdXJsGAQgASgJEg8KB3VzZXJfaWQYBSABKAkqgQIKC01lc3NhZ2VLaW5kEhUKEU1FU1NBR0VfS0lORF9URVhUEAASFgoSTUVTU0FHRV9LSU5EX01FRElBEAESFQoRTUVTU0FHRV9LSU5EX0ZJTEUQAhIWChJNRVNTQUdFX0tJTkRfVk9JQ0UQAxIYChRNRVNTQUdFX0tJTkRfU1RJQ0tFUhAEEhQKEE1FU1NBR0VfS0lORF9HSUYQBRIZChVNRVNTQUdFX0tJTkRfTE9DQVRJT04QBhIYChRNRVNTQUdFX0tJTkRfQ09OVEFDVBAHEhUKEU1FU1NBR0VfS0lORF9QT0xMEAgSGAoUTUVTU0FHRV9LSU5EX1NFUlZJQ0UQCSo2CglNZWRpYUtpbmQSEwoPTUVESUFfS0lORF9GSUxFEAASFAoQTUVESUFfS0lORF9QSE9UTxABKn0KCkVudGl0eVR5cGUSFAoQRU5USVRZX1RZUEVfQk9MRBAAEhYKEkVOVElUWV9UWVBFX0lUQUxJQxABEhcKE0VOVElUWV9UWVBFX01FTlRJT04QAhITCg9FTlRJVFlfVFlQRV9VUkwQAxITCg9FTlRJVFlfVFlQRV9QUkUQBCrkAQoJRXJyb3JDb2RlEhYKEkVSUk9SX0NPREVfVU5LTk9XThAAEhsKF0VSUk9SX0NPREVfVU5BVVRIT1JJWkVEEAESGAoURVJST1JfQ09ERV9GT1JCSURERU4QAhIYChRFUlJPUl9DT0RFX05PVF9GT1VORBADEhsKF0VSUk9SX0NPREVfUkFURV9MSU1JVEVEEAQSHwobRVJST1JfQ09ERV9JTlZBTElEX0FSR1VNRU5UEAUSFwoTRVJST1JfQ09ERV9DT05GTElDVBAGEhcKE0VSUk9SX0NPREVfSU5URVJOQUwQB0IfWh1tb3JzZS9zZXJ2ZXIvaW50ZXJuYWwvcnBjO3JwY2IGcHJvdG8z");
+  fileDesc("Cgttb3JzZS5wcm90bxIIbW9yc2UudjEirgQKDkNsaWVudEVudmVsb3BlEhIKCnJlcXVlc3RfaWQYASABKAkSKAoJaGVhcnRiZWF0GAIgASgLMhMubW9yc2UudjEuSGVhcnRiZWF0SAASLQoMc2VuZF9tZXNzYWdlGAMgASgLMhUubW9yc2UudjEuU2VuZE1lc3NhZ2VIABItCgxlZGl0X21lc3NhZ2UYBCABKAsyFS5tb3JzZS52MS5FZGl0TWVzc2FnZUgAEjEKDmRlbGV0ZV9tZXNzYWdlGAUgASgLMhcubW9yc2UudjEuRGVsZXRlTWVzc2FnZUgAEigKCnJlYWRfdXBfdG8YBiABKAsyEi5tb3JzZS52MS5SZWFkVXBUb0gAEjIKD2RlbGl2ZXJlZF91cF90bxgHIAEoCzIXLm1vcnNlLnYxLkRlbGl2ZXJlZFVwVG9IABIiCgZ0eXBpbmcYCCABKAsyEC5tb3JzZS52MS5UeXBpbmdIABI5ChJwcmVzZW5jZV9zdWJzY3JpYmUYCSABKAsyGy5tb3JzZS52MS5QcmVzZW5jZVN1YnNjcmliZUgAEi0KDHByZXNlbmNlX2dldBgKIAEoCzIVLm1vcnNlLnYxLlByZXNlbmNlR2V0SAASKQoKc3luY19xdWVyeRgLIAEoCzITLm1vcnNlLnYxLlN5bmNRdWVyeUgAEi8KDXJlYWN0X21lc3NhZ2UYDCABKAsyFi5tb3JzZS52MS5SZWFjdE1lc3NhZ2VIAEIFCgNtc2cipAUKDlNlcnZlckVudmVsb3BlEhIKCnJlcXVlc3RfaWQYASABKAkSHgoEcG9uZxgCIAEoCzIOLm1vcnNlLnYxLlBvbmdIABIgCgVoZWxsbxgDIAEoCzIPLm1vcnNlLnYxLkhlbGxvSAASHAoDYWNrGAQgASgLMg0ubW9yc2UudjEuQWNrSAASLQoMbmV3X21lc3NhZ2VzGAUgASgLMhUubW9yc2UudjEuTmV3TWVzc2FnZXNIABIzCg9tZXNzYWdlX3VwZGF0ZWQYBiABKAsyGC5tb3JzZS52MS5NZXNzYWdlVXBkYXRlZEgAEjMKD21lc3NhZ2VfZGVsZXRlZBgHIAEoCzIYLm1vcnNlLnYxLk1lc3NhZ2VEZWxldGVkSAASLQoMcmVhZF9yZWNlaXB0GAggASgLMhUubW9yc2UudjEuUmVhZFJlY2VpcHRIABI3ChFkZWxpdmVyZWRfcmVjZWlwdBgJIAEoCzIaLm1vcnNlLnYxLkRlbGl2ZXJlZFJlY2VpcHRIABIiCgZ0eXBpbmcYCiABKAsyEC5tb3JzZS52MS5UeXBpbmdIABI1ChBwcmVzZW5jZV9jaGFuZ2VkGAsgASgLMhkubW9yc2UudjEuUHJlc2VuY2VDaGFuZ2VkSAASNwoRcHJlc2VuY2Vfc25hcHNob3QYDCABKAsyGi5tb3JzZS52MS5QcmVzZW5jZVNuYXBzaG90SAASJQoIc3luY19nYXAYDSABKAsyES5tb3JzZS52MS5TeW5jR2FwSAASJgoFZXJyb3IYDiABKAsyFS5tb3JzZS52MS5TZXJ2ZXJFcnJvckgAEjMKD21lc3NhZ2VfcmVhY3RlZBgPIAEoCzIYLm1vcnNlLnYxLk1lc3NhZ2VSZWFjdGVkSABCBQoDbXNnIgsKCUhlYXJ0YmVhdCJyCglTeW5jUXVlcnkSNAoJbGFzdF9zZXFzGAEgAygLMiEubW9yc2UudjEuU3luY1F1ZXJ5Lkxhc3RTZXFzRW50cnkaLwoNTGFzdFNlcXNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAQ6AjgBIqsBCgtTZW5kTWVzc2FnZRIXCg9jb252ZXJzYXRpb25faWQYASABKAkSGQoRY2xpZW50X21lc3NhZ2VfaWQYAiABKAkSKQoHY29udGVudBgDIAEoCzIYLm1vcnNlLnYxLk1lc3NhZ2VDb250ZW50EhkKDHJlcGx5X3RvX3NlcRgEIAEoBEgAiAEBEhEKCWNsaWVudF90cxgFIAEoBEIPCg1fcmVwbHlfdG9fc2VxImUKC0VkaXRNZXNzYWdlEhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCRISCgptZXNzYWdlX2lkGAIgASgJEikKB2NvbnRlbnQYAyABKAsyGC5tb3JzZS52MS5NZXNzYWdlQ29udGVudCJSCg1EZWxldGVNZXNzYWdlEhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCRISCgptZXNzYWdlX2lkGAIgASgJEhQKDGZvcl9ldmVyeW9uZRgDIAEoCCJaCgxSZWFjdE1lc3NhZ2USFwoPY29udmVyc2F0aW9uX2lkGAEgASgJEhIKCm1lc3NhZ2VfaWQYAiABKAkSDQoFZW1vamkYAyABKAkSDgoGcmVtb3ZlGAQgASgIIjAKCFJlYWRVcFRvEhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCRILCgNzZXEYAiABKAQiNQoNRGVsaXZlcmVkVXBUbxIXCg9jb252ZXJzYXRpb25faWQYASABKAkSCwoDc2VxGAIgASgEIkUKBlR5cGluZxIXCg9jb252ZXJzYXRpb25faWQYASABKAkSDwoHdXNlcl9pZBgCIAEoCRIRCglpc190eXBpbmcYAyABKAgiJQoRUHJlc2VuY2VTdWJzY3JpYmUSEAoIdXNlcl9pZHMYASADKAkiHwoLUHJlc2VuY2VHZXQSEAoIdXNlcl9pZHMYASADKAkiGwoEUG9uZxITCgtzZXJ2ZXJfdGltZRgBIAEoBCI6CgVIZWxsbxIcCgRzZWxmGAEgASgLMg4ubW9yc2UudjEuVXNlchITCgtzZXJ2ZXJfdGltZRgCIAEoBCJaCgNBY2sSGQoRY2xpZW50X21lc3NhZ2VfaWQYASABKAkSEgoKbWVzc2FnZV9pZBgCIAEoCRIXCg9jb252ZXJzYXRpb25faWQYAyABKAkSCwoDc2VxGAQgASgEIjIKC05ld01lc3NhZ2VzEiMKCG1lc3NhZ2VzGAEgAygLMhEubW9yc2UudjEuTWVzc2FnZSI0Cg5NZXNzYWdlVXBkYXRlZBIiCgdtZXNzYWdlGAEgASgLMhEubW9yc2UudjEuTWVzc2FnZSJTCg5NZXNzYWdlRGVsZXRlZBIXCg9jb252ZXJzYXRpb25faWQYASABKAkSEgoKbWVzc2FnZV9pZBgCIAEoCRIUCgxmb3JfZXZlcnlvbmUYAyABKAgiZAoOTWVzc2FnZVJlYWN0ZWQSFwoPY29udmVyc2F0aW9uX2lkGAEgASgJEhIKCm1lc3NhZ2VfaWQYAiABKAkSJQoJcmVhY3Rpb25zGAMgAygLMhIubW9yc2UudjEuUmVhY3Rpb24iNgoIUmVhY3Rpb24SDQoFZW1vamkYASABKAkSDQoFY291bnQYAiABKA0SDAoEbWluZRgDIAEoCCJVCgtSZWFkUmVjZWlwdBIXCg9jb252ZXJzYXRpb25faWQYASABKAkSDwoHdXNlcl9pZBgCIAEoCRILCgNzZXEYAyABKAQSDwoHcmVhZF9hdBgEIAEoBCJJChBEZWxpdmVyZWRSZWNlaXB0EhcKD2NvbnZlcnNhdGlvbl9pZBgBIAEoCRIPCgd1c2VyX2lkGAIgASgJEgsKA3NlcRgDIAEoBCJICg9QcmVzZW5jZUNoYW5nZWQSDwoHdXNlcl9pZBgBIAEoCRIkCghwcmVzZW5jZRgCIAEoCzISLm1vcnNlLnYxLlByZXNlbmNlIjwKEFByZXNlbmNlU25hcHNob3QSKAoFaXRlbXMYASADKAsyGS5tb3JzZS52MS5QcmVzZW5jZUNoYW5nZWQiNQoHU3luY0dhcBIXCg9jb252ZXJzYXRpb25faWQYASABKAkSEQoJYWZ0ZXJfc2VxGAIgASgEIlUKC1NlcnZlckVycm9yEhIKCnJlcXVlc3RfaWQYASABKAkSIQoEY29kZRgCIAEoDjITLm1vcnNlLnYxLkVycm9yQ29kZRIPCgdtZXNzYWdlGAMgASgJIqgBCgRVc2VyEgoKAmlkGAEgASgJEhAKCHVzZXJuYW1lGAIgASgJEhQKDGRpc3BsYXlfbmFtZRgDIAEoCRILCgNiaW8YBCABKAkSDwoHaXNfc2VsZhgFIAEoCBIkCghwcmVzZW5jZRgGIAEoCzISLm1vcnNlLnYxLlByZXNlbmNlEhYKDmF2YXRhcl9maWxlX2lkGAcgASgJSgQICBAJSgQICRAKSgQIChALIjAKCFByZXNlbmNlEg4KBm9ubGluZRgBIAEoCBIUCgxsYXN0X3NlZW5fYXQYAiABKAQi7gIKB01lc3NhZ2USCgoCaWQYASABKAkSFwoPY29udmVyc2F0aW9uX2lkGAIgASgJEgsKA3NlcRgDIAEoBBIRCglzZW5kZXJfaWQYBCABKAkSGQoRY2xpZW50X21lc3NhZ2VfaWQYBSABKAkSIwoEa2luZBgGIAEoDjIVLm1vcnNlLnYxLk1lc3NhZ2VLaW5kEikKB2NvbnRlbnQYByABKAsyGC5tb3JzZS52MS5NZXNzYWdlQ29udGVudBIZCgxyZXBseV90b19zZXEYCCABKARIAIgBARIWCgllZGl0ZWRfYXQYCSABKARIAYgBARIXCgpkZWxldGVkX2F0GAogASgESAKIAQESEgoKY3JlYXRlZF9hdBgLIAEoBBIlCglyZWFjdGlvbnMYDCADKAsyEi5tb3JzZS52MS5SZWFjdGlvbkIPCg1fcmVwbHlfdG9fc2VxQgwKCl9lZGl0ZWRfYXRCDQoLX2RlbGV0ZWRfYXQirQEKBEZpbGUSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIMCgRtaW1lGAMgASgJEgwKBHNpemUYBCABKAQSEgoFd2lkdGgYBSABKA1IAIgBARITCgZoZWlnaHQYBiABKA1IAYgBARIOCgZzaGEyNTYYByABKAkSIQoEa2luZBgIIAEoDjITLm1vcnNlLnYxLk1lZGlhS2luZEIICgZfd2lkdGhCCQoHX2hlaWdodCI9CgxNZWRpYUNvbnRlbnQSHAoEZmlsZRgBIAEoCzIOLm1vcnNlLnYxLkZpbGUSDwoHY2FwdGlvbhgCIAEoCSJoCg5NZXNzYWdlQ29udGVudBIlCgR0ZXh0GAEgASgLMhUubW9yc2UudjEuVGV4dENvbnRlbnRIABInCgVtZWRpYRgCIAEoCzIWLm1vcnNlLnYxLk1lZGlhQ29udGVudEgAQgYKBHR5cGUiQwoLVGV4dENvbnRlbnQSDAoEdGV4dBgBIAEoCRImCghlbnRpdGllcxgCIAMoCzIULm1vcnNlLnYxLlRleHRFbnRpdHkibgoKVGV4dEVudGl0eRIiCgR0eXBlGAEgASgOMhQubW9yc2UudjEuRW50aXR5VHlwZRIOCgZvZmZzZXQYAiABKA0SDgoGbGVuZ3RoGAMgASgNEgsKA3VybBgEIAEoCRIPCgd1c2VyX2lkGAUgASgJKoECCgtNZXNzYWdlS2luZBIVChFNRVNTQUdFX0tJTkRfVEVYVBAAEhYKEk1FU1NBR0VfS0lORF9NRURJQRABEhUKEU1FU1NBR0VfS0lORF9GSUxFEAISFgoSTUVTU0FHRV9LSU5EX1ZPSUNFEAMSGAoUTUVTU0FHRV9LSU5EX1NUSUNLRVIQBBIUChBNRVNTQUdFX0tJTkRfR0lGEAUSGQoVTUVTU0FHRV9LSU5EX0xPQ0FUSU9OEAYSGAoUTUVTU0FHRV9LSU5EX0NPTlRBQ1QQBxIVChFNRVNTQUdFX0tJTkRfUE9MTBAIEhgKFE1FU1NBR0VfS0lORF9TRVJWSUNFEAkqNgoJTWVkaWFLaW5kEhMKD01FRElBX0tJTkRfRklMRRAAEhQKEE1FRElBX0tJTkRfUEhPVE8QASp9CgpFbnRpdHlUeXBlEhQKEEVOVElUWV9UWVBFX0JPTEQQABIWChJFTlRJVFlfVFlQRV9JVEFMSUMQARIXChNFTlRJVFlfVFlQRV9NRU5USU9OEAISEwoPRU5USVRZX1RZUEVfVVJMEAMSEwoPRU5USVRZX1RZUEVfUFJFEAQq5AEKCUVycm9yQ29kZRIWChJFUlJPUl9DT0RFX1VOS05PV04QABIbChdFUlJPUl9DT0RFX1VOQVVUSE9SSVpFRBABEhgKFEVSUk9SX0NPREVfRk9SQklEREVOEAISGAoURVJST1JfQ09ERV9OT1RfRk9VTkQQAxIbChdFUlJPUl9DT0RFX1JBVEVfTElNSVRFRBAEEh8KG0VSUk9SX0NPREVfSU5WQUxJRF9BUkdVTUVOVBAFEhcKE0VSUk9SX0NPREVfQ09ORkxJQ1QQBhIXChNFUlJPUl9DT0RFX0lOVEVSTkFMEAdCH1odbW9yc2Uvc2VydmVyL2ludGVybmFsL3JwYztycGNiBnByb3RvMw");
 
 /**
  * Everything the client sends on the WS connection.
@@ -99,6 +99,12 @@ export type ClientEnvelope = Message$1<"morse.v1.ClientEnvelope"> & {
      */
     value: SyncQuery;
     case: "syncQuery";
+  } | {
+    /**
+     * @generated from field: morse.v1.ReactMessage react_message = 12;
+     */
+    value: ReactMessage;
+    case: "reactMessage";
   } | { case: undefined; value?: undefined };
 };
 
@@ -203,6 +209,12 @@ export type ServerEnvelope = Message$1<"morse.v1.ServerEnvelope"> & {
      */
     value: ServerError;
     case: "error";
+  } | {
+    /**
+     * @generated from field: morse.v1.MessageReacted message_reacted = 15;
+     */
+    value: MessageReacted;
+    case: "messageReacted";
   } | { case: undefined; value?: undefined };
 };
 
@@ -348,6 +360,43 @@ export const DeleteMessageSchema: GenMessage<DeleteMessage> = /*@__PURE__*/
   messageDesc(file_morse, 6);
 
 /**
+ * Reacts to a message. A user holds at most one reaction per message: setting
+ * an emoji replaces any previous choice, and remove=true clears it. Reacting
+ * with the same emoji you already hold is a no-op that still resolves to the
+ * same summary.
+ *
+ * @generated from message morse.v1.ReactMessage
+ */
+export type ReactMessage = Message$1<"morse.v1.ReactMessage"> & {
+  /**
+   * @generated from field: string conversation_id = 1;
+   */
+  conversationId: string;
+
+  /**
+   * @generated from field: string message_id = 2;
+   */
+  messageId: string;
+
+  /**
+   * @generated from field: string emoji = 3;
+   */
+  emoji: string;
+
+  /**
+   * @generated from field: bool remove = 4;
+   */
+  remove: boolean;
+};
+
+/**
+ * Describes the message morse.v1.ReactMessage.
+ * Use `create(ReactMessageSchema)` to create a new message.
+ */
+export const ReactMessageSchema: GenMessage<ReactMessage> = /*@__PURE__*/
+  messageDesc(file_morse, 7);
+
+/**
  * The reader has opened the conversation and all messages up to seq are read.
  *
  * @generated from message morse.v1.ReadUpTo
@@ -369,7 +418,7 @@ export type ReadUpTo = Message$1<"morse.v1.ReadUpTo"> & {
  * Use `create(ReadUpToSchema)` to create a new message.
  */
 export const ReadUpToSchema: GenMessage<ReadUpTo> = /*@__PURE__*/
-  messageDesc(file_morse, 7);
+  messageDesc(file_morse, 8);
 
 /**
  * The peer's device has ingested everything up to seq (auto-sent by the
@@ -394,7 +443,7 @@ export type DeliveredUpTo = Message$1<"morse.v1.DeliveredUpTo"> & {
  * Use `create(DeliveredUpToSchema)` to create a new message.
  */
 export const DeliveredUpToSchema: GenMessage<DeliveredUpTo> = /*@__PURE__*/
-  messageDesc(file_morse, 8);
+  messageDesc(file_morse, 9);
 
 /**
  * @generated from message morse.v1.Typing
@@ -421,7 +470,7 @@ export type Typing = Message$1<"morse.v1.Typing"> & {
  * Use `create(TypingSchema)` to create a new message.
  */
 export const TypingSchema: GenMessage<Typing> = /*@__PURE__*/
-  messageDesc(file_morse, 9);
+  messageDesc(file_morse, 10);
 
 /**
  * @generated from message morse.v1.PresenceSubscribe
@@ -438,7 +487,7 @@ export type PresenceSubscribe = Message$1<"morse.v1.PresenceSubscribe"> & {
  * Use `create(PresenceSubscribeSchema)` to create a new message.
  */
 export const PresenceSubscribeSchema: GenMessage<PresenceSubscribe> = /*@__PURE__*/
-  messageDesc(file_morse, 10);
+  messageDesc(file_morse, 11);
 
 /**
  * @generated from message morse.v1.PresenceGet
@@ -455,7 +504,7 @@ export type PresenceGet = Message$1<"morse.v1.PresenceGet"> & {
  * Use `create(PresenceGetSchema)` to create a new message.
  */
 export const PresenceGetSchema: GenMessage<PresenceGet> = /*@__PURE__*/
-  messageDesc(file_morse, 11);
+  messageDesc(file_morse, 12);
 
 /**
  * @generated from message morse.v1.Pong
@@ -472,7 +521,7 @@ export type Pong = Message$1<"morse.v1.Pong"> & {
  * Use `create(PongSchema)` to create a new message.
  */
 export const PongSchema: GenMessage<Pong> = /*@__PURE__*/
-  messageDesc(file_morse, 12);
+  messageDesc(file_morse, 13);
 
 /**
  * @generated from message morse.v1.Hello
@@ -494,7 +543,7 @@ export type Hello = Message$1<"morse.v1.Hello"> & {
  * Use `create(HelloSchema)` to create a new message.
  */
 export const HelloSchema: GenMessage<Hello> = /*@__PURE__*/
-  messageDesc(file_morse, 13);
+  messageDesc(file_morse, 14);
 
 /**
  * The server has persisted the message and issued it a sequence number. Sent
@@ -530,7 +579,7 @@ export type Ack = Message$1<"morse.v1.Ack"> & {
  * Use `create(AckSchema)` to create a new message.
  */
 export const AckSchema: GenMessage<Ack> = /*@__PURE__*/
-  messageDesc(file_morse, 14);
+  messageDesc(file_morse, 15);
 
 /**
  * @generated from message morse.v1.NewMessages
@@ -547,7 +596,7 @@ export type NewMessages = Message$1<"morse.v1.NewMessages"> & {
  * Use `create(NewMessagesSchema)` to create a new message.
  */
 export const NewMessagesSchema: GenMessage<NewMessages> = /*@__PURE__*/
-  messageDesc(file_morse, 15);
+  messageDesc(file_morse, 16);
 
 /**
  * @generated from message morse.v1.MessageUpdated
@@ -564,7 +613,7 @@ export type MessageUpdated = Message$1<"morse.v1.MessageUpdated"> & {
  * Use `create(MessageUpdatedSchema)` to create a new message.
  */
 export const MessageUpdatedSchema: GenMessage<MessageUpdated> = /*@__PURE__*/
-  messageDesc(file_morse, 16);
+  messageDesc(file_morse, 17);
 
 /**
  * @generated from message morse.v1.MessageDeleted
@@ -591,7 +640,68 @@ export type MessageDeleted = Message$1<"morse.v1.MessageDeleted"> & {
  * Use `create(MessageDeletedSchema)` to create a new message.
  */
 export const MessageDeletedSchema: GenMessage<MessageDeleted> = /*@__PURE__*/
-  messageDesc(file_morse, 17);
+  messageDesc(file_morse, 18);
+
+/**
+ * A message's reaction summary changed. Broadcasts carry counts with mine
+ * cleared (per-observer). Page-fetched Message.reactions carry an accurate
+ * mine computed for the requesting user.
+ *
+ * @generated from message morse.v1.MessageReacted
+ */
+export type MessageReacted = Message$1<"morse.v1.MessageReacted"> & {
+  /**
+   * @generated from field: string conversation_id = 1;
+   */
+  conversationId: string;
+
+  /**
+   * @generated from field: string message_id = 2;
+   */
+  messageId: string;
+
+  /**
+   * @generated from field: repeated morse.v1.Reaction reactions = 3;
+   */
+  reactions: Reaction[];
+};
+
+/**
+ * Describes the message morse.v1.MessageReacted.
+ * Use `create(MessageReactedSchema)` to create a new message.
+ */
+export const MessageReactedSchema: GenMessage<MessageReacted> = /*@__PURE__*/
+  messageDesc(file_morse, 19);
+
+/**
+ * One emoji summary on a message: how many users reacted and — where the
+ * server knows the observer — whether that observer is one of them.
+ *
+ * @generated from message morse.v1.Reaction
+ */
+export type Reaction = Message$1<"morse.v1.Reaction"> & {
+  /**
+   * @generated from field: string emoji = 1;
+   */
+  emoji: string;
+
+  /**
+   * @generated from field: uint32 count = 2;
+   */
+  count: number;
+
+  /**
+   * @generated from field: bool mine = 3;
+   */
+  mine: boolean;
+};
+
+/**
+ * Describes the message morse.v1.Reaction.
+ * Use `create(ReactionSchema)` to create a new message.
+ */
+export const ReactionSchema: GenMessage<Reaction> = /*@__PURE__*/
+  messageDesc(file_morse, 20);
 
 /**
  * @generated from message morse.v1.ReadReceipt
@@ -623,7 +733,7 @@ export type ReadReceipt = Message$1<"morse.v1.ReadReceipt"> & {
  * Use `create(ReadReceiptSchema)` to create a new message.
  */
 export const ReadReceiptSchema: GenMessage<ReadReceipt> = /*@__PURE__*/
-  messageDesc(file_morse, 18);
+  messageDesc(file_morse, 21);
 
 /**
  * @generated from message morse.v1.DeliveredReceipt
@@ -650,7 +760,7 @@ export type DeliveredReceipt = Message$1<"morse.v1.DeliveredReceipt"> & {
  * Use `create(DeliveredReceiptSchema)` to create a new message.
  */
 export const DeliveredReceiptSchema: GenMessage<DeliveredReceipt> = /*@__PURE__*/
-  messageDesc(file_morse, 19);
+  messageDesc(file_morse, 22);
 
 /**
  * @generated from message morse.v1.PresenceChanged
@@ -672,7 +782,7 @@ export type PresenceChanged = Message$1<"morse.v1.PresenceChanged"> & {
  * Use `create(PresenceChangedSchema)` to create a new message.
  */
 export const PresenceChangedSchema: GenMessage<PresenceChanged> = /*@__PURE__*/
-  messageDesc(file_morse, 20);
+  messageDesc(file_morse, 23);
 
 /**
  * @generated from message morse.v1.PresenceSnapshot
@@ -689,7 +799,7 @@ export type PresenceSnapshot = Message$1<"morse.v1.PresenceSnapshot"> & {
  * Use `create(PresenceSnapshotSchema)` to create a new message.
  */
 export const PresenceSnapshotSchema: GenMessage<PresenceSnapshot> = /*@__PURE__*/
-  messageDesc(file_morse, 21);
+  messageDesc(file_morse, 24);
 
 /**
  * The client is missing messages after the given seq in a conversation; it
@@ -714,7 +824,7 @@ export type SyncGap = Message$1<"morse.v1.SyncGap"> & {
  * Use `create(SyncGapSchema)` to create a new message.
  */
 export const SyncGapSchema: GenMessage<SyncGap> = /*@__PURE__*/
-  messageDesc(file_morse, 22);
+  messageDesc(file_morse, 25);
 
 /**
  * @generated from message morse.v1.ServerError
@@ -741,7 +851,7 @@ export type ServerError = Message$1<"morse.v1.ServerError"> & {
  * Use `create(ServerErrorSchema)` to create a new message.
  */
 export const ServerErrorSchema: GenMessage<ServerError> = /*@__PURE__*/
-  messageDesc(file_morse, 23);
+  messageDesc(file_morse, 26);
 
 /**
  * @generated from message morse.v1.User
@@ -788,7 +898,7 @@ export type User = Message$1<"morse.v1.User"> & {
  * Use `create(UserSchema)` to create a new message.
  */
 export const UserSchema: GenMessage<User> = /*@__PURE__*/
-  messageDesc(file_morse, 24);
+  messageDesc(file_morse, 27);
 
 /**
  * @generated from message morse.v1.Presence
@@ -810,7 +920,7 @@ export type Presence = Message$1<"morse.v1.Presence"> & {
  * Use `create(PresenceSchema)` to create a new message.
  */
 export const PresenceSchema: GenMessage<Presence> = /*@__PURE__*/
-  messageDesc(file_morse, 25);
+  messageDesc(file_morse, 28);
 
 /**
  * @generated from message morse.v1.Message
@@ -870,6 +980,13 @@ export type Message = Message$1<"morse.v1.Message"> & {
    * @generated from field: uint64 created_at = 11;
    */
   createdAt: bigint;
+
+  /**
+   * Aggregated emoji reactions (counts; mine per-observer where computed).
+   *
+   * @generated from field: repeated morse.v1.Reaction reactions = 12;
+   */
+  reactions: Reaction[];
 };
 
 /**
@@ -877,7 +994,7 @@ export type Message = Message$1<"morse.v1.Message"> & {
  * Use `create(MessageSchema)` to create a new message.
  */
 export const MessageSchema: GenMessage<Message> = /*@__PURE__*/
-  messageDesc(file_morse, 26);
+  messageDesc(file_morse, 29);
 
 /**
  * Attachment metadata carried by media messages. Rendered inline for photos,
@@ -932,7 +1049,7 @@ export type File = Message$1<"morse.v1.File"> & {
  * Use `create(FileSchema)` to create a new message.
  */
 export const FileSchema: GenMessage<File> = /*@__PURE__*/
-  messageDesc(file_morse, 27);
+  messageDesc(file_morse, 30);
 
 /**
  * @generated from message morse.v1.MediaContent
@@ -956,7 +1073,7 @@ export type MediaContent = Message$1<"morse.v1.MediaContent"> & {
  * Use `create(MediaContentSchema)` to create a new message.
  */
 export const MediaContentSchema: GenMessage<MediaContent> = /*@__PURE__*/
-  messageDesc(file_morse, 28);
+  messageDesc(file_morse, 31);
 
 /**
  * @generated from message morse.v1.MessageContent
@@ -985,7 +1102,7 @@ export type MessageContent = Message$1<"morse.v1.MessageContent"> & {
  * Use `create(MessageContentSchema)` to create a new message.
  */
 export const MessageContentSchema: GenMessage<MessageContent> = /*@__PURE__*/
-  messageDesc(file_morse, 29);
+  messageDesc(file_morse, 32);
 
 /**
  * @generated from message morse.v1.TextContent
@@ -1007,7 +1124,7 @@ export type TextContent = Message$1<"morse.v1.TextContent"> & {
  * Use `create(TextContentSchema)` to create a new message.
  */
 export const TextContentSchema: GenMessage<TextContent> = /*@__PURE__*/
-  messageDesc(file_morse, 30);
+  messageDesc(file_morse, 33);
 
 /**
  * @generated from message morse.v1.TextEntity
@@ -1044,7 +1161,7 @@ export type TextEntity = Message$1<"morse.v1.TextEntity"> & {
  * Use `create(TextEntitySchema)` to create a new message.
  */
 export const TextEntitySchema: GenMessage<TextEntity> = /*@__PURE__*/
-  messageDesc(file_morse, 31);
+  messageDesc(file_morse, 34);
 
 /**
  * @generated from enum morse.v1.MessageKind

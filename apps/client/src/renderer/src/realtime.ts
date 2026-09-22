@@ -117,6 +117,10 @@ function wire(s: MorseSocket): void {
     conversation.remove(conversationId, messageId)
   })
 
+  s.on("messageReacted", ({ conversationId, messageId, reactions }) => {
+    conversation.reacted(conversationId, messageId, reactions)
+  })
+
   s.on("readReceipt", ({ conversationId, userId, seq }) => {
     if (userId === selfId) return
     conversation.receipt("read", seq)
@@ -244,6 +248,10 @@ export function sendDelivered(chatId: string, seq: bigint): void {
 export function sendTyping(chatId: string, isTyping: boolean): void {
   if (!selfId) return
   socket?.typing(chatId, selfId, isTyping)
+}
+
+export function sendReact(chatId: string, messageId: string, emoji: string, remove: boolean): void {
+  socket?.react(chatId, messageId, emoji, remove)
 }
 
 export function editText(chatId: string, messageId: string, text: string): void {

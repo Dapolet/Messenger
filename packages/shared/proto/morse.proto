@@ -34,6 +34,7 @@ message ClientEnvelope {
     // Sent immediately after connect with the last seq the client has cached
     // per conversation, so the server can tell it what it missed.
     SyncQuery sync_query = 11;
+    ReactMessage react_message = 12;
   }
 }
 
@@ -56,6 +57,7 @@ message ServerEnvelope {
     PresenceSnapshot presence_snapshot = 12;
     SyncGap sync_gap = 13;
     ServerError error = 14;
+    MessageReacted message_reacted = 15;
   }
 }
 
@@ -95,6 +97,17 @@ message DeleteMessage {
   // false = "delete for me" (local shadow on this device, server keeps the
   // comment_messages), true = "delete for everyone" (tombstone broadcast).
   bool for_everyone = 3;
+}
+
+// Reacts to a message. A user holds at most one reaction per message: setting
+// an emoji replaces any previous choice, and remove=true clears it. Reacting
+// with the same emoji you already hold is a no-op that still resolves to the
+// same summary.
+message ReactMessage {
+  string conversation_id = 1;
+  string message_id = 2;
+  string emoji = 3;
+  bool remove = 4;
 }
 
 // The reader has opened the conversation and all messages up to seq are read.
@@ -159,6 +172,23 @@ message MessageDeleted {
   string conversation_id = 1;
   string message_id = 2;
   bool for_everyone = 3;
+}
+
+// A message's reaction summary changed. Broadcasts carry counts with mine
+// cleared (per-observer). Page-fetched Message.reactions carry an accurate
+// mine computed for the requesting user.
+message MessageReacted {
+  string conversation_id = 1;
+  string message_id = 2;
+  repeated Reaction reactions = 3;
+}
+
+// One emoji summary on a message: how many users reacted and — where the
+// server knows the observer — whether that observer is one of them.
+message Reaction {
+  string emoji = 1;
+  uint32 count = 2;
+  bool mine = 3;
 }
 
 message ReadReceipt {
@@ -228,6 +258,8 @@ message Message {
   optional uint64 edited_at = 9;
   optional uint64 deleted_at = 10;
   uint64 created_at = 11;
+  // Aggregated emoji reactions (counts; mine per-observer where computed).
+  repeated Reaction reactions = 12;
 }
 
 enum MessageKind {

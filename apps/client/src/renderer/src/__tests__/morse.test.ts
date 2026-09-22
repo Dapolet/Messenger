@@ -6,6 +6,7 @@ import {
   HelloSchema,
   MessageDeletedSchema,
   MessageKind,
+  MessageReactedSchema,
   MessageSchema,
   MessageUpdatedSchema,
   NewMessagesSchema,
@@ -47,9 +48,9 @@ class FakeWebSocket {
 }
 
 const kinds = [
-  "hello", "pong", "ack", "messages", "messageUpdated", "messageDeleted", "readReceipt",
-  "deliveredReceipt", "typing", "presenceChanged", "presenceSnapshot", "syncGap", "error",
-  "close",
+  "hello", "pong", "ack", "messages", "messageUpdated", "messageDeleted", "messageReacted",
+  "readReceipt", "deliveredReceipt", "typing", "presenceChanged", "presenceSnapshot", "syncGap",
+  "error", "close",
 ] as const
 
 function installFakes() {
@@ -262,5 +263,55 @@ describe("MorseSocket envelope routing", () => {
     expect(del.conversationId).toBe("c-1")
     expect(del.messageId).toBe("m-1")
     expect(del.forEveryone).toBe(true)
+  })
+
+  it("routes messageReacted with count-only summaries", () => {
+    const { got, inject } = wireSocket()
+    inject({
+      msg: {
+        case: "messageReacted",
+        value: create(MessageReactedSchema, {
+          conversationId: "c-1",
+          messageId: "m1",
+          reactions: [
+            { emoji: "👍", count: 2, mine: false },
+            { emoji: "❤️", count: 1, mine: false },
+          ],
+        }),
+      },
+    })
+    const ev = got("messageReacted")[0]
+    expect(ev.conversationId).toBe("c-1")
+    expect(ev.messageId).toBe("m1")
+    const flat = ev.reactions.map((r: { emoji: string; count: number; mine: boolean }) => ({
+      emoji: r.emoji,
+      count: r.count,
+      mine: r.mine,
+    }))
+    expect(flat).toEqual([
+      { emoji: "👍", count: 2, mine: false },
+      { emoji: "❤️", count: 1, mine: false },
+    ])
+  })
+
+  it("encodes reactMessage with emoji and remove flag", () => {
+    const { socket, ws } = wireSocket()
+    socket.react("c-1", "m-1", "👍", false)
+    const env = fromBinary(ClientEnvelopeSchema, new Uint8Array(ws.sent.at(-1)!))
+    if (env.msg?.case !== "reactMessage") {
+      throw new Error(`expected reactMessage, got ${env.msg?.case}`)
+    }
+    const react = env.msg.value
+    expect(react.conversationId).toBe("c-1")
+    expect(react.messageId).toBe("m-1")
+    expect(react.emoji).toBe("👍")
+    expect(react.remove).toBe(false)
+
+    socket.react("c-1", "m-1", "👍", true)
+    const env2 = fromBinary(ClientEnvelopeSchema, new Uint8Array(ws.sent.at(-1)!))
+    if (env2.msg?.case !== "reactMessage") {
+      throw new Error(`expected reactMessage, got ${env2.msg?.case}`)
+    }
+    expect(env2.msg.value.remove).toBe(true)
   })
 })

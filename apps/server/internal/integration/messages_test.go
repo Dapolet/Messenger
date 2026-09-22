@@ -57,7 +57,7 @@ func TestListMessagesBeforeAndDifference(t *testing.T) {
 	}
 
 	// Difference resumes strictly after a cursor, ascending.
-	diff, watermark, err := env.messages.Difference(ctx, chatID, 27, 100)
+	diff, watermark, err := env.messages.Difference(ctx, chatID, 27, 100, a.ID)
 	if err != nil {
 		t.Fatalf("Difference: %v", err)
 	}

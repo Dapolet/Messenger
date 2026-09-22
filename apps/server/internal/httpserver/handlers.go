@@ -434,7 +434,7 @@ func (h *Handlers) chatMessages(w http.ResponseWriter, r *http.Request) {
 	if before < 0 {
 		before = math.MaxInt64
 	}
-	msgs, watermark, err := h.deps.Messages.List(r.Context(), chatID, before, parseLimit(r, 50))
+	msgs, watermark, err := h.deps.Messages.List(r.Context(), chatID, before, parseLimit(r, 50), h.userID(r))
 	if err != nil {
 		h.msgErr(w, err)
 		return
@@ -449,7 +449,7 @@ func (h *Handlers) chatDifference(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	after := int64(parseUintParam(r, "after_seq", 0))
-	msgs, watermark, err := h.deps.Messages.Difference(r.Context(), chatID, after, parseLimit(r, 1000))
+	msgs, watermark, err := h.deps.Messages.Difference(r.Context(), chatID, after, parseLimit(r, 1000), h.userID(r))
 	if err != nil {
 		h.msgErr(w, err)
 		return

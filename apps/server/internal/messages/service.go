@@ -103,7 +103,11 @@ func (s *Service) Edit(ctx context.Context, senderID, chatID, msgID string, newC
 	if err != nil {
 		return nil, err
 	}
-	return Proto(updated), nil
+	out := Proto(updated)
+	if err := s.attachReactions(ctx, chatID, out, senderID); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // DeleteForEveryone tombstones a message owned by the caller.
@@ -146,8 +150,49 @@ func (s *Service) MarkDelivered(ctx context.Context, userID, chatID string, seq 
 	return s.db.MarkDelivered(ctx, chatID, userID, seq)
 }
 
-// List paginates backwards (newest first) from beforeSeq.
-func (s *Service) List(ctx context.Context, chatID string, beforeSeq int64, limit int) ([]*rpc.Message, uint64, error) {
+const maxEmojiLen = 16
+
+// React sets (replace) or removes the caller's reaction on a message. With
+// remove=false, emoji must be non-empty and replaces any prior reaction of
+// the caller; with remove=true the caller's reaction is cleared regardless of
+// emoji. The returned message carries the updated per-observer summary.
+func (s *Service) React(ctx context.Context, userID, chatID, msgID, emoji string, remove bool) (*rpc.Message, error) {
+	if _, err := uuid.Parse(msgID); err != nil {
+		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
+	}
+	if len([]rune(emoji)) > maxEmojiLen {
+		return nil, fmt.Errorf("%w: emoji too long", ErrInvalid)
+	}
+	row, err := s.db.MessageByID(ctx, chatID, msgID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.DeletedAt != nil {
+		return nil, ErrNotFound
+	}
+	if !remove {
+		if emoji == "" {
+			return nil, fmt.Errorf("%w: emoji required", ErrInvalid)
+		}
+		if err := s.db.SetReaction(ctx, chatID, msgID, userID, emoji); err != nil {
+			return nil, err
+		}
+	} else if err := s.db.ClearReaction(ctx, chatID, msgID, userID); err != nil {
+		return nil, err
+	}
+	out := Proto(row)
+	if err := s.attachReactions(ctx, chatID, out, userID); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// List paginates backwards (newest first) from beforeSeq, hydrating reactions
+// for the observer.
+func (s *Service) List(ctx context.Context, chatID string, beforeSeq int64, limit int, observer string) ([]*rpc.Message, uint64, error) {
 	watermark, err := s.db.ConversationLastSeq(ctx, chatID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, 0, ErrNotFound
@@ -159,11 +204,16 @@ func (s *Service) List(ctx context.Context, chatID string, beforeSeq int64, limi
 	if err != nil {
 		return nil, 0, err
 	}
-	return toProtoList(rows), uint64(watermark), nil
+	out, err := s.toProtoList(ctx, chatID, rows, observer)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, uint64(watermark), nil
 }
 
-// Difference returns every message strictly after afterSeq, ascending.
-func (s *Service) Difference(ctx context.Context, chatID string, afterSeq int64, limit int) ([]*rpc.Message, uint64, error) {
+// Difference returns every message strictly after afterSeq, ascending, with
+// reactions hydrated for the observer.
+func (s *Service) Difference(ctx context.Context, chatID string, afterSeq int64, limit int, observer string) ([]*rpc.Message, uint64, error) {
 	watermark, err := s.db.ConversationLastSeq(ctx, chatID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, 0, ErrNotFound
@@ -175,7 +225,11 @@ func (s *Service) Difference(ctx context.Context, chatID string, afterSeq int64,
 	if err != nil {
 		return nil, 0, err
 	}
-	return toProtoList(rows), uint64(watermark), nil
+	out, err := s.toProtoList(ctx, chatID, rows, observer)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, uint64(watermark), nil
 }
 
 // resolveContent validates a Send content and returns its jsonb payload plus
@@ -314,10 +368,44 @@ func kindFromRow(kind string) rpc.MessageKind {
 	}
 }
 
-func toProtoList(rows []store.MessageRow) []*rpc.Message {
+// attachReactions merges the per-observer reaction summary onto a single
+// converted message.
+func (s *Service) attachReactions(ctx context.Context, chatID string, m *rpc.Message, observer string) error {
+	reacts, err := s.db.ReactionsForMessage(ctx, chatID, m.GetId(), observer)
+	if err != nil {
+		return err
+	}
+	m.Reactions = reactionsToProto(reacts)
+	return nil
+}
+
+// toProtoList converts rows to wire form, hydrating reactions for the
+// observer with a single batched query (no N+1).
+func (s *Service) toProtoList(ctx context.Context, chatID string, rows []store.MessageRow, observer string) ([]*rpc.Message, error) {
+	ids := make([]string, 0, len(rows))
+	for i := range rows {
+		ids = append(ids, rows[i].ID)
+	}
+	reacts, err := s.db.ReactionsForMessages(ctx, chatID, ids, observer)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]*rpc.Message, 0, len(rows))
 	for i := range rows {
-		out = append(out, Proto(&rows[i]))
+		m := Proto(&rows[i])
+		m.Reactions = reactionsToProto(reacts[rows[i].ID])
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+func reactionsToProto(in []store.Reaction) []*rpc.Reaction {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]*rpc.Reaction, 0, len(in))
+	for _, r := range in {
+		out = append(out, &rpc.Reaction{Emoji: r.Emoji, Count: uint32(r.Count), Mine: r.Mine})
 	}
 	return out
 }

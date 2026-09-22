@@ -7,6 +7,7 @@ import {
   MessageKind,
   MessageSchema,
   Message as MessageShape,
+  ReactionSchema,
   User,
 } from "@morse/shared"
 import * as api from "./api"
@@ -254,6 +255,12 @@ export const messagesStore = createStore<MessagesState>({
   peerReadSeq: 0n,
 })
 
+// Client-local record of the emoji the current user holds per message.
+// Broadcasts arrive mine-less (counts only); this stamps mine back onto the
+// summary and survives until this device reloads. Persisted per-observer mine
+// comes from the server on page fetch.
+const myReactions = new Map<string, string>()
+
 let orderCounter = 0
 
 function sortMessages(items: ViewMessage[]): ViewMessage[] {
@@ -439,6 +446,32 @@ export const conversation = {
       ...cur,
       items: cur.items.map((i) => (i.msg.id === msg.id ? { ...i, msg } : i)),
     })
+  },
+  reacted(
+    conversationId: string,
+    messageId: string,
+    reactions: MessageShape["reactions"] | { emoji: string; count: number; mine: boolean }[],
+  ): void {
+    const cur = messagesStore.get()
+    if (cur.chatId !== conversationId) return
+    const mineEmoji = myReactions.get(messageId)
+    const stamped = (reactions ?? []).map((r) =>
+      create(ReactionSchema, {
+        emoji: r.emoji,
+        count: Number(r.count),
+        mine: r.emoji === mineEmoji,
+      }),
+    )
+    messagesStore.set({
+      ...cur,
+      items: cur.items.map((i) =>
+        i.msg.id === messageId ? { ...i, msg: { ...i.msg, reactions: stamped } } : i,
+      ),
+    })
+  },
+  rememberReaction(messageId: string, emoji: string | undefined): void {
+    if (emoji) myReactions.set(messageId, emoji)
+    else myReactions.delete(messageId)
   },
   remove(conversationId: string, messageId: string): void {
     const cur = messagesStore.get()

@@ -11,6 +11,8 @@ import {
   msgExcerpt,
   msgMedia,
   msgText,
+  QUICK_REACTIONS,
+  recomputeReactions,
   uuid,
 } from "../ui/helpers"
 
@@ -111,5 +113,45 @@ describe("ui or helpers", () => {
     const b = uuid()
     expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
     expect(a).not.toBe(b)
+  })
+})
+
+describe("recomputeReactions", () => {
+  it("adds a reaction when I hold none", () => {
+    expect(recomputeReactions([{ emoji: "👍", count: 2, mine: false }], undefined, "👍")).toEqual([
+      { emoji: "👍", count: 3, mine: true },
+    ])
+  })
+
+  it("replaces my held reaction when I pick a new emoji", () => {
+    const cur = [
+      { emoji: "👍", count: 1, mine: true },
+      { emoji: "❤️", count: 3, mine: false },
+    ]
+    expect(recomputeReactions(cur, "👍", "❤️")).toEqual([{ emoji: "❤️", count: 4, mine: true }])
+  })
+
+  it("sorts ascending by emoji and drops zero counts", () => {
+    const cur = [
+      { emoji: "👍", count: 1, mine: true },
+      { emoji: "❤️", count: 1, mine: false },
+    ]
+    expect(recomputeReactions(cur, "👍", undefined)).toEqual([{ emoji: "❤️", count: 1, mine: false }])
+  })
+
+  it("removing a non-held emoji is a no-op", () => {
+    expect(recomputeReactions([{ emoji: "👍", count: 2, mine: false }], undefined, undefined)).toEqual([
+      { emoji: "👍", count: 2, mine: false },
+    ])
+  })
+
+  it("re-picking my held emoji keeps the count (no double add)", () => {
+    const cur = [{ emoji: "👍", count: 1, mine: true }]
+    expect(recomputeReactions(cur, "👍", "👍")).toEqual([{ emoji: "👍", count: 1, mine: true }])
+  })
+
+  it("QUICK_REACTIONS is a stable non-empty palette", () => {
+    expect(QUICK_REACTIONS.length).toBeGreaterThan(3)
+    expect(new Set(QUICK_REACTIONS).size).toBe(QUICK_REACTIONS.length)
   })
 })

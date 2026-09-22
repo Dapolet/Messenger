@@ -12,6 +12,7 @@ import {
   Message,
   PresenceSubscribeSchema,
   ReadUpToSchema,
+  ReactMessageSchema,
   SendMessageSchema,
   ServerEnvelopeSchema,
   SyncQuerySchema,
@@ -44,6 +45,7 @@ export interface MorseEvents {
   messages: { messages: Message[] }
   messageUpdated: { message: Message }
   messageDeleted: { conversationId: string; messageId: string; forEveryone: boolean }
+  messageReacted: { conversationId: string; messageId: string; reactions: Message["reactions"] }
   readReceipt: { conversationId: string; userId: string; seq: bigint; readAt: bigint }
   deliveredReceipt: { conversationId: string; userId: string; seq: bigint }
   typing: { conversationId: string; userId: string; isTyping: boolean }
@@ -194,6 +196,13 @@ export class MorseSocket {
     })
   }
 
+  react(conversationId: string, messageId: string, emoji: string, remove: boolean): void {
+    this.send({
+      case: "reactMessage",
+      value: create(ReactMessageSchema, { conversationId, messageId, emoji, remove }),
+    })
+  }
+
   readUpTo(conversationId: string, seq: bigint): void {
     this.send({ case: "readUpTo", value: create(ReadUpToSchema, { conversationId, seq }) })
   }
@@ -259,6 +268,13 @@ export class MorseSocket {
           conversationId: v.conversationId,
           messageId: v.messageId,
           forEveryone: v.forEveryone,
+        })
+        break
+      case "messageReacted":
+        this.emit("messageReacted", {
+          conversationId: v.conversationId,
+          messageId: v.messageId,
+          reactions: v.reactions ?? [],
         })
         break
       case "readReceipt":

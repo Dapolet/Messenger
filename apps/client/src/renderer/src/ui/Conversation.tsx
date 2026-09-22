@@ -22,6 +22,8 @@ import {
   msgExcerpt,
   msgMedia,
   msgText,
+  QUICK_REACTIONS,
+  recomputeReactions,
   uuid,
 } from "./helpers"
 import * as api from "../api"
@@ -171,6 +173,20 @@ export function Conversation({
     realtime.deleteMessage(chat.id, view.msg.id, forEveryone)
   }
 
+  function onReact(view: ViewMessage, emoji: string): void {
+    const current = (view.msg.reactions ?? []).map((r) => ({
+      emoji: r.emoji,
+      count: Number(r.count),
+      mine: Boolean(r.mine),
+    }))
+    const held = current.find((r) => r.mine)?.emoji
+    const target = held === emoji ? undefined : emoji
+    const next = recomputeReactions(current, held, target)
+    conversation.rememberReaction(view.msg.id, target)
+    conversation.reacted(view.msg.conversationId, view.msg.id, next)
+    realtime.sendReact(view.msg.conversationId, view.msg.id, emoji, target === undefined)
+  }
+
   async function copyText(view: ViewMessage): Promise<void> {
     const text = msgText(view.msg)
     if (!text) return
@@ -298,6 +314,7 @@ export function Conversation({
                 onDelete={doDelete}
                 onCopy={copyText}
                 onJumpTo={jumpTo}
+                onReact={onReact}
               />
             </li>
           ))}
@@ -424,6 +441,7 @@ function Bubble({
   onDelete,
   onCopy,
   onJumpTo,
+  onReact,
 }: {
   view: ViewMessage
   user: User
@@ -436,6 +454,7 @@ function Bubble({
   onDelete: (view: ViewMessage, forEveryone: boolean) => void
   onCopy: (view: ViewMessage) => void
   onJumpTo: (view: ViewMessage) => void
+  onReact: (view: ViewMessage, emoji: string) => void
 }) {
   const { msg, optimistic, sendStatus } = view
   const mine = isSelf(msg, user.id)
@@ -446,6 +465,8 @@ function Bubble({
   const createdAt = msg.createdAt !== undefined ? new Date(Number(msg.createdAt)) : undefined
   const [hovered, setHovered] = useState(false)
   const [deleteArmed, setDeleteArmed] = useState(false)
+  const [reactOpen, setReactOpen] = useState(false)
+  const reactions = msg.reactions ?? []
   const target =
     msg.replyToSeq && msg.replyToSeq > 0n
       ? items.find((i) => i.msg.seq === msg.replyToSeq)
@@ -462,6 +483,7 @@ function Bubble({
       onMouseLeave={() => {
         setHovered(false)
         setDeleteArmed(false)
+        setReactOpen(false)
       }}
     >
       <div className={`flex max-w-[75%] flex-col gap-1 ${mine ? "items-end" : "items-start"}`}>
@@ -498,17 +520,46 @@ function Bubble({
               <I.CloseIcon className="h-3.5 w-3.5" />
             </button>
           </div>
+        ) : reactOpen ? (
+          <div
+            className="flex items-center gap-1 rounded-full border border-border bg-panel px-1.5 py-1 shadow-lg"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {QUICK_REACTIONS.map((em) => (
+              <button
+                key={em}
+                onClick={() => {
+                  onReact(view, em)
+                  setReactOpen(false)
+                }}
+                className="rounded-full p-0.5 text-lg transition hover:scale-110 hover:bg-elevated"
+                aria-label={`React ${em}`}
+              >
+                {em}
+              </button>
+            ))}
+          </div>
         ) : hovered ? (
           <div className="flex items-center gap-0.5 text-muted">
             {!optimistic && !deleted && (
-              <button
-                onClick={() => onReply(view)}
-                className="rounded-md p-1.5 transition hover:bg-elevated hover:text-text"
-                aria-label="Reply"
-                title="Reply"
-              >
-                <I.ReplyIcon className="h-3.5 w-3.5" />
-              </button>
+              <>
+                <button
+                  onClick={() => setReactOpen(true)}
+                  className="rounded-md p-1.5 transition hover:bg-elevated hover:text-text"
+                  aria-label="React"
+                  title="React"
+                >
+                  <I.SmileIcon className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={() => onReply(view)}
+                  className="rounded-md p-1.5 transition hover:bg-elevated hover:text-text"
+                  aria-label="Reply"
+                  title="Reply"
+                >
+                  <I.ReplyIcon className="h-3.5 w-3.5" />
+                </button>
+              </>
             )}
             {text && (
               <button
@@ -580,6 +631,26 @@ function Bubble({
             </button>
           )}
         </div>
+        {reactions.length > 0 && (
+          <div className={`flex max-w-full flex-wrap gap-1 ${mine ? "justify-end" : "justify-start"}`}>
+            {reactions.map((r) => (
+              <button
+                key={r.emoji}
+                onClick={() => onReact(view, r.emoji)}
+                className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition ${
+                  r.mine
+                    ? "border-accent bg-accent/10 text-accent"
+                    : "border-border bg-panel text-text hover:bg-elevated"
+                }`}
+                aria-label={`Reaction ${r.emoji}`}
+                title={`${r.emoji} × ${r.count}`}
+              >
+                <span>{r.emoji}</span>
+                {Number(r.count) > 1 && <span>{Number(r.count)}</span>}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )
