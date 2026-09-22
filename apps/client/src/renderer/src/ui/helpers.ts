@@ -1,10 +1,33 @@
-import { Message } from "@morse/shared"
+import { File as FileShape, Message } from "@morse/shared"
 import type { User } from "@morse/shared"
 
 export function msgText(msg: Message): string {
   const content = msg.content
   if (content?.type.case === "text") return content.type.value?.text ?? ""
+  if (content?.type.case === "media") return content.type.value?.caption ?? ""
   return ""
+}
+
+/** Media attachment of a message, if any. */
+export function msgMedia(msg: Message): { file?: FileShape; caption: string } | undefined {
+  const content = msg.content
+  if (content?.type.case !== "media") return undefined
+  const media = content.type.value
+  return { file: media?.file, caption: media?.caption ?? "" }
+}
+
+/** 1.2 MB / 845 KB style sizes for file chips. */
+export function fmtBytes(size: bigint): string {
+  const n = Number(size)
+  if (!Number.isFinite(n) || n <= 0) return ""
+  const units = ["B", "KB", "MB", "GB"]
+  let i = 0
+  let v = n
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`
 }
 
 export function isSelf(msg: Message, selfId: string): boolean {

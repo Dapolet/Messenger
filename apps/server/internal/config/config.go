@@ -19,6 +19,17 @@ type SMTP struct {
 	Enable bool
 }
 
+// S3 holds the object-storage settings used for message attachments. Dev
+// defaults point at the MinIO service in docker-compose (bucket morse-media).
+type S3 struct {
+	Endpoint  string // host:port, without scheme
+	AccessKey string
+	SecretKey string
+	Bucket    string
+	Region    string
+	UseSSL    bool
+}
+
 type Config struct {
 	AppEnv          string
 	HTTPAddr        string
@@ -33,6 +44,8 @@ type Config struct {
 	SMTP            SMTP
 	OTPDevPrint     bool
 	// MaxImageBytes / upload limits arrive with media in Phase 2.
+	MaxUploadBytes int64
+	S3             S3
 }
 
 func Load() (*Config, error) {
@@ -48,6 +61,15 @@ func Load() (*Config, error) {
 		AccessTokenTTL:  mustDuration(getenv("MOSSE_ACCESS_TOKEN_TTL", "15m")),
 		RefreshTokenTTL: mustDuration(getenv("MOSSE_REFRESH_TOKEN_TTL", "8760h")),
 		OTPDevPrint:     getenvBool("MOSSE_OTP_DEV_PRINT", true),
+		MaxUploadBytes:  mustInt64(getenv("MOSSE_MAX_UPLOAD_BYTES", "26214400")), // 25 MiB
+		S3: S3{
+			Endpoint:  getenv("MOSSE_S3_ENDPOINT", "localhost:9000"),
+			AccessKey: getenv("MOSSE_S3_ACCESS_KEY", "minioadmin"),
+			SecretKey: getenv("MOSSE_S3_SECRET_KEY", "minioadmin"),
+			Bucket:    getenv("MOSSE_S3_BUCKET", "morse-media"),
+			Region:    getenv("MOSSE_S3_REGION", "us-east-1"),
+			UseSSL:    getenvBool("MOSSE_S3_USE_SSL", false),
+		},
 		SMTP: SMTP{
 			Host:   getenv("MOSSE_SMTP_HOST", "localhost"),
 			Port:   mustInt(getenv("MOSSE_SMTP_PORT", "1025")),
@@ -72,6 +94,8 @@ func (c *Config) AfterInit() {
 		"access_ttl", c.AccessTokenTTL, "refresh_ttl", c.RefreshTokenTTL,
 		"smtp_enabled", c.SMTP.Enable && c.SMTP.Host != "",
 		"otp_dev_print", c.OTPDevPrint,
+		"s3_endpoint", c.S3.Endpoint, "s3_bucket", c.S3.Bucket,
+		"max_upload_bytes", c.MaxUploadBytes,
 	)
 }
 
@@ -96,6 +120,14 @@ func mustInt(v string) int {
 	n, err := strconv.Atoi(v)
 	if err != nil {
 		return 1025
+	}
+	return n
+}
+
+func mustInt64(v string) int64 {
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0
 	}
 	return n
 }

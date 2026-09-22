@@ -29,11 +29,13 @@ import (
 	"morse/server/internal/auth"
 	"morse/server/internal/chats"
 	"morse/server/internal/config"
+	"morse/server/internal/files"
 	"morse/server/internal/httpserver"
 	"morse/server/internal/messages"
 	"morse/server/internal/observability"
 	"morse/server/internal/presence"
 	"morse/server/internal/rpc"
+	"morse/server/internal/storage"
 	"morse/server/internal/store"
 	syncpkg "morse/server/internal/sync"
 	"morse/server/internal/typing"
@@ -122,7 +124,21 @@ func boot(t *testing.T) *stack {
 	presenceSvc := presence.New(rdb)
 	typingSvc := typing.New(rdb)
 	syncSvc := syncpkg.New(db)
-	msgSvc := messages.New(db, metrics)
+
+	// MinIO is part of the compose stack; a missing bucket fails the suite so
+	// the media paths are always exercised, never skipped.
+	bucket, err := storage.Open(ctx, config.S3{
+		Endpoint:  "localhost:9000",
+		AccessKey: "minioadmin",
+		SecretKey: "minioadmin",
+		Bucket:    "morse-media",
+		Region:    "us-east-1",
+	})
+	if err != nil {
+		t.Fatalf("minio: %v", err)
+	}
+	filesSvc := files.New(db, bucket, 25<<20)
+	msgSvc := messages.New(db, metrics, filesSvc)
 	chatsSvc := chats.New(db, usersSvc, presenceSvc)
 
 	authSvc := auth.New(db, rdb, &config.Config{
@@ -139,7 +155,7 @@ func boot(t *testing.T) *stack {
 	gateway.Start()
 
 	handler := httpserver.NewRouter(&httpserver.Deps{
-		Config:   &config.Config{AppEnv: "test"},
+		Config:   &config.Config{AppEnv: "test", MaxUploadBytes: 25 << 20},
 		DB:       db,
 		Metrics:  metrics,
 		Checker:  checker,
@@ -147,6 +163,7 @@ func boot(t *testing.T) *stack {
 		Users:    usersSvc,
 		Chats:    chatsSvc,
 		Messages: msgSvc,
+		Files:    filesSvc,
 		Gateway:  gateway,
 	})
 	srv := httptest.NewServer(handler)

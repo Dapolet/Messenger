@@ -4,8 +4,10 @@ import {
   DeleteMessageSchema,
   DeliveredUpToSchema,
   EditMessageSchema,
+  File as FileShape,
   HeartbeatSchema,
   Hello,
+  MediaContentSchema,
   Message,
   PresenceSubscribeSchema,
   ReadUpToSchema,
@@ -125,6 +127,30 @@ export class MorseSocket {
         conversationId,
         clientMessageId,
         content: { type: { case: "text", value: { text } } },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
+  sendMedia(
+    conversationId: string,
+    clientMessageId: string,
+    file: FileShape,
+    caption: string,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "media",
+            value: create(MediaContentSchema, { file, caption }),
+          },
+        },
         replyToSeq,
         clientTs: BigInt(Date.now()),
       }),

@@ -2,6 +2,7 @@ package wsgateway
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"morse/server/internal/messages"
@@ -241,12 +242,12 @@ func (g *Gateway) snapshot(ctx context.Context, observerID, uid string) *rpc.Pre
 }
 
 func (g *Gateway) sendMessageError(c *Client, reqID string, err error) {
-	switch err {
-	case messages.ErrInvalid:
+	switch {
+	case errors.Is(err, messages.ErrInvalid):
 		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "invalid message")
-	case messages.ErrNotFound:
+	case errors.Is(err, messages.ErrNotFound):
 		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_NOT_FOUND, "message not found")
-	case messages.ErrNotOwned:
+	case errors.Is(err, messages.ErrNotOwned):
 		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_FORBIDDEN, "not your message")
 	default:
 		c.gw.logger.Warn("ws: message op failed", "error", err)

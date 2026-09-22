@@ -243,9 +243,34 @@ enum MessageKind {
   MESSAGE_KIND_SERVICE = 9;
 }
 
+enum MediaKind {
+  MEDIA_KIND_FILE = 0;
+  MEDIA_KIND_PHOTO = 1;
+}
+
+// Attachment metadata carried by media messages. Rendered inline for photos,
+// as a downloadable chip otherwise.
+message File {
+  string id = 1;
+  string name = 2;
+  string mime = 3;
+  uint64 size = 4;
+  optional uint32 width = 5;
+  optional uint32 height = 6;
+  string sha256 = 7;
+  MediaKind kind = 8;
+}
+
+message MediaContent {
+  File file = 1;
+  // Optional caption displayed under the attachment.
+  string caption = 2;
+}
+
 message MessageContent {
   oneof type {
     TextContent text = 1;
+    MediaContent media = 2;
   }
 }
 

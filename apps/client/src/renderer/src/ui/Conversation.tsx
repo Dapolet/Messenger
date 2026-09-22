@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import type { User } from "@morse/shared"
+import { MediaKind } from "@morse/shared"
 import * as realtime from "../realtime"
 import {
   chats,
@@ -12,7 +13,17 @@ import {
 } from "../stores"
 import type { ChatItem } from "../stores"
 import { Avatar } from "./Avatar"
-import { displayName, fmtClock, fmtLastSeen, isSelf, msgText, uuid } from "./helpers"
+import {
+  displayName,
+  fmtBytes,
+  fmtClock,
+  fmtLastSeen,
+  isSelf,
+  msgMedia,
+  msgText,
+  uuid,
+} from "./helpers"
+import * as api from "../api"
 import * as I from "./icons"
 
 export function Conversation({
@@ -37,7 +48,10 @@ export function Conversation({
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const itemEls = useRef(new Map<string, HTMLDivElement>())
+  const fileRef = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState("")
+  const [uploading, setUploading] = useState<{ name: string; percent: number }>()
+  const [uploadError, setUploadError] = useState<string>()
   const typingTimerRef = useRef<number | undefined>(undefined)
 
   // Load history whenever the active chat changes.
@@ -117,10 +131,44 @@ export function Conversation({
     )
     if (!view) return
     conversation.removeLocal(clientMessageId)
-    const text = msgText(view.msg)
     const fresh = uuid()
+    if (view.sendStatus === "failed") {
+      const media = msgMedia(view.msg)
+      if (media?.file) {
+        conversation.enqueueMedia(media.file, media.caption, fresh, user.id)
+        if (!realtime.sendMedia(chat.id, fresh, media.file, media.caption)) {
+          conversation.markFailed(fresh)
+        }
+        return
+      }
+    }
+    const text = msgText(view.msg)
     conversation.enqueueLocal(text, fresh, user.id)
     if (!realtime.sendText(chat.id, text, fresh)) conversation.markFailed(fresh)
+  }
+
+  async function onFilePicked(e: React.ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = e.target.files?.[0]
+    e.target.value = ""
+    if (!file) return
+    const kind: api.UploadKind = file.type.startsWith("image/") ? "photo" : "file"
+    setUploading({ name: file.name, percent: 0 })
+    setUploadError(undefined)
+    try {
+      const f = await api.uploadFile(file, kind, (percent) =>
+        setUploading({ name: file.name, percent }),
+      )
+      const clientMessageId = uuid()
+      conversation.enqueueMedia(f, "", clientMessageId, user.id)
+      if (!realtime.sendMedia(chat.id, clientMessageId, f)) {
+        conversation.markFailed(clientMessageId)
+      }
+      stickRef.current = true
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "upload failed")
+    } finally {
+      setUploading(undefined)
+    }
   }
 
   const headerPresence = peerTyping
@@ -187,7 +235,40 @@ export function Conversation({
       </div>
 
       <footer className="border-t border-border px-4 py-3">
+        {(uploading || uploadError) && (
+          <div className="mb-2 flex items-center gap-2 rounded-xl bg-panel px-3 py-1.5 text-xs">
+            {uploading ? (
+              <>
+                <span className="shrink-0 animate-pulse">
+                  Uploading {uploading.name}…
+                </span>
+                <div className="h-1 flex-1 overflow-hidden rounded-full bg-elevated">
+                  <div
+                    className="h-full bg-accent transition-[width]"
+                    style={{ width: `${uploading.percent}%` }}
+                  />
+                </div>
+              </>
+            ) : (
+              <span className="shrink-0 text-danger">Upload failed: {uploadError}</span>
+            )}
+          </div>
+        )}
         <div className="flex items-end gap-2 rounded-2xl border border-border bg-panel px-3 py-2">
+          <input
+            ref={fileRef}
+            type="file"
+            className="hidden"
+            onChange={(e) => void onFilePicked(e)}
+          />
+          <button
+            onClick={() => fileRef.current?.click()}
+            disabled={!!uploading}
+            className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
+            aria-label="Attach photo or file"
+          >
+            <I.PaperclipIcon className="h-4.5 w-4.5" />
+          </button>
           <textarea
             rows={1}
             value={draft}
@@ -232,6 +313,7 @@ function Bubble({
   const { msg, optimistic, sendStatus } = view
   const mine = isSelf(msg, user.id)
   const text = msgText(msg)
+  const media = msgMedia(msg)
   const edited = msg.editedAt !== undefined && msg.editedAt > 0n
   const createdAt = msg.createdAt !== undefined ? new Date(Number(msg.createdAt)) : undefined
 
@@ -250,15 +332,7 @@ function Bubble({
             : "border border-border bg-panel text-text rounded-bl-md"
         } ${optimistic ? "opacity-70" : ""}`}
       >
-        <p className="whitespace-pre-wrap break-words text-sm leading-snug">
-          {text || (
-            <span className={mine ? "text-accent-ink/70" : "text-muted italic"}>
-              {msg.deletedAt !== undefined && msg.deletedAt > 0n
-                ? "Message deleted"
-                : "(unsupported content)"}
-            </span>
-          )}
-        </p>
+        <BubbleContent msg={msg} text={text} media={media} mine={mine} />
         <div
           className={`mt-1 flex items-center justify-end gap-1 text-[11px] ${
             mine ? "text-accent-ink/70" : "text-muted"
@@ -278,6 +352,84 @@ function Bubble({
         )}
       </div>
     </div>
+  )
+}
+
+function BubbleContent({
+  msg,
+  text,
+  media,
+  mine,
+}: {
+  msg: ViewMessage["msg"]
+  text: string
+  media: ReturnType<typeof msgMedia>
+  mine: boolean
+}) {
+  if (media && !(msg.deletedAt !== undefined && msg.deletedAt > 0n)) {
+    const photo = media.file?.kind === MediaKind.PHOTO
+    return (
+      <div className="flex flex-col gap-1">
+        {photo && media.file ? (
+          <MediaImage fileId={media.file.id} alt={media.file.name || "photo"} />
+        ) : (
+          <div className="flex items-center gap-2 pr-2 text-sm">
+            <I.PaperclipIcon className="h-4 w-4 shrink-0" />
+            <div className="min-w-0">
+              <div className="truncate font-medium">{media.file?.name ?? "file"}</div>
+              <div className="text-xs opacity-70">
+                {fmtBytes(media.file?.size ?? 0n)}
+              </div>
+            </div>
+          </div>
+        )}
+        {media.caption && (
+          <p className="whitespace-pre-wrap break-words text-sm leading-snug">{media.caption}</p>
+        )}
+      </div>
+    )
+  }
+  return (
+    <p className="whitespace-pre-wrap break-words text-sm leading-snug">
+      {text || (
+        <span className={mine ? "text-accent-ink/70" : "text-muted italic"}>
+          {msg.deletedAt !== undefined && msg.deletedAt > 0n
+            ? "Message deleted"
+            : "(unsupported content)"}
+        </span>
+      )}
+    </p>
+  )
+}
+
+function MediaImage({ fileId, alt }: { fileId: string; alt: string }) {
+  const [url, setUrl] = useState<string>()
+
+  useEffect(() => {
+    let alive = true
+    api
+      .fileBlobUrl(fileId)
+      .then((u) => {
+        if (alive) setUrl(u)
+      })
+      .catch(() => {
+        /* thumbnail unavailable */
+      })
+    return () => {
+      alive = false
+    }
+  }, [fileId])
+
+  if (!url) {
+    return <div className="h-44 w-60 animate-pulse rounded-xl bg-elevated" />
+  }
+  return (
+    <img
+      src={url}
+      alt={alt}
+      className="max-h-64 w-full min-w-40 rounded-xl object-cover"
+      draggable={false}
+    />
   )
 }
 

@@ -20,10 +20,12 @@ import (
 	"morse/server/internal/auth"
 	"morse/server/internal/chats"
 	"morse/server/internal/config"
+	"morse/server/internal/files"
 	"morse/server/internal/httpserver"
 	"morse/server/internal/messages"
 	"morse/server/internal/observability"
 	"morse/server/internal/presence"
+	"morse/server/internal/storage"
 	"morse/server/internal/store"
 	"morse/server/internal/sync"
 	"morse/server/internal/typing"
@@ -69,6 +71,11 @@ func run() error {
 	}
 	defer rdb.Close()
 
+	bucket, err := storage.Open(ctx, cfg.S3)
+	if err != nil {
+		return err
+	}
+
 	metrics := observability.NewMetrics()
 	checker := observability.NewChecker(
 		func(ctx context.Context) error { return rdb.Ping(ctx).Err() },
@@ -79,7 +86,8 @@ func run() error {
 	presenceSvc := presence.New(rdb)
 	typingSvc := typing.New(rdb)
 	syncSvc := sync.New(db)
-	msgSvc := messages.New(db, metrics)
+	filesSvc := files.New(db, bucket, cfg.MaxUploadBytes)
+	msgSvc := messages.New(db, metrics, filesSvc)
 	chatsSvc := chats.New(db, usersSvc, presenceSvc)
 
 	authSvc := auth.New(db, rdb, cfg, metrics, usersSvc)
@@ -97,6 +105,7 @@ func run() error {
 		Users:    usersSvc,
 		Chats:    chatsSvc,
 		Messages: msgSvc,
+		Files:    filesSvc,
 		Gateway:  gateway,
 	})
 

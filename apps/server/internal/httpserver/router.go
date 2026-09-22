@@ -14,6 +14,7 @@ import (
 	"morse/server/internal/auth"
 	"morse/server/internal/chats"
 	"morse/server/internal/config"
+	"morse/server/internal/files"
 	"morse/server/internal/messages"
 	"morse/server/internal/observability"
 	"morse/server/internal/store"
@@ -31,6 +32,7 @@ type Deps struct {
 	Users    *users.Service
 	Chats    *chats.Service
 	Messages *messages.Service
+	Files    *files.Service
 	Gateway  *wsgateway.Gateway
 }
 
@@ -71,6 +73,9 @@ func NewRouter(d *Deps) http.Handler {
 			a.Post("/chats/{id}/mute", h.chatMute)
 			a.Get("/chats/{id}/messages", h.chatMessages)
 			a.Get("/chats/{id}/difference", h.chatDifference)
+
+			a.Post("/files", h.fileUpload)
+			a.Get("/files/{id}", h.fileGet)
 		})
 
 		v.Get("/ws", d.Gateway.HandleWS)
@@ -100,7 +105,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:")
 		next.ServeHTTP(w, r)
 	})
 }

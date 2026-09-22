@@ -18,7 +18,10 @@ import (
 	"morse/server/internal/store"
 )
 
-const maxTextLen = 4096
+const (
+	maxTextLen    = 4096
+	maxCaptionLen = 1024
+)
 
 var (
 	ErrInvalid  = errors.New("messages: invalid input")
@@ -26,13 +29,21 @@ var (
 	ErrNotOwned = errors.New("messages: can only edit/delete own messages")
 )
 
+// MediaResolver resolves a file reference to its authoritative wire form. The
+// files service implements it (ownership validated, metadata read from the
+// DB rather than trusted from the client).
+type MediaResolver interface {
+	Resolve(ctx context.Context, ownerID, fileID string) (*rpc.File, error)
+}
+
 type Service struct {
 	db      *store.DB
 	metrics *observability.Metrics
+	files   MediaResolver
 }
 
-func New(db *store.DB, metrics *observability.Metrics) *Service {
-	return &Service{db: db, metrics: metrics}
+func New(db *store.DB, metrics *observability.Metrics, files MediaResolver) *Service {
+	return &Service{db: db, metrics: metrics, files: files}
 }
 
 // Send persists a message and returns created=false when the supplied
@@ -47,7 +58,7 @@ func (s *Service) Send(ctx context.Context, senderID string, req *rpc.SendMessag
 	if _, err := uuid.Parse(req.ClientMessageId); err != nil {
 		return nil, false, fmt.Errorf("%w: malformed client_message_id", ErrInvalid)
 	}
-	contentBytes, err := marshalTextContent(req.GetContent())
+	contentBytes, kind, err := s.resolveContent(ctx, senderID, req.GetContent())
 	if err != nil {
 		return nil, false, err
 	}
@@ -61,7 +72,7 @@ func (s *Service) Send(ctx context.Context, senderID string, req *rpc.SendMessag
 	var row *store.MessageRow
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		c, r, err := s.db.InsertMessageTx(ctx, tx,
-			req.ConversationId, senderID, req.ClientMessageId, "text", contentBytes, replyPtr)
+			req.ConversationId, senderID, req.ClientMessageId, kind, contentBytes, replyPtr)
 		created, row = c, r
 		return err
 	})
@@ -74,16 +85,18 @@ func (s *Service) Send(ctx context.Context, senderID string, req *rpc.SendMessag
 	return Proto(row), created, nil
 }
 
-// Edit updates an owned message's content.
+// Edit updates an owned message's content. Text messages stay text; media
+// messages may only change the caption (the file reference is immutable).
 func (s *Service) Edit(ctx context.Context, senderID, chatID, msgID string, newContent *rpc.MessageContent) (*rpc.Message, error) {
 	if _, err := uuid.Parse(msgID); err != nil {
 		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
 	}
-	contentBytes, err := marshalTextContent(newContent)
+	row, err := s.owned(ctx, chatID, msgID, senderID)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.owned(ctx, chatID, msgID, senderID); err != nil {
+	contentBytes, err := s.resolveContentForRow(ctx, senderID, row, newContent)
+	if err != nil {
 		return nil, err
 	}
 	updated, err := s.db.EditMessage(ctx, chatID, msgID, contentBytes)
@@ -165,21 +178,140 @@ func (s *Service) Difference(ctx context.Context, chatID string, afterSeq int64,
 	return toProtoList(rows), uint64(watermark), nil
 }
 
-// marshalTextContent validates a text message and returns its jsonb payload.
-func marshalTextContent(c *rpc.MessageContent) ([]byte, error) {
+// resolveContent validates a Send content and returns its jsonb payload plus
+// the row kind ("text", "media", "file"). Media references are resolved
+// through the file resolver so stored metadata is authoritative.
+func (s *Service) resolveContent(ctx context.Context, ownerID string, c *rpc.MessageContent) ([]byte, string, error) {
+	switch t := c.GetType().(type) {
+	case *rpc.MessageContent_Text:
+		return marshalContent(c)
+	case *rpc.MessageContent_Media:
+		fileID, err := mediaFileID(t.Media)
+		if err != nil {
+			return nil, "", err
+		}
+		file, err := s.files.Resolve(ctx, ownerID, fileID)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: media file unavailable", ErrNotFound)
+		}
+		return marshalContent(&rpc.MessageContent{Type: &rpc.MessageContent_Media{
+			Media: &rpc.MediaContent{File: file, Caption: t.Media.GetCaption()},
+		}})
+	default:
+		return nil, "", fmt.Errorf("%w: empty content", ErrInvalid)
+	}
+}
+
+// resolveContentForRow validates an Edit against the stored message: the
+// content case must match and media file references cannot change.
+func (s *Service) resolveContentForRow(ctx context.Context, ownerID string, row *store.MessageRow, c *rpc.MessageContent) ([]byte, error) {
+	switch row.Kind {
+	case "text":
+		if _, ok := c.GetType().(*rpc.MessageContent_Text); !ok {
+			return nil, fmt.Errorf("%w: a text message can only be edited as text", ErrInvalid)
+		}
+		b, _, err := marshalContent(c)
+		return b, err
+	case "media", "file":
+		t, ok := c.GetType().(*rpc.MessageContent_Media)
+		if !ok {
+			return nil, fmt.Errorf("%w: a media message can only be edited as media", ErrInvalid)
+		}
+		fileID, err := mediaFileID(t.Media)
+		if err != nil {
+			return nil, err
+		}
+		existing := mediaFromBytes(row.Content)
+		if existing == nil || existing.GetFile().GetId() != fileID {
+			return nil, fmt.Errorf("%w: media file reference cannot change", ErrInvalid)
+		}
+		file, err := s.files.Resolve(ctx, ownerID, fileID)
+		if err != nil {
+			return nil, fmt.Errorf("%w: media file unavailable", ErrNotFound)
+		}
+		b, _, err := marshalContent(&rpc.MessageContent{Type: &rpc.MessageContent_Media{
+			Media: &rpc.MediaContent{File: file, Caption: t.Media.GetCaption()},
+		}})
+		return b, err
+	default:
+		return nil, fmt.Errorf("%w: unsupported stored message kind", ErrInvalid)
+	}
+}
+
+// mediaFileID extracts and syntactically checks the file id of a media content.
+func mediaFileID(media *rpc.MediaContent) (string, error) {
+	if media == nil || media.GetFile() == nil || media.GetFile().GetId() == "" {
+		return "", fmt.Errorf("%w: media file required", ErrInvalid)
+	}
+	if _, err := uuid.Parse(media.GetFile().GetId()); err != nil {
+		return "", fmt.Errorf("%w: malformed file id", ErrInvalid)
+	}
+	return media.GetFile().GetId(), nil
+}
+
+// mediaFromBytes pulls the media variant out of stored jsonb, if present.
+func mediaFromBytes(content []byte) *rpc.MediaContent {
+	var parsed rpc.MessageContent
+	if err := protojson.Unmarshal(content, &parsed); err != nil {
+		return nil
+	}
+	return parsed.GetMedia()
+}
+
+// marshalContent validates a fully-resolved content and returns its jsonb
+// payload plus the row kind. It is pure (no DB) so it is unit-testable.
+func marshalContent(c *rpc.MessageContent) ([]byte, string, error) {
 	if c == nil {
-		return nil, fmt.Errorf("%w: empty content", ErrInvalid)
+		return nil, "", fmt.Errorf("%w: empty content", ErrInvalid)
 	}
-	text := c.GetText()
-	if text == nil || text.GetText() == "" {
-		return nil, fmt.Errorf("%w: text required", ErrInvalid)
+	switch t := c.GetType().(type) {
+	case *rpc.MessageContent_Text:
+		text := t.Text
+		if text == nil || text.GetText() == "" {
+			return nil, "", fmt.Errorf("%w: text required", ErrInvalid)
+		}
+		if len(text.GetText()) > maxTextLen {
+			return nil, "", fmt.Errorf("%w: text too long", ErrInvalid)
+		}
+		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
+			Type: &rpc.MessageContent_Text{Text: text},
+		})
+		return b, "text", err
+	case *rpc.MessageContent_Media:
+		media := t.Media
+		if media == nil || media.GetFile() == nil || media.GetFile().GetId() == "" {
+			return nil, "", fmt.Errorf("%w: media file required", ErrInvalid)
+		}
+		if len(media.GetCaption()) > maxCaptionLen {
+			return nil, "", fmt.Errorf("%w: caption too long", ErrInvalid)
+		}
+		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
+			Type: &rpc.MessageContent_Media{Media: media},
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		kind := "file"
+		if media.GetFile().GetKind() == rpc.MediaKind_MEDIA_KIND_PHOTO {
+			kind = "media"
+		}
+		return b, kind, nil
+	default:
+		return nil, "", fmt.Errorf("%w: unsupported content", ErrInvalid)
 	}
-	if len(text.GetText()) > maxTextLen {
-		return nil, fmt.Errorf("%w: text too long", ErrInvalid)
+}
+
+// kindFromRow maps the stored messages.kind to the wire MessageKind. Unknown
+// rows degrade to TEXT so pre-media data keeps rendering as before.
+func kindFromRow(kind string) rpc.MessageKind {
+	switch kind {
+	case "media":
+		return rpc.MessageKind_MESSAGE_KIND_MEDIA
+	case "file":
+		return rpc.MessageKind_MESSAGE_KIND_FILE
+	default:
+		return rpc.MessageKind_MESSAGE_KIND_TEXT
 	}
-	return protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
-		Type: &rpc.MessageContent_Text{Text: text},
-	})
 }
 
 func toProtoList(rows []store.MessageRow) []*rpc.Message {
@@ -198,7 +330,7 @@ func Proto(row *store.MessageRow) *rpc.Message {
 		Seq:             uint64(row.Seq),
 		SenderId:        row.SenderID,
 		ClientMessageId: row.ClientMessageID,
-		Kind:            rpc.MessageKind_MESSAGE_KIND_TEXT,
+		Kind:            kindFromRow(row.Kind),
 		CreatedAt:       uint64(row.CreatedAt.UnixMilli()),
 	}
 	if row.ReplyToSeq != nil {

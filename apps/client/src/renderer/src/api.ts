@@ -1,5 +1,12 @@
 import { fromJson } from "@bufbuild/protobuf"
-import { MessageSchema, Message as MessageShape, User, UserSchema } from "@morse/shared"
+import {
+  File as FileShape,
+  FileSchema,
+  MessageSchema,
+  Message as MessageShape,
+  User,
+  UserSchema,
+} from "@morse/shared"
 
 // MorseBridge — the exposed subset of the preload API. Web mode lacks it.
 interface MorseBridge {
@@ -363,4 +370,89 @@ export async function chatDifference(chatId: string, afterSeq: bigint): Promise<
     messages: raw.messages.map((m) => fromJson(MessageSchema, m as never)),
     watermark: toBigInt(raw.watermark),
   }
+}
+
+// ---- files / attachments --------------------------------------------------
+
+export type UploadKind = "photo" | "file" | "auto"
+
+function rawToFile(raw: { [k: string]: unknown }): FileShape {
+  return fromJson(FileSchema, raw as never)
+}
+
+/**
+ * Uploads an attachment through an XHR so per-byte progress is visible. The
+ * returned File proto carries the server-assigned id used by media messages.
+ */
+export function uploadFile(
+  file: globalThis.File,
+  kind: UploadKind,
+  onProgress?: (percent: number) => void,
+  retried = false,
+): Promise<FileShape> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open("POST", `${BASE}/v1/files`)
+    if (accessToken) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`)
+    if (onProgress) {
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100))
+      }
+    }
+    const fail = (status: number, message: string) => reject(new ApiError(status, message))
+    xhr.onload = async () => {
+      if (xhr.status === 401 && !retried) {
+        if (await tryRefresh()) {
+          resolve(uploadFile(file, kind, onProgress, true))
+        } else {
+          fail(401, "unauthorized")
+        }
+        return
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        let message = `HTTP ${xhr.status}`
+        try {
+          const body = JSON.parse(xhr.responseText) as { error?: string }
+          if (body.error) message = body.error
+        } catch {
+          /* non-json body */
+        }
+        fail(xhr.status, message)
+        return
+      }
+      try {
+        const body = JSON.parse(xhr.responseText) as { file?: { [k: string]: unknown } }
+        resolve(rawToFile(body.file ?? {}))
+      } catch {
+        fail(xhr.status, "upload response could not be parsed")
+      }
+    }
+    xhr.onerror = () => fail(0, "network error")
+    const form = new FormData()
+    form.append("file", file, file.name)
+    form.append("kind", kind)
+    xhr.send(form)
+  })
+}
+
+const blobUrlCache = new Map<string, string>()
+
+/**
+ * Resolves an authenticated blob: URL for a file id (object URLs bypass the
+ * Authorization header that <img> cannot send). Results are cached per id.
+ */
+export async function fileBlobUrl(id: string, retried = false): Promise<string> {
+  const hit = blobUrlCache.get(id)
+  if (hit) return hit
+  const headers: Record<string, string> = {}
+  if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`
+  const res = await fetch(`${BASE}/v1/files/${encodeURIComponent(id)}`, { headers })
+  if (res.status === 401 && !retried && accessToken) {
+    if (await tryRefresh()) return fileBlobUrl(id, true)
+  }
+  if (!res.ok) throw new ApiError(res.status, "download failed")
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  blobUrlCache.set(id, url)
+  return url
 }

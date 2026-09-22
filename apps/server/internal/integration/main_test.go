@@ -28,10 +28,12 @@ import (
 	"morse/server/internal/auth"
 	"morse/server/internal/chats"
 	"morse/server/internal/config"
+	"morse/server/internal/files"
 	"morse/server/internal/messages"
 	"morse/server/internal/observability"
 	"morse/server/internal/presence"
 	"morse/server/internal/rpc"
+	"morse/server/internal/storage"
 	"morse/server/internal/store"
 	"morse/server/internal/typing"
 	"morse/server/internal/users"
@@ -66,6 +68,9 @@ type testEnv struct {
 	chats    *chats.Service
 	messages *messages.Service
 	auth     *auth.AuthService
+
+	// files is non-nil only when MinIO is reachable; media tests gate on it.
+	files *files.Service
 }
 
 func TestMain(m *testing.M) {
@@ -117,15 +122,21 @@ func setup() *testEnv {
 	metrics := observability.NewMetrics()
 	usersSvc := users.New(db)
 	presenceSvc := presence.New(rdb)
+
+	// Object storage is optional for most integration tests: media tests skip
+	// unless MinIO is reachable, everything else runs without it. The resolver
+	// passed to messages falls back to a stub that rejects media references.
+	filesSvc, medres := openFilesOrStub(db)
 	return &testEnv{
 		db:       db,
 		rdb:      rdb,
 		metrics:  metrics,
 		users:    usersSvc,
 		presence: presenceSvc,
+		files:    filesSvc,
 		typing:   typing.New(rdb),
 		chats:    chats.New(db, usersSvc, presenceSvc),
-		messages: messages.New(db, metrics),
+		messages: messages.New(db, metrics, medres),
 		auth: auth.New(db, rdb, &config.Config{
 			AppEnv:          "test",
 			JWTSecret:       []byte(testJWTSecret),
@@ -135,6 +146,28 @@ func setup() *testEnv {
 			OTPDevPrint:     false,
 		}, metrics, usersSvc),
 	}
+}
+
+// openFilesOrStub returns a real files service when MinIO is up, otherwise a
+// stub resolver so constructing messages never blocks on storage.
+func openFilesOrStub(db *store.DB) (*files.Service, messages.MediaResolver) {
+	bucket, err := storage.Open(ctx, config.S3{
+		Endpoint:  "localhost:9000",
+		AccessKey: "minioadmin",
+		SecretKey: "minioadmin",
+		Bucket:    "morse-media",
+		Region:    "us-east-1",
+	})
+	if err == nil {
+		return files.New(db, bucket, 25<<20), files.New(db, bucket, 25<<20)
+	}
+	return nil, noopMedia{}
+}
+
+type noopMedia struct{}
+
+func (noopMedia) Resolve(context.Context, string, string) (*rpc.File, error) {
+	return nil, messages.ErrNotFound
 }
 
 // ensureDatabase connects to the parent server and provisions morse_test.

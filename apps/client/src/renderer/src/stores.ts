@@ -1,6 +1,14 @@
 import { create } from "@bufbuild/protobuf"
 import { useSyncExternalStore } from "react"
-import { MessageSchema, Message as MessageShape, User } from "@morse/shared"
+import {
+  File as FileShape,
+  MediaContentSchema,
+  MediaKind,
+  MessageKind,
+  MessageSchema,
+  Message as MessageShape,
+  User,
+} from "@morse/shared"
 import * as api from "./api"
 
 // Tiny external-store primitives shared by the whole UI. Stores are plain
@@ -373,6 +381,27 @@ export const conversation = {
       senderId: selfId,
       createdAt: BigInt(Date.now()),
       content: { type: { case: "text", value: { text } } },
+    })
+    messagesStore.set({
+      ...cur,
+      items: sortMessages([
+        ...cur.items,
+        { msg, optimistic: true, sendStatus: "sending", order: orderCounter++ },
+      ]),
+    })
+  },
+  enqueueMedia(file: FileShape, caption: string, clientMessageId: string, selfId: string): void {
+    const cur = messagesStore.get()
+    if (!cur.chatId) return
+    const msg = create(MessageSchema, {
+      conversationId: cur.chatId,
+      clientMessageId,
+      senderId: selfId,
+      createdAt: BigInt(Date.now()),
+      kind: file.kind === MediaKind.PHOTO ? MessageKind.MEDIA : MessageKind.FILE,
+      content: {
+        type: { case: "media", value: create(MediaContentSchema, { file, caption }) },
+      },
     })
     messagesStore.set({
       ...cur,

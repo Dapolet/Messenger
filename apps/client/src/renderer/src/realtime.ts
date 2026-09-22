@@ -1,4 +1,5 @@
 import * as api from "./api"
+import { File as FileShape } from "@morse/shared"
 import { MorseSocket } from "./morse"
 import {
   chats,
@@ -212,6 +213,17 @@ async function fetchGap(conversationId: string, afterSeq: bigint): Promise<void>
 export function sendText(chatId: string, text: string, clientMessageId: string): boolean {
   if (!socket || !selfId) return false
   socket.sendMessage(chatId, clientMessageId, text)
+  return true
+}
+
+export function sendMedia(
+  chatId: string,
+  clientMessageId: string,
+  file: FileShape,
+  caption = "",
+): boolean {
+  if (!socket || !selfId) return false
+  socket.sendMedia(chatId, clientMessageId, file, caption)
   return true
 }
 

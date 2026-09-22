@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest"
 
 import {
   displayName,
+  fmtBytes,
   fmtChatTime,
   fmtLastSeen,
   initials,
   isSelf,
   isToday,
+  msgMedia,
   msgText,
   uuid,
 } from "../ui/helpers"
@@ -15,11 +17,36 @@ const text = (text: string) => ({
   content: { type: { case: "text", value: { text } } },
 })
 
+const media = (file: unknown, caption?: string) => ({
+  content: { type: { case: "media", value: { file, caption } } },
+})
+
 describe("ui or helpers", () => {
   it("msgText extracts the text from a text message and ignores others", () => {
     expect(msgText(text("hi") as any)).toBe("hi")
     expect(msgText({ content: { type: { case: "photo" } } } as any)).toBe("")
     expect(msgText({} as any)).toBe("")
+  })
+
+  it("msgText falls back to the caption for media messages", () => {
+    expect(msgText(media({ id: "f1" }, "look at this") as any)).toBe("look at this")
+    expect(msgText(media({ id: "f1" }) as any)).toBe("")
+  })
+
+  it("msgMedia extracts the file and caption, undefined otherwise", () => {
+    const file = { id: "f1", kind: 1 /* Photo */, name: "a.png" }
+    const got = msgMedia(media(file, "cap") as any)
+    expect(got?.file?.id).toBe("f1")
+    expect(got?.caption).toBe("cap")
+    expect(msgMedia(text("hi") as any)).toBeUndefined()
+    expect(msgMedia({} as any)).toBeUndefined()
+  })
+
+  it("fmtBytes renders compact human sizes", () => {
+    expect(fmtBytes(0n)).toBe("")
+    expect(fmtBytes(512n)).toBe("512 B")
+    expect(fmtBytes(1536n)).toBe("1.5 KB")
+    expect(fmtBytes(3_932_160n)).toBe("3.8 MB")
   })
 
   it("isSelf compares against the current user id", () => {
