@@ -14,9 +14,9 @@ import (
 	"morse/server/internal/config"
 	"morse/server/internal/observability"
 	"morse/server/internal/ratelimit"
+	"morse/server/internal/rpc"
 	"morse/server/internal/store"
 	"morse/server/internal/users"
-	"morse/server/internal/rpc"
 )
 
 type DeviceInfo struct {
@@ -47,11 +47,11 @@ type SessionDTO struct {
 }
 
 type AuthService struct {
-	db        *store.DB
-	rdb       *redis.Client
-	cfg       *config.Config
-	metrics   *observability.Metrics
-	users     *users.Service
+	db      *store.DB
+	rdb     *redis.Client
+	cfg     *config.Config
+	metrics *observability.Metrics
+	users   *users.Service
 
 	codePerDest *ratelimit.Limiter
 	codePerIP   *ratelimit.Limiter
@@ -242,11 +242,11 @@ func (s *AuthService) openSession(ctx context.Context, user *store.User, dev Dev
 	}
 	expiresAt := time.Now().Add(s.cfg.RefreshTokenTTL)
 	sess := &store.Session{
-		UserID:      user.ID,
-		DeviceName:  dev.Name,
-		Platform:    dev.Platform,
-		UserAgent:   dev.UserAgent,
-		IP:          dev.IP,
+		UserID:        user.ID,
+		DeviceName:    dev.Name,
+		Platform:      dev.Platform,
+		UserAgent:     dev.UserAgent,
+		IP:            dev.IP,
 		RefreshLookup: lookupHash(token),
 		RefreshHash:   hash,
 		ExpiresAt:     &expiresAt,

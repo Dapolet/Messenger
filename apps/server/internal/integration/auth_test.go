@@ -1,0 +1,170 @@
+//go:build integration
+
+package integration
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"morse/server/internal/auth"
+)
+
+// device returns a stable DeviceInfo for a test identity.
+func device(name, ip string) auth.DeviceInfo {
+	return auth.DeviceInfo{Name: name, Platform: "it", UserAgent: "integration", IP: ip}
+}
+
+func TestVerifyCodeLifecycleAndSessions(t *testing.T) {
+	env := infra(t)
+	dest := "verify-" + uuid.NewString()[:8] + "@morse.test"
+	ip := "203.0.113.11"
+
+	env.issueCode(t, dest)
+	res, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, device("primary", ip))
+	if err != nil {
+		t.Fatalf("VerifyCode: %v", err)
+	}
+	if res.User.Id == "" || res.AccessToken == "" || res.RefreshToken == "" {
+		t.Fatal("VerifyCode returned empty identity/tokens")
+	}
+
+	claims, err := env.auth.ParseAccessToken(res.AccessToken)
+	if err != nil {
+		t.Fatalf("ParseAccessToken: %v", err)
+	}
+	if claims.Subject != res.User.Id || claims.SessionID == "" {
+		t.Fatalf("claims = sub %q sid %q, want sub %q", claims.Subject, claims.SessionID, res.User.Id)
+	}
+	if uid, err := env.auth.ResolveSession(ctx, claims.SessionID); err != nil || uid != res.User.Id {
+		t.Fatalf("ResolveSession(%s) = %q, %v", claims.SessionID, uid, err)
+	}
+
+	// Second device opens a second session; consumed code must not replay.
+	if _, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, device("secondary", ip)); !errors.Is(err, auth.ErrInvalidCode) {
+		t.Fatalf("replayed code: err = %v, want ErrInvalidCode", err)
+	}
+
+	ip2 := "203.0.113.12"
+	env.issueCode(t, dest)
+	res2, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip2, device("secondary", ip2))
+	if err != nil {
+		t.Fatalf("VerifyCode (2nd device): %v", err)
+	}
+
+	claims2, err := env.auth.ParseAccessToken(res2.AccessToken)
+	if err != nil {
+		t.Fatalf("ParseAccessToken (2nd device): %v", err)
+	}
+
+	sessions, err := env.auth.ListSessions(ctx, res.User.Id, claims2.SessionID)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 2 {
+		t.Fatalf("ListSessions len = %d, want 2", len(sessions))
+	}
+	active := 0
+	current := false
+	for _, s := range sessions {
+		if !s.IsRevoked {
+			active++
+		}
+		if s.IsCurrent {
+			current = true
+		}
+	}
+	if active != 2 || !current {
+		t.Fatalf("active = %d current = %v, want 2 active with one current", active, current)
+	}
+
+	// Revoke kills the session; its access token stops resolving.
+	revoked, err := env.auth.Revoke(ctx, res.User.Id, claims.SessionID)
+	if err != nil || !revoked {
+		t.Fatalf("Revoke = %v, %v", revoked, err)
+	}
+	if _, err := env.auth.ResolveSession(ctx, claims.SessionID); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Fatalf("ResolveSession after revoke = %v, want ErrSessionRevoked", err)
+	}
+
+	// Refresh token rotates: old refresh unusable, new pair works.
+	refreshed, err := env.auth.Refresh(ctx, res2.RefreshToken, ip2, device("secondary-rotated", ip2))
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if refreshed.RefreshToken == res2.RefreshToken {
+		t.Fatal("refresh did not rotate token")
+	}
+	if _, err := env.auth.Refresh(ctx, res2.RefreshToken, ip2, device("secondary", ip2)); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Fatalf("reused refresh token: err = %v, want ErrInvalidToken", err)
+	}
+	if claims3, err := env.auth.ParseAccessToken(refreshed.AccessToken); err != nil || claims3.SessionID != claims2.SessionID {
+		t.Fatalf("rotated access token: sid %q err %v, want sid %q", claims3.SessionID, err, claims2.SessionID)
+	}
+}
+
+func TestVerifyCodeWrongAttemptsLockout(t *testing.T) {
+	env := infra(t)
+	dest := "lockout-" + uuid.NewString()[:8] + "@morse.test"
+	ip := "203.0.113.21"
+
+	env.issueCode(t, dest)
+	for i := 0; i < 5; i++ {
+		if _, err := env.auth.VerifyCode(ctx, dest, "email", "111111", ip, device("a", ip)); !errors.Is(err, auth.ErrInvalidCode) {
+			t.Fatalf("wrong attempt %d: err = %v, want ErrInvalidCode", i+1, err)
+		}
+	}
+	if _, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, device("a", ip)); !errors.Is(err, auth.ErrTooManyAttempts) {
+		t.Fatalf("6th verify: err = %v, want ErrTooManyAttempts", err)
+	}
+}
+
+func TestVerifyCodeExpired(t *testing.T) {
+	env := infra(t)
+	dest := "expired-" + uuid.NewString()[:8] + "@morse.test"
+	ip := "203.0.113.22"
+
+	mac := hmacFor(testCode)
+	if err := env.db.InsertLoginCode(ctx, dest, "email", mac, -1*time.Minute); err != nil {
+		t.Fatalf("InsertLoginCode: %v", err)
+	}
+	if _, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, device("a", ip)); !errors.Is(err, auth.ErrCodeExpired) {
+		t.Fatalf("expired verify: err = %v, want ErrCodeExpired", err)
+	}
+}
+
+func TestRequestCodeRateLimitAndTooMany(t *testing.T) {
+	env := infra(t)
+
+	// Three mints are fine; a fourth trips the destination limiter.
+	dest := "ratelimit-" + uuid.NewString()[:8] + "@morse.test"
+	ip := "203.0.113.31"
+	for i := 0; i < 3; i++ {
+		if err := env.auth.RequestCode(ctx, dest, "email", ip); err != nil {
+			t.Fatalf("RequestCode %d: %v", i+1, err)
+		}
+	}
+	if err := env.auth.RequestCode(ctx, dest, "email", ip); !auth.IsRateLimit(err) {
+		t.Fatalf("4th RequestCode: err = %v, want rate limit", err)
+	}
+
+	// Pre-existing codes (bypassed limiter) trip CountRecentCodes.
+	dest2 := "toomany-" + uuid.NewString()[:8] + "@morse.test"
+	ip2 := "203.0.113.32"
+	code := hmacFor(testCode)
+	for i := 0; i < 3; i++ {
+		if err := env.db.InsertLoginCode(ctx, dest2, "email", code, 10*time.Minute); err != nil {
+			t.Fatalf("InsertLoginCode: %v", err)
+		}
+	}
+	if err := env.auth.RequestCode(ctx, dest2, "email", ip2); !errors.Is(err, auth.ErrTooManyCodes) {
+		t.Fatalf("RequestCode with 3 live codes: err = %v, want ErrTooManyCodes", err)
+	}
+
+	// Garbage destinations never mint anything.
+	if err := env.auth.RequestCode(ctx, "not-an-email", "email", ip2); !errors.Is(err, auth.ErrInvalidDestination) {
+		t.Fatalf("invalid destination: err = %v, want ErrInvalidDestination", err)
+	}
+}

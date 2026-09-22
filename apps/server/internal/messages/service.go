@@ -21,9 +21,9 @@ import (
 const maxTextLen = 4096
 
 var (
-	ErrInvalid   = errors.New("messages: invalid input")
-	ErrNotFound  = errors.New("messages: not found")
-	ErrNotOwned  = errors.New("messages: can only edit/delete own messages")
+	ErrInvalid  = errors.New("messages: invalid input")
+	ErrNotFound = errors.New("messages: not found")
+	ErrNotOwned = errors.New("messages: can only edit/delete own messages")
 )
 
 type Service struct {

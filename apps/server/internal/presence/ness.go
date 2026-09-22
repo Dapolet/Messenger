@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	onlineTTL = 75 * time.Second
+	onlineTTL  = 75 * time.Second
 	offlineTTL = 24 * time.Hour
 	connKeyTTL = 1 * time.Hour
 )
@@ -23,7 +23,7 @@ type State struct {
 	LastSeenAt int64 `json:"last_seen_at"` // unix millis
 }
 
-func connKey(uid string) string { return "presence:conns:" + uid }
+func connKey(uid string) string  { return "presence:conns:" + uid }
 func stateKey(uid string) string { return "presence:" + uid }
 
 type Service struct {

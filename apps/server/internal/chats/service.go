@@ -124,16 +124,16 @@ func (s *Service) byPeer(ctx context.Context, uid, peerID string) (*DTO, error) 
 
 func (s *Service) dtoFromRow(ctx context.Context, r *store.ChatListRow) (*DTO, error) {
 	dto := &DTO{
-		ID:             r.ID,
-		Kind:           r.Kind,
-		Title:          r.Title,
-		LastSeq:        uint64(r.LastSeq),
-		LastMessageAt:  r.LastMessageAt,
-		ReadSeq:        uint64(r.LastReadSeq),
-		DeliveredSeq:   uint64(r.LastDeliveredSeq),
-		IsPinned:       r.IsPinned,
-		IsArchived:     r.IsArchived,
-		MutedUntil:     r.MutedUntil,
+		ID:            r.ID,
+		Kind:          r.Kind,
+		Title:         r.Title,
+		LastSeq:       uint64(r.LastSeq),
+		LastMessageAt: r.LastMessageAt,
+		ReadSeq:       uint64(r.LastReadSeq),
+		DeliveredSeq:  uint64(r.LastDeliveredSeq),
+		IsPinned:      r.IsPinned,
+		IsArchived:    r.IsArchived,
+		MutedUntil:    r.MutedUntil,
 	}
 	if r.LastSeq > r.LastReadSeq {
 		dto.UnreadCount = uint64(r.LastSeq - r.LastReadSeq)

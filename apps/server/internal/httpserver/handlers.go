@@ -1,9 +1,9 @@
 package httpserver
 
 import (
-	"log/slog"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"

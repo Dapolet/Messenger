@@ -52,8 +52,10 @@ func (db *DB) GetOrCreateDirect(ctx context.Context, aID, bID string) (*Chat, bo
 	}
 
 	// Create path. Claim the pair key inside the same transaction; if a
-	// concurrent creator wins the key we discard our conversation.
+	// concurrent creator wins the key we discard our conversation and adopt
+	// the winner's id without claiming creation.
 	created := &Chat{}
+	claimed := false
 	err = db.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
 			insert into conversations (kind)
@@ -69,7 +71,6 @@ func (db *DB) GetOrCreateDirect(ctx context.Context, aID, bID string) (*Chat, bo
 				return err
 			}
 		}
-		var claimed bool
 		res, err := tx.Exec(ctx, `
 			insert into direct_chats (user_a, user_b, conversation_id)
 			values ($1::uuid, $2::uuid, $3::uuid)
@@ -93,7 +94,7 @@ func (db *DB) GetOrCreateDirect(ctx context.Context, aID, bID string) (*Chat, bo
 	if err != nil {
 		return nil, false, err
 	}
-	return created, true, nil
+	return created, claimed, nil
 }
 
 func (db *DB) directByPair(ctx context.Context, ca, cb string) (*Chat, error) {

@@ -259,7 +259,7 @@ export class MorseSocket {
         break
       case "error":
         this.emit("error", {
-          requestId: v.requestId ?? "",
+          requestId: env.requestId ?? "",
           code: v.code ?? "",
           message: v.message ?? "",
         })

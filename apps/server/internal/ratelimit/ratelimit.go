@@ -14,11 +14,11 @@ import (
 // set of event timestamps (sliding window, ~O(members) cost per check which is
 // fine for the per-request small windows we use).
 type Limiter struct {
-	rdb  *redis.Client
-	key  string
-	ttl  time.Duration
-	max  int
-	win  time.Duration
+	rdb *redis.Client
+	key string
+	ttl time.Duration
+	max int
+	win time.Duration
 }
 
 // New creates a limiter whose key is <prefix>:<bucket>. max events are allowed

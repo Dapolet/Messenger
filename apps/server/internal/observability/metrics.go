@@ -19,17 +19,17 @@ type Metrics struct {
 	HTTPRequests *prometheus.CounterVec
 	HTTPDuration *prometheus.HistogramVec
 
-	WSConnections    prometheus.Gauge
-	WSActiveUsers    prometheus.Gauge
-	WSMessagesIn     prometheus.Counter
-	WSMessagesOut    prometheus.Counter
-	MessagesSent     prometheus.Counter
-	MessagesDropped  prometheus.Counter
-	RealtimeFanout   prometheus.Counter
-	PresenceChanges  prometheus.Counter
-	AuthLogins       prometheus.Counter
-	AuthFailures     prometheus.Counter
-	SessionRevokes   prometheus.Counter
+	WSConnections   prometheus.Gauge
+	WSActiveUsers   prometheus.Gauge
+	WSMessagesIn    prometheus.Counter
+	WSMessagesOut   prometheus.Counter
+	MessagesSent    prometheus.Counter
+	MessagesDropped prometheus.Counter
+	RealtimeFanout  prometheus.Counter
+	PresenceChanges prometheus.Counter
+	AuthLogins      prometheus.Counter
+	AuthFailures    prometheus.Counter
+	SessionRevokes  prometheus.Counter
 }
 
 // NewMetrics registers process and custom metrics in an isolated registry.
