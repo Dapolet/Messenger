@@ -290,7 +290,7 @@ export const conversation = {
       const page = await api.chatMessages(chatId, MAX_UINT64, 50)
       messagesStore.set((cur) => ({
         ...cur,
-        items: page.messages.map((m) => ({ msg: m, order: orderCounter++ })),
+        items: sortMessages(page.messages.map((m) => ({ msg: m, order: orderCounter++ }))),
         watermark: page.watermark,
         loading: false,
         hasMore: page.messages.length === 50,

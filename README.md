@@ -1,56 +1,244 @@
 # Morse
 
-Realtime messaging for the desktop and web. A Go gateway (`apps/server`, module
-`morse/server` v1.27) serves a REST surface, a protobuf WebSocket endpoint, and
-a Redis pub/sub fan-out loop; a pnpm workspace hosts the TypeScript client
-(`apps/client`, Electron) and the shared generated protobuf TS
-(`packages/shared`, `@morse/shared`).
+Realtime end-to-end messenger for desktop and web.
 
-## What works today
+A Go gateway (`apps/server`, module `morse/server`) serves a REST API, a
+protobuf WebSocket endpoint, and attachment storage (MinIO/S3), fanning message
+delivery out over Redis pub/sub. A pnpm workspace hosts the React client
+(`apps/client`) and the shared generated protobuf code (`packages/shared`,
+`@morse/shared`).
 
-- **Server** (`apps/server/go`): REST (chi) + `/v1/ws` WebSocket gateway with
-  Redis pub/sub fan-out, protobuf envelopes, JWT auth, presence/typing,
-  sync-gap detection, Prometheus + health/ready checkers. `go build ./...` and
-  `go vet ./...` are green.
-- **Shared** (`packages/shared`): generated `morse.v1` protobuf for Go + TS.
-- **Client scaffold** (`apps/client`): Electron Vite renderer + preload layout,
-  wire transport (`morse.ts`) against the shared protobuf. The renderer
-  typecheck is the **one red seam** — the transport was recently rewritten
-  against the real vase surface; run `pnpm --filter @morse/client typecheck`
-  to confirm.
+## Feature set
 
-## Quickstart
+**Server**
+- REST API: auth (email OTP + JWT access/refresh), users + profiles, direct
+  chats, messages, presence, settings/privacy, sessions, attachments.
+- WebSocket gateway (`/v1/ws`): typed `ClientEnvelope`/`ServerEnvelope` oneofs,
+  per-chat Redis fan-out, heartbeats, presence, typing, read/delivered
+  receipts, sync-gap detection.
+- Attachments: multipart upload → MinIO, sha256 + image dimensions, authed
+  on-demand download (owner / conversation participant), media message type.
+- Observability: Prometheus `/metrics`, `/healthz`, `/readyz`. Embedded SQL
+  migrations (run automatically at boot).
+- Tested state: unit + integration + e2e suites all green (run `-race`).
 
-Requirements: Go 1.27+, PostgreSQL, Redis, Node 20+, pnpm 9+.
+**Client**
+- React 18 + Tailwind v4 renderer (Electron desktop via electron-vite, plus a
+  plain browser dev mode), typed protobuf-es transport, optimistic sends,
+  attach/photos/files with per-byte upload progress, dark theme.
+
+## Repository layout
+
+```
+apps/server      Go gateway — REST + WebSocket + Redis pub/sub + MinIO
+apps/client      Electron/Vite desktop client (React + Tailwind v4)
+packages/shared  morse.v1 protobuf — Go (buf) + TS (protobuf-es v2) via @morse/shared
+docker-compose.yml  PostgreSQL + Redis + MinIO + Mailpit dev stack
+docs/            PLAN / PLANV2 / PROGRESS (session notes, gitignored)
+```
+
+## Prerequisites
+
+| Tool     | Version        | Notes                                            |
+| -------- | -------------- | ------------------------------------------------ |
+| Docker   | 24+ w/ compose | `docker compose` plugin required                  |
+| Go       | 1.27+          | `apps/server` (`go 1.27` in go.mod)               |
+| Node.js  | 20+            | dev deps target Node 22 types                    |
+| pnpm     | 12.5.1         | via `corepack enable` if missing (see below)      |
 
 ```sh
-pnpm install          # approve electron/esbuild builds when prompted
-pnpm dev:server       # Postgres + Redis via ./docker-compose.yml first
-pnpm dev:desktop      # Electron client (renderer typecheck must pass)
-pnpm build            # shared, then client
+# pnpm version pin lives in package.json (packageManager field) — activate via:
+corepack enable && corepack prepare pnpm@12.5.1 --activate
+pnpm install    # approve electron/esbuild build scripts when prompted
 ```
 
-Config is `MOSSE_*`-env-driven (see `apps/server/README.md` for the full
-table); defaults target the local compose stack.
+---
 
-## Realtime wire
+## Launching the infrastructure
 
-Client connects to `ws://localhost:8080/v1/ws?token=<accessToken>`; frames are
-`morse.v1.ClientEnvelope` / `ServerEnvelope` protobuf oneofs (protobuf-es v2 in
-TS). Heartbeat/hello/pong carry the presence lease + server clock; sync
-queries close missed-message gaps; typing/presence/read-receipt fan out to
-every entitled socket via Redis.
+All development dependencies (database, cache, object storage, mail sink) run
+as a single Docker Compose stack. **Start it first — the server, tests, and
+every workflow below assume it is up.**
 
-## Layout
-
-```
-apps/server   Go gateway (REST + WebSocket + Redis pub/sub)
-apps/client   Electron desktop client (electron-vite)
-packages/shared  morse.v1 protobuf — Go (buf) + TS (protobuf-es v2)
-docs/         PLAN.md / PLANV2.md / PROGRESS.md (session notes)
+```sh
+docker compose up -d
 ```
 
-## Status
+This starts five services (+ one init job):
 
-Tracked in `docs/PROGRESS.md` — completed items, open seams, and the exact
-next command to unblock each.
+| Service     | Port(s)               | Purpose                                | Healthcheck          |
+| ----------- | --------------------- | -------------------------------------- | -------------------- |
+| `postgres`  | `5432`                | Primary DB (`morse` / `morse:morse`)    | `pg_isready`         |
+| `redis`     | `6379`                | Pub/sub fan-out, presence, sessions    | `redis-cli ping`     |
+| `minio`     | `9000` API / `9001` UI| Object storage for attachments         | `/minio/health/live` |
+| `minio-init`| — (one-shot)          | Creates the `morse-media` bucket        | —                    |
+| `mailpit`   | `1025` SMTP / `8025` UI | Dev SMTP sink for auth emails         | —                    |
+
+### What happens on first startup
+
+1. `postgres` becomes healthy → the server later applies migrations
+   automatically (`go run ./cmd/api` runs embedded migrations at boot).
+2. `minio-init` waits for MinIO, then creates the `morse-media` bucket
+   (`mc mb --ignore-existing`) — you do **not** need to create it by hand.
+3. `mailpit` captures every email the auth service sends (OTP codes).
+
+### Verify everything is up
+
+```sh
+docker compose ps                       # all healthy
+curl -fsS http://localhost:9000/minio/health/live && echo " minio ok"
+redis-cli -u redis://localhost:6379/0 ping          # → PONG
+docker exec morse-postgres-1 pg_isready -U morse -d morse   # → accepting
+curl -fsS http://localhost:8025       # Mailpit web UI (open in a browser)
+```
+
+The Mailpit inbox lives at **http://localhost:8025** — every auth email (OTP
+“code” emails) lands there. The MinIO console is at **http://localhost:9001**
+(default login `minioadmin` / `minioadmin`).
+
+### Compose configuration
+
+All service credentials are variable-overridable — see the defaults in
+`docker-compose.yml` (e.g. `POSTGRES_USER`, `MINIO_ROOT_PASSWORD`,
+`MOSSE_S3_BUCKET` etc. come from `$VAR` with a local default — the file is
+fully commented). To override, export the variable before `docker compose`:
+
+```sh
+export MINIO_ROOT_PASSWORD='a-strong-password'
+docker compose up -d
+```
+
+### Stopping and resetting
+
+```sh
+docker compose stop        # keep containers + data
+docker compose down        # stop and remove containers
+docker compose down -v     # ALSO delete all named volumes (fresh slate)
+```
+
+> Data (Postgres/Redis/MinIO volumes) survives `down`; only `down -v` wipes it.
+> `docker compose up -d` re-creates the bucket on its own if volumes were reset.
+
+> **Note:** the `minio-init` job currently sets `morse-media` to anonymous
+> *read/download* (`mc anonymous set download`) — a leftover convenience for
+> direct object URLs. Application downloads are still auth-gated through the
+> server proxy (`GET /v1/files/{id}`). To enforce private bucket ACLs, delete
+> that `anonymous set` line from `docker-compose.yml` and `docker compose up -d`
+> again (server-side authorization does not depend on it).
+
+## Server configuration
+
+The server reads **`MOSSE_*` environment variables**; every key defaults to the
+local compose stack, so `go run ./cmd/api` works with zero configuration once
+the infrastructure is up.
+
+| Env var                    | Default                                          | Purpose                        |
+| -------------------------- | ------------------------------------------------ | ------------------------------ |
+| `MOSSE_HTTP_ADDR`          | `:8080`                                          | listen address                 |
+| `MOSSE_PUBLIC_URL`         | `http://localhost:8080`                          | public base URL                |
+| `MOSSE_APP_ENV`            | `development`                                    | environment label              |
+| `MOSSE_LOG_LEVEL`          | `info`                                           | `debug`/`info`/`warn`/`error`  |
+| `MOSSE_DATABASE_URL`       | `postgres://morse:morse@localhost:5432/morse?...`| Postgres DSN                    |
+| `MOSSE_REDIS_URL`          | `redis://localhost:6379/0`                       | Redis URL                      |
+| `MOSSE_JWT_SECRET`         | dev secret (min 16 bytes)                        | signs access/refresh JWTs      |
+| `MOSSE_OTP_HMAC_SECRET`    | dev secret (min 16 bytes)                        | fingerprints OTP codes         |
+| `MOSSE_ACCESS_TOKEN_TTL`   | `15m`                                            | access-token lifetime          |
+| `MOSSE_REFRESH_TOKEN_TTL`  | `8760h`                                          | refresh-token lifetime         |
+| `MOSSE_OTP_DEV_PRINT`      | `true`                                           | print OTP codes to the server log in dev |
+| `MOSSE_MAX_UPLOAD_BYTES`   | `26214400` (25 MiB)                              | max attachment size            |
+| `MOSSE_S3_ENDPOINT`        | `localhost:9000`                                 | MinIO/S3 endpoint              |
+| `MOSSE_S3_ACCESS_KEY`      | `minioadmin`                                     | S3 access key                  |
+| `MOSSE_S3_SECRET_KEY`      | `minioadmin`                                     | S3 secret key                  |
+| `MOSSE_S3_BUCKET`          | `morse-media`                                    | attachments bucket             |
+| `MOSSE_S3_REGION`          | `us-east-1`                                      | S3 region                      |
+| `MOSSE_S3_USE_SSL`         | `false`                                          | TLS for S3 endpoint            |
+| `MOSSE_SMTP_HOST`          | `localhost` (`:1025`)                            | SMTP for auth emails           |
+| `MOSSE_SMTP_PORT`          | `1025`                                           | SMTP port (Mailpit)            |
+| `MOSSE_SMTP_FROM`          | `Morse <noreply@morse.local>`                    | sender address                 |
+| `MOSSE_SMTP_ENABLE`        | `true`                                           | send mail (else dev print)     |
+
+## Run the server
+
+```sh
+pnpm dev:server     # equivalent to: cd apps/server && go run ./cmd/api
+```
+
+The API listens on `http://localhost:8080`. Boot health:
+
+```sh
+curl -fsS http://localhost:8080/healthz          # → HTTP 200
+curl -fsS http://localhost:8080/readyz           # → HTTP 200 when PG+Redis reachable
+```
+
+Migrations apply automatically at startup (see `apps/server/internal/store/migrations/`).
+
+## Run the client
+
+In a second terminal (server must be up):
+
+```sh
+pnpm dev:web        # browser client → http://localhost:5173
+pnpm dev:desktop    # Electron desktop app (electron-vite)
+```
+
+Sign up with any email address (e.g. `you@example.com`): the code appears in
+the **server log** (`auth: otp code code=…`) or the **Mailpit inbox** at
+`http://localhost:8025`. Use two accounts in two windows to watch realtime
+messages, typing, presence, and attachments.
+
+## Testing
+
+Tests reuse the same compose infrastructure; integration skips when PG/Redis
+are down, the e2e suite **requires** the full stack (MinIO included).
+
+```sh
+pnpm lint                         # client typecheck + `go vet ./...`
+
+# Server unit suites (no infra required)
+cd apps/server && go test ./...
+
+# Integration suite (Postgres + Redis; attachments need MinIO)
+cd apps/server && go test -tags integration -count=1 ./internal/integration/...
+cd apps/server && go test -race -tags integration ./internal/integration/...
+
+# End-to-end suite (full stack: Postgres + Redis + MinIO + Mailpit)
+pnpm test:e2e                     # = go test -tags e2e -count=1 ./e2e/...
+cd apps/server && go test -race -tags e2e ./e2e/...
+
+# Client tests + build
+pnpm test:client                  # vitest (helpers + morse wire transport)
+pnpm --filter @morse/client build
+```
+
+## API & realtime wire
+
+**REST** (`Content-Type: application/json`, auth via `Authorization: Bearer <accessToken>`):
+
+```
+POST  /v1/auth/request-code          {destination, kind}            → sends OTP
+POST  /v1/auth/verify-code           {destination, kind, code, device} → {access_token, refresh_token, user}
+POST  /v1/auth/refresh               {refresh_token}                → rotates tokens
+GET   /v1/auth/sessions              → session list
+POST  /v1/auth/sessions/{id}/revoke
+GET   /v1/me          PATCH /v1/me   profile + privacy settings
+GET   /v1/users/search?q=…           GET /v1/users/{id}
+POST  /v1/chats/direct               {user_id}                      → 1:1 chat
+GET   /v1/chats                      GET /v1/chats/{id}/messages?before_seq&limit
+GET   /v1/chats/{id}/difference?after_seq
+POST  /v1/chats/{id}/pin|archive|mute
+POST  /v1/files                      multipart (file + kind)        → {file}
+GET   /v1/files/{id}                 authed download stream (owner/participant)
+GET   /healthz  /readyz  /metrics
+```
+
+**WebSocket**: connect to `ws://localhost:8080/v1/ws?token=<accessToken>`.
+Frames are binary `morse.v1.ClientEnvelope` / `ServerEnvelope` protobuf
+oneofs (request ids correlate acks). `hello` → `syncQuery` → `syncGap` fills
+missed messages; `heartbeat` keeps the presence lease; `sendMessage`
+(fan-out via Redis pub/sub), `editMessage`/`deleteMessage`, read/delivered
+receipts, typing, presence, and `error` frames complete the surface.
+
+## Docs
+
+- `docs/PLAN.md`, `docs/PLANV2.md` — architecture and phase plans.
+- `docs/PROGRESS.md` — verified session log, open seams, next commands.
