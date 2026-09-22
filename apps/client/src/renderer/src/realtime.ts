@@ -210,9 +210,14 @@ async function fetchGap(conversationId: string, afterSeq: bigint): Promise<void>
 
 // ---- privileged sends (used by the UI) -----------------------------------
 
-export function sendText(chatId: string, text: string, clientMessageId: string): boolean {
+export function sendText(
+  chatId: string,
+  text: string,
+  clientMessageId: string,
+  replyToSeq?: bigint,
+): boolean {
   if (!socket || !selfId) return false
-  socket.sendMessage(chatId, clientMessageId, text)
+  socket.sendMessage(chatId, clientMessageId, text, replyToSeq)
   return true
 }
 
@@ -221,9 +226,10 @@ export function sendMedia(
   clientMessageId: string,
   file: FileShape,
   caption = "",
+  replyToSeq?: bigint,
 ): boolean {
   if (!socket || !selfId) return false
-  socket.sendMedia(chatId, clientMessageId, file, caption)
+  socket.sendMedia(chatId, clientMessageId, file, caption, replyToSeq)
   return true
 }
 
@@ -244,7 +250,11 @@ export function editText(chatId: string, messageId: string, text: string): void 
   socket?.editMessage(chatId, messageId, text)
 }
 
-export function deleteText(chatId: string, messageId: string, forEveryone: boolean): void {
+export function editMediaCaption(chatId: string, messageId: string, fileId: string, caption: string): void {
+  socket?.editMediaCaption(chatId, messageId, fileId, caption)
+}
+
+export function deleteMessage(chatId: string, messageId: string, forEveryone: boolean): void {
   socket?.deleteMessage(chatId, messageId, forEveryone)
 }
 

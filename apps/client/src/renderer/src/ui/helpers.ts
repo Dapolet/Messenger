@@ -1,4 +1,4 @@
-import { File as FileShape, Message } from "@morse/shared"
+import { File as FileShape, MediaKind, Message } from "@morse/shared"
 import type { User } from "@morse/shared"
 
 export function msgText(msg: Message): string {
@@ -14,6 +14,22 @@ export function msgMedia(msg: Message): { file?: FileShape; caption: string } | 
   if (content?.type.case !== "media") return undefined
   const media = content.type.value
   return { file: media?.file, caption: media?.caption ?? "" }
+}
+
+/** One-line preview used in reply quotes and search result rows. */
+export function msgExcerpt(msg: Message): string {
+  const media = msgMedia(msg)
+  if (media?.file) {
+    return media.file.kind === MediaKind.PHOTO ? "Photo" : media.file.name || "File"
+  }
+  if (media?.caption) return collapse(media.caption)
+  if (msg.deletedAt !== undefined && msg.deletedAt > 0n) return "Message deleted"
+  return collapse(msgText(msg) || "")
+}
+
+function collapse(text: string): string {
+  const single = text.replace(/\s+/g, " ").trim()
+  return single.length > 64 ? `${single.slice(0, 61)}…` : single
 }
 
 /** 1.2 MB / 845 KB style sizes for file chips. */

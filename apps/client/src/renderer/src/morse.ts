@@ -5,6 +5,7 @@ import {
   DeliveredUpToSchema,
   EditMessageSchema,
   File as FileShape,
+  FileSchema,
   HeartbeatSchema,
   Hello,
   MediaContentSchema,
@@ -164,6 +165,24 @@ export class MorseSocket {
         conversationId,
         messageId,
         content: { type: { case: "text", value: { text } } },
+      }),
+    })
+  }
+
+  editMediaCaption(conversationId: string, messageId: string, fileId: string, caption: string): void {
+    this.send({
+      case: "editMessage",
+      value: create(EditMessageSchema, {
+        conversationId,
+        messageId,
+        content: {
+          type: {
+            case: "media",
+            // The server keeps wire File metadata authoritative; only the id
+            // is required to prove the reference is unchanged.
+            value: create(MediaContentSchema, { file: create(FileSchema, { id: fileId }), caption }),
+          },
+        },
       }),
     })
   }

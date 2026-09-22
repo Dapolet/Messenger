@@ -372,7 +372,7 @@ export const conversation = {
       watermark: seq > cur.watermark ? seq : cur.watermark,
     })
   },
-  enqueueLocal(text: string, clientMessageId: string, selfId: string): void {
+  enqueueLocal(text: string, clientMessageId: string, selfId: string, replyToSeq?: bigint): void {
     const cur = messagesStore.get()
     if (!cur.chatId) return
     const msg = create(MessageSchema, {
@@ -380,6 +380,7 @@ export const conversation = {
       clientMessageId,
       senderId: selfId,
       createdAt: BigInt(Date.now()),
+      replyToSeq,
       content: { type: { case: "text", value: { text } } },
     })
     messagesStore.set({
@@ -390,7 +391,7 @@ export const conversation = {
       ]),
     })
   },
-  enqueueMedia(file: FileShape, caption: string, clientMessageId: string, selfId: string): void {
+  enqueueMedia(file: FileShape, caption: string, clientMessageId: string, selfId: string, replyToSeq?: bigint): void {
     const cur = messagesStore.get()
     if (!cur.chatId) return
     const msg = create(MessageSchema, {
@@ -399,6 +400,7 @@ export const conversation = {
       senderId: selfId,
       createdAt: BigInt(Date.now()),
       kind: file.kind === MediaKind.PHOTO ? MessageKind.MEDIA : MessageKind.FILE,
+      replyToSeq,
       content: {
         type: { case: "media", value: create(MediaContentSchema, { file, caption }) },
       },

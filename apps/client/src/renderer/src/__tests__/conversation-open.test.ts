@@ -58,4 +58,18 @@ describe("conversation.open ordering (regression: chat must not render flipped)"
     const seqs = messagesStore.get().items.map((i) => i.msg.seq)
     expect(seqs).toEqual([1n, 2n, 3n, 0n])
   })
+
+  it("carries the reply target seq onto the optimistic message", async () => {
+    vi.mocked(api.chatMessages).mockResolvedValue({
+      messages: [textMessage("m1", 1n)],
+      watermark: 1n,
+    })
+
+    await conversation.open("c1", "self1")
+    conversation.enqueueLocal("replying", "tmp-2", "self1", 1n)
+
+    const optimistic = messagesStore.get().items.at(-1)!
+    expect(optimistic.optimistic).toBe(true)
+    expect(optimistic.msg.replyToSeq).toBe(1n)
+  })
 })

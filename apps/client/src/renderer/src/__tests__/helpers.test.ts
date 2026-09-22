@@ -8,6 +8,7 @@ import {
   initials,
   isSelf,
   isToday,
+  msgExcerpt,
   msgMedia,
   msgText,
   uuid,
@@ -40,6 +41,21 @@ describe("ui or helpers", () => {
     expect(got?.caption).toBe("cap")
     expect(msgMedia(text("hi") as any)).toBeUndefined()
     expect(msgMedia({} as any)).toBeUndefined()
+  })
+
+  it("msgExcerpt collapses text, labels photos, and names files", () => {
+    expect(msgExcerpt(text("hello world") as any)).toBe("hello world")
+    expect(msgExcerpt(text("  a\n\n  b  ") as any)).toBe("a b")
+    const long = "x".repeat(120)
+    expect(msgExcerpt(text(long) as any)).toBe(`${"x".repeat(61)}…`)
+    expect(msgExcerpt(media({ id: "f1", kind: 1 /* Photo */ }) as any)).toBe("Photo")
+    expect(msgExcerpt(media({ id: "f1", kind: 0 /* File */, name: "report.pdf" }) as any)).toBe(
+      "report.pdf",
+    )
+    expect(
+      msgExcerpt({ content: { type: { case: "text", value: { text: "" } } }, deletedAt: 9n } as any),
+    ).toBe("Message deleted")
+    expect(msgExcerpt({} as any)).toBe("")
   })
 
   it("fmtBytes renders compact human sizes", () => {

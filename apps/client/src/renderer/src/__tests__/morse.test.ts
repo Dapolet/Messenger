@@ -220,4 +220,47 @@ describe("MorseSocket envelope routing", () => {
     expect(send.content?.type?.case).toBe("text")
     expect(send.replyToSeq).toBe(3n)
   })
+
+  it("encodes editMessage with the new text content", () => {
+    const { socket, ws } = wireSocket()
+    socket.editMessage("c-1", "m-1", "revised")
+    const env = fromBinary(ClientEnvelopeSchema, new Uint8Array(ws.sent.at(-1)!))
+    if (env.msg?.case !== "editMessage") {
+      throw new Error(`expected editMessage, got ${env.msg?.case}`)
+    }
+    const edit = env.msg.value
+    expect(edit.conversationId).toBe("c-1")
+    expect(edit.messageId).toBe("m-1")
+    if (edit.content?.type?.case !== "text") {
+      throw new Error(`expected text content, got ${edit.content?.type?.case}`)
+    }
+    expect(edit.content.type.value.text).toBe("revised")
+  })
+
+  it("encodes a caption-only media edit carrying just the file id", () => {
+    const { socket, ws } = wireSocket()
+    socket.editMediaCaption("c-1", "m-2", "file-1", "new caption")
+    const env = fromBinary(ClientEnvelopeSchema, new Uint8Array(ws.sent.at(-1)!))
+    if (env.msg?.case !== "editMessage") {
+      throw new Error(`expected editMessage, got ${env.msg?.case}`)
+    }
+    const edit = env.msg.value
+    expect(edit.content?.type?.case).toBe("media")
+    const value = (edit.content?.type as { value: { file: { id: string }; caption: string } }).value
+    expect(value.file.id).toBe("file-1")
+    expect(value.caption).toBe("new caption")
+  })
+
+  it("encodes deleteMessage with the for_everyone flag", () => {
+    const { socket, ws } = wireSocket()
+    socket.deleteMessage("c-1", "m-1", true)
+    const env = fromBinary(ClientEnvelopeSchema, new Uint8Array(ws.sent.at(-1)!))
+    if (env.msg?.case !== "deleteMessage") {
+      throw new Error(`expected deleteMessage, got ${env.msg?.case}`)
+    }
+    const del = env.msg.value
+    expect(del.conversationId).toBe("c-1")
+    expect(del.messageId).toBe("m-1")
+    expect(del.forEveryone).toBe(true)
+  })
 })

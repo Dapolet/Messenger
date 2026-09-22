@@ -19,6 +19,7 @@ import {
   fmtClock,
   fmtLastSeen,
   isSelf,
+  msgExcerpt,
   msgMedia,
   msgText,
   uuid,
@@ -53,6 +54,9 @@ export function Conversation({
   const [uploading, setUploading] = useState<{ name: string; percent: number }>()
   const [uploadError, setUploadError] = useState<string>()
   const typingTimerRef = useRef<number | undefined>(undefined)
+  const [replyingTo, setReplyingTo] = useState<ViewMessage>()
+  const [editing, setEditing] = useState<ViewMessage>()
+  const [draftBeforeEdit, setDraftBeforeEdit] = useState("")
 
   // Load history whenever the active chat changes.
   useEffect(() => {
@@ -111,17 +115,74 @@ export function Conversation({
   }
 
   function send(): void {
+    if (editing) {
+      commitEdit(draft)
+      return
+    }
     const text = draft.trim()
     if (!text) return
     const clientMessageId = uuid()
-    conversation.enqueueLocal(text, clientMessageId, user.id)
-    if (!realtime.sendText(chat.id, text, clientMessageId)) {
+    const replyToSeq =
+      replyingTo && replyingTo.msg.seq > 0n ? replyingTo.msg.seq : undefined
+    conversation.enqueueLocal(text, clientMessageId, user.id, replyToSeq)
+    if (!realtime.sendText(chat.id, text, clientMessageId, replyToSeq)) {
       conversation.markFailed(clientMessageId)
     }
     setDraft("")
+    setReplyingTo(undefined)
     stickRef.current = true
     realtime.sendTyping(chat.id, false)
     if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current)
+  }
+
+  function startReply(view: ViewMessage): void {
+    setReplyingTo(view)
+  }
+
+  function startEdit(view: ViewMessage): void {
+    setDraftBeforeEdit(draft)
+    setDraft(msgText(view.msg))
+    setEditing(view)
+    setReplyingTo(undefined)
+  }
+
+  function cancelEdit(): void {
+    setDraft(draftBeforeEdit)
+    setEditing(undefined)
+  }
+
+  function commitEdit(raw: string): void {
+    if (!editing) return
+    const text = raw.trim()
+    if (!text) {
+      cancelEdit()
+      return
+    }
+    const media = msgMedia(editing.msg)
+    if (media?.file) {
+      realtime.editMediaCaption(chat.id, editing.msg.id, media.file.id, text)
+    } else {
+      realtime.editText(chat.id, editing.msg.id, text)
+    }
+    cancelEdit()
+  }
+
+  function doDelete(view: ViewMessage, forEveryone: boolean): void {
+    realtime.deleteMessage(chat.id, view.msg.id, forEveryone)
+  }
+
+  async function copyText(view: ViewMessage): Promise<void> {
+    const text = msgText(view.msg)
+    if (!text) return
+    try {
+      await navigator.clipboard?.writeText(text)
+    } catch {
+      /* clipboard unavailable */
+    }
+  }
+
+  function jumpTo(view: ViewMessage): void {
+    itemEls.current.get(view.msg.id)?.scrollIntoView({ block: "center" })
   }
 
   function onRetry(clientMessageId: string): void {
@@ -132,19 +193,21 @@ export function Conversation({
     if (!view) return
     conversation.removeLocal(clientMessageId)
     const fresh = uuid()
+    const replyToSeq =
+      view.msg.replyToSeq && view.msg.replyToSeq > 0n ? view.msg.replyToSeq : undefined
     if (view.sendStatus === "failed") {
       const media = msgMedia(view.msg)
       if (media?.file) {
-        conversation.enqueueMedia(media.file, media.caption, fresh, user.id)
-        if (!realtime.sendMedia(chat.id, fresh, media.file, media.caption)) {
+        conversation.enqueueMedia(media.file, media.caption, fresh, user.id, replyToSeq)
+        if (!realtime.sendMedia(chat.id, fresh, media.file, media.caption, replyToSeq)) {
           conversation.markFailed(fresh)
         }
         return
       }
     }
     const text = msgText(view.msg)
-    conversation.enqueueLocal(text, fresh, user.id)
-    if (!realtime.sendText(chat.id, text, fresh)) conversation.markFailed(fresh)
+    conversation.enqueueLocal(text, fresh, user.id, replyToSeq)
+    if (!realtime.sendText(chat.id, text, fresh, replyToSeq)) conversation.markFailed(fresh)
   }
 
   async function onFilePicked(e: React.ChangeEvent<HTMLInputElement>): Promise<void> {
@@ -226,8 +289,15 @@ export function Conversation({
               <Bubble
                 view={view}
                 user={user}
+                peerName={peerName}
+                items={items}
                 itemEls={itemEls}
                 onRetry={onRetry}
+                onReply={startReply}
+                onEdit={startEdit}
+                onDelete={doDelete}
+                onCopy={copyText}
+                onJumpTo={jumpTo}
               />
             </li>
           ))}
@@ -254,6 +324,39 @@ export function Conversation({
             )}
           </div>
         )}
+        {(replyingTo || editing) && (
+          <div className="mb-2 flex items-center gap-2 rounded-xl bg-panel px-3 py-2 text-xs">
+            {editing ? (
+              <>
+                <I.EditIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span className="shrink-0 font-medium">Editing</span>
+                <span className="truncate text-muted">{msgExcerpt(editing.msg)}</span>
+                <button
+                  onClick={cancelEdit}
+                  className="ml-auto shrink-0 rounded p-0.5 text-muted transition hover:bg-elevated hover:text-text"
+                  aria-label="Cancel edit"
+                >
+                  <I.CloseIcon className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : replyingTo ? (
+              <>
+                <I.ReplyIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span className="shrink-0 font-medium">
+                  Replying to {replyingTo.msg.senderId === user.id ? "yourself" : peerName}
+                </span>
+                <span className="truncate text-muted">· {msgExcerpt(replyingTo.msg)}</span>
+                <button
+                  onClick={() => setReplyingTo(undefined)}
+                  className="ml-auto shrink-0 rounded p-0.5 text-muted transition hover:bg-elevated hover:text-text"
+                  aria-label="Cancel reply"
+                >
+                  <I.CloseIcon className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : null}
+          </div>
+        )}
         <div className="flex items-end gap-2 rounded-2xl border border-border bg-panel px-3 py-2">
           <input
             ref={fileRef}
@@ -277,12 +380,22 @@ export function Conversation({
               handleTyping()
             }}
             onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                if (editing) {
+                  e.preventDefault()
+                  cancelEdit()
+                } else if (replyingTo) {
+                  e.preventDefault()
+                  setReplyingTo(undefined)
+                }
+                return
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault()
                 send()
               }
             }}
-            placeholder={`Message ${peerName}`}
+            placeholder={editing ? "Edit message" : `Message ${peerName}`}
             className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-sm text-text outline-none placeholder:text-muted/70"
           />
           <button
@@ -302,20 +415,41 @@ export function Conversation({
 function Bubble({
   view,
   user,
+  peerName,
+  items,
   itemEls,
   onRetry,
+  onReply,
+  onEdit,
+  onDelete,
+  onCopy,
+  onJumpTo,
 }: {
   view: ViewMessage
   user: User
+  peerName: string
+  items: ViewMessage[]
   itemEls: React.MutableRefObject<Map<string, HTMLDivElement>>
   onRetry: (clientMessageId: string) => void
+  onReply: (view: ViewMessage) => void
+  onEdit: (view: ViewMessage) => void
+  onDelete: (view: ViewMessage, forEveryone: boolean) => void
+  onCopy: (view: ViewMessage) => void
+  onJumpTo: (view: ViewMessage) => void
 }) {
   const { msg, optimistic, sendStatus } = view
   const mine = isSelf(msg, user.id)
+  const deleted = msg.deletedAt !== undefined && msg.deletedAt > 0n
   const text = msgText(msg)
   const media = msgMedia(msg)
   const edited = msg.editedAt !== undefined && msg.editedAt > 0n
   const createdAt = msg.createdAt !== undefined ? new Date(Number(msg.createdAt)) : undefined
+  const [hovered, setHovered] = useState(false)
+  const [deleteArmed, setDeleteArmed] = useState(false)
+  const target =
+    msg.replyToSeq && msg.replyToSeq > 0n
+      ? items.find((i) => i.msg.seq === msg.replyToSeq)
+      : undefined
 
   return (
     <div
@@ -324,32 +458,128 @@ function Bubble({
         else itemEls.current.delete(msg.id)
       }}
       className={`flex ${mine ? "justify-end" : "justify-start"}`}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => {
+        setHovered(false)
+        setDeleteArmed(false)
+      }}
     >
-      <div
-        className={`relative max-w-[75%] rounded-2xl px-3.5 py-2 ${
-          mine
-            ? "bg-accent text-accent-ink rounded-br-md"
-            : "border border-border bg-panel text-text rounded-bl-md"
-        } ${optimistic ? "opacity-70" : ""}`}
-      >
-        <BubbleContent msg={msg} text={text} media={media} mine={mine} />
-        <div
-          className={`mt-1 flex items-center justify-end gap-1 text-[11px] ${
-            mine ? "text-accent-ink/70" : "text-muted"
-          }`}
-        >
-          {edited && <span>edited</span>}
-          {createdAt && <span>{fmtClock(createdAt)}</span>}
-          {mine && <StatusTicks view={view} />}
-        </div>
-        {sendStatus === "failed" && (
-          <button
-            onClick={() => onRetry(msg.clientMessageId)}
-            className="absolute -bottom-6 right-0 flex items-center gap-1 rounded-md bg-danger/15 px-2 py-1 text-xs text-danger"
+      <div className={`flex max-w-[75%] flex-col gap-1 ${mine ? "items-end" : "items-start"}`}>
+        {deleteArmed ? (
+          <div
+            className="flex items-center gap-1 rounded-lg border border-border bg-panel px-2 py-1 text-xs"
+            onClick={(e) => e.stopPropagation()}
           >
-            <I.RetryIcon className="h-3 w-3" /> Retry
-          </button>
-        )}
+            <button
+              onClick={() => {
+                onDelete(view, false)
+                setDeleteArmed(false)
+              }}
+              className="rounded px-2 py-0.5 transition hover:bg-elevated"
+            >
+              For me
+            </button>
+            {mine && (
+              <button
+                onClick={() => {
+                  onDelete(view, true)
+                  setDeleteArmed(false)
+                }}
+                className="rounded px-2 py-0.5 text-danger transition hover:bg-danger/15"
+              >
+                For everyone
+              </button>
+            )}
+            <button
+              onClick={() => setDeleteArmed(false)}
+              className="rounded p-0.5 text-muted transition hover:bg-elevated hover:text-text"
+              aria-label="Cancel delete"
+            >
+              <I.CloseIcon className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : hovered ? (
+          <div className="flex items-center gap-0.5 text-muted">
+            {!optimistic && !deleted && (
+              <button
+                onClick={() => onReply(view)}
+                className="rounded-md p-1.5 transition hover:bg-elevated hover:text-text"
+                aria-label="Reply"
+                title="Reply"
+              >
+                <I.ReplyIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {text && (
+              <button
+                onClick={() => void onCopy(view)}
+                className="rounded-md p-1.5 transition hover:bg-elevated hover:text-text"
+                aria-label="Copy text"
+                title="Copy"
+              >
+                <I.CopyIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {mine && !optimistic && !deleted && (
+              <button
+                onClick={() => onEdit(view)}
+                className="rounded-md p-1.5 transition hover:bg-elevated hover:text-text"
+                aria-label="Edit"
+                title="Edit"
+              >
+                <I.EditIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {!optimistic && (
+              <button
+                onClick={() => setDeleteArmed(true)}
+                className="rounded-md p-1.5 transition hover:bg-danger/15 hover:text-danger"
+                aria-label="Delete"
+                title="Delete"
+              >
+                <I.TrashIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        ) : null}
+        <div
+          className={`relative max-w-full rounded-2xl px-3.5 py-2 ${
+            mine
+              ? "bg-accent text-accent-ink rounded-br-md"
+              : "border border-border bg-panel text-text rounded-bl-md"
+          } ${optimistic ? "opacity-70" : ""}`}
+        >
+          {target && !deleted && (
+            <button
+              onClick={() => onJumpTo(target)}
+              className="mb-1 block max-w-full border-l-2 border-current/40 pl-2 text-left transition hover:opacity-80"
+              aria-label="Jump to replied message"
+            >
+              <div className="text-[11px] font-semibold">
+                {target.msg.senderId === user.id ? "You" : peerName}
+              </div>
+              <div className="truncate text-xs opacity-80">{msgExcerpt(target.msg)}</div>
+            </button>
+          )}
+          <BubbleContent msg={msg} text={text} media={media} mine={mine} />
+          <div
+            className={`mt-1 flex items-center justify-end gap-1 text-[11px] ${
+              mine ? "text-accent-ink/70" : "text-muted"
+            }`}
+          >
+            {edited && <span>edited</span>}
+            {createdAt && <span>{fmtClock(createdAt)}</span>}
+            {mine && <StatusTicks view={view} />}
+          </div>
+          {sendStatus === "failed" && (
+            <button
+              onClick={() => onRetry(msg.clientMessageId)}
+              className="absolute -bottom-6 right-0 flex items-center gap-1 rounded-md bg-danger/15 px-2 py-1 text-xs text-danger"
+            >
+              <I.RetryIcon className="h-3 w-3" /> Retry
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )
