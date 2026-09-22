@@ -1,0 +1,308 @@
+import { fromJson } from "@bufbuild/protobuf"
+import { MessageSchema, Message as MessageShape, User, UserSchema } from "@morse/shared"
+
+// MorseBridge — the exposed subset of the preload API. Web mode lacks it.
+interface MorseBridge {
+  getRefreshToken: () => string | null
+  setRefreshToken: (token: string) => boolean
+  clearRefreshToken: () => void
+}
+
+const bridge = (globalThis as any).morse as MorseBridge | undefined
+
+const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8080"
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message)
+    this.name = "ApiError"
+  }
+}
+
+// ---- token lifecycle ------------------------------------------------------
+
+let accessToken: string | null = null
+
+function readStoredRefresh(): string | null {
+  if (bridge) return bridge.getRefreshToken()
+  try {
+    return localStorage.getItem("morse.refresh")
+  } catch {
+    return null
+  }
+}
+
+let refreshToken: string | null = readStoredRefresh()
+
+function persistRefresh(token: string | null): void {
+  if (bridge) {
+    if (token) bridge.setRefreshToken(token)
+    else bridge.clearRefreshToken()
+    return
+  }
+  try {
+    if (token) localStorage.setItem("morse.refresh", token)
+    else localStorage.removeItem("morse.refresh")
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function setTokens(res: AuthResponse): void {
+  accessToken = res.access_token
+  refreshToken = res.refresh_token
+  persistRefresh(res.refresh_token)
+}
+
+export function hasRefreshToken(): boolean {
+  return refreshToken !== null
+}
+
+export function getAccessToken(): string | null {
+  return accessToken
+}
+
+export function refreshTokens(): Promise<boolean> {
+  return tryRefresh()
+}
+
+export function clearTokens(): void {
+  accessToken = null
+  refreshToken = null
+  persistRefresh(null)
+}
+
+// ---- device ---------------------------------------------------------------
+
+function deviceInfo(): { name: string; platform: string; user_agent: string } {
+  const ua = navigator.userAgent
+  return {
+    name: bridge ? "Morse Desktop" : "Morse Web",
+    platform: (navigator as any).platform || "web",
+    user_agent: ua,
+  }
+}
+
+// ---- http -----------------------------------------------------------------
+
+async function request<T>(
+  path: string,
+  init?: { method?: string; body?: unknown; auth?: boolean },
+  retried = false,
+): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (init?.body !== undefined) headers["Content-Type"] = "application/json"
+  if (init?.auth && accessToken) headers["Authorization"] = `Bearer ${accessToken}`
+  const res = await fetch(`${BASE}${path}`, {
+    method: init?.method ?? "GET",
+    headers,
+    body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+  })
+  if (res.status === 401 && init?.auth && !retried) {
+    const ok = await tryRefresh()
+    if (ok) return request<T>(path, init, true)
+    throw new ApiError(401, "unauthorized")
+  }
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`
+    try {
+      const body = (await res.json()) as { error?: string }
+      if (body.error) message = body.error
+    } catch {
+      /* non-json body */
+    }
+    throw new ApiError(res.status, message)
+  }
+  return (await res.json()) as T
+}
+
+async function tryRefresh(): Promise<boolean> {
+  if (!refreshToken) return false
+  try {
+    const res = await request<AuthResponse>("/v1/auth/refresh", {
+      method: "POST",
+      body: { refresh_token: refreshToken, device: deviceInfo() },
+    })
+    setTokens(res)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// ---- auth ---------------------------------------------------------------
+
+export interface AuthResponse {
+  access_token: string
+  refresh_token: string
+  expires_in: number
+  user: { [k: string]: unknown }
+}
+
+export function requestCode(destination: string): Promise<{ ok: boolean }> {
+  return request("/v1/auth/request-code", { method: "POST", body: { destination, kind: "email" } })
+}
+
+export async function verifyCode(
+  destination: string,
+  code: string,
+): Promise<{ user: User; expiresIn: number }> {
+  const res = await request<AuthResponse>("/v1/auth/verify-code", {
+    method: "POST",
+    body: { destination, kind: "email", code, device: deviceInfo() },
+  })
+  setTokens(res)
+  return { user: fromJson(UserSchema, res.user as never), expiresIn: res.expires_in }
+}
+
+/** Attempts a session restore from the persisted refresh token. */
+export async function restoreSession(): Promise<User | null> {
+  if (!refreshToken) return null
+  const ok = await tryRefresh()
+  if (!ok) {
+    clearTokens()
+    return null
+  }
+  return me()
+}
+
+// ---- authed api ---------------------------------------------------------
+
+interface MeSchema {
+  [k: string]: unknown
+}
+
+export async function me(): Promise<User> {
+  const res = await request<MeSchema>("/v1/me", { auth: true })
+  return fromJson(UserSchema, res as never)
+}
+
+export async function patchMe(patch: {
+  display_name?: string
+  username?: string
+  bio?: string
+}): Promise<User> {
+  const body: Record<string, string> = {}
+  if (patch.display_name !== undefined) body.display_name = patch.display_name
+  if (patch.username !== undefined) body.username = patch.username
+  if (patch.bio !== undefined) body.bio = patch.bio
+  const res = await request<MeSchema>("/v1/me", { method: "PATCH", body, auth: true })
+  return fromJson(UserSchema, res as never)
+}
+
+// ---- chats ---------------------------------------------------------------
+
+export interface ChatDTO {
+  id: string
+  kind: string
+  title?: string
+  peer?: User
+  lastSeq: bigint
+  lastMessage?: MessageShape
+  lastMessageAt?: Date
+  unreadCount: bigint
+  deliveredSeq: bigint
+  readSeq: bigint
+  isPinned: boolean
+  isArchived: boolean
+  mutedUntil?: Date
+}
+
+interface ChatRaw {
+  id: string
+  kind: string
+  title?: string | null
+  peer?: { [k: string]: unknown } | null
+  last_seq?: number | string | null
+  last_message?: { [k: string]: unknown } | null
+  last_message_at?: string | null
+  unread_count?: number | string | null
+  delivered_seq?: number | string | null
+  read_seq?: number | string | null
+  is_pinned?: boolean | null
+  is_archived?: boolean | null
+  muted_until?: string | null
+}
+
+function toBigInt(v: number | string | null | undefined): bigint {
+  if (v === null || v === undefined) return 0n
+  return BigInt(v)
+}
+
+function parseChatDTO(raw: ChatRaw): ChatDTO {
+  return {
+    id: raw.id,
+    kind: raw.kind,
+    title: raw.title ?? undefined,
+    peer: raw.peer ? fromJson(UserSchema, raw.peer as never) : undefined,
+    lastSeq: toBigInt(raw.last_seq),
+    lastMessage: raw.last_message ? fromJson(MessageSchema, raw.last_message as never) : undefined,
+    lastMessageAt: raw.last_message_at ? new Date(raw.last_message_at) : undefined,
+    unreadCount: toBigInt(raw.unread_count),
+    deliveredSeq: toBigInt(raw.delivered_seq),
+    readSeq: toBigInt(raw.read_seq),
+    isPinned: raw.is_pinned ?? false,
+    isArchived: raw.is_archived ?? false,
+    mutedUntil: raw.muted_until ? new Date(raw.muted_until) : undefined,
+  }
+}
+
+export async function listChats(): Promise<ChatDTO[]> {
+  const res = await request<ChatRaw[]>("/v1/chats", { auth: true })
+  return res.map(parseChatDTO)
+}
+
+export async function startDirect(userId: string): Promise<ChatDTO> {
+  const res = await request<ChatRaw>("/v1/chats/direct", {
+    method: "POST",
+    body: { user_id: userId },
+    auth: true,
+  })
+  return parseChatDTO(res)
+}
+
+export async function searchUsers(q: string): Promise<User[]> {
+  const res = await request<{ [k: string]: unknown }[]>(`/v1/users/search?q=${encodeURIComponent(q)}`, {
+    auth: true,
+  })
+  return res.map((u) => fromJson(UserSchema, u as never))
+}
+
+export interface MessagesPage {
+  messages: MessageShape[]
+  watermark: bigint
+}
+
+interface MessagesRaw {
+  messages: { [k: string]: unknown }[]
+  watermark: number | string
+}
+
+export async function chatMessages(
+  chatId: string,
+  beforeSeq: bigint = 18446744073709551615n,
+  limit = 50,
+): Promise<MessagesPage> {
+  const raw = await request<MessagesRaw>(
+    `/v1/chats/${chatId}/messages?before_seq=${beforeSeq.toString()}&limit=${limit}`,
+    { auth: true },
+  )
+  return {
+    messages: raw.messages.map((m) => fromJson(MessageSchema, m as never)),
+    watermark: toBigInt(raw.watermark),
+  }
+}
+
+export async function chatDifference(chatId: string, afterSeq: bigint): Promise<MessagesPage> {
+  const raw = await request<MessagesRaw>(
+    `/v1/chats/${chatId}/difference?after_seq=${afterSeq.toString()}&limit=1000`,
+    { auth: true },
+  )
+  return {
+    messages: raw.messages.map((m) => fromJson(MessageSchema, m as never)),
+    watermark: toBigInt(raw.watermark),
+  }
+}

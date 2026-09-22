@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-electron/
+build/
+coverage/
+*.log
+.env
+.env.local
+.DS_Store
+.vite/
+apps/server/bin/
+apps/server/tmp/
+*.tsbuildinfo
+docs

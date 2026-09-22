@@ -1,0 +1,261 @@
+package httpserver
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+
+	"morse/server/internal/auth"
+	"morse/server/internal/chats"
+	"morse/server/internal/config"
+	"morse/server/internal/messages"
+	"morse/server/internal/observability"
+	"morse/server/internal/store"
+	"morse/server/internal/users"
+	"morse/server/internal/wsgateway"
+)
+
+// Deps wires every component the HTTP surface needs.
+type Deps struct {
+	Config   *config.Config
+	DB       *store.DB
+	Metrics  *observability.Metrics
+	Checker  *observability.Checker
+	Auth     *auth.AuthService
+	Users    *users.Service
+	Chats    *chats.Service
+	Messages *messages.Service
+	Gateway  *wsgateway.Gateway
+}
+
+// NewRouter assembles the chi router with security/observability middleware.
+func NewRouter(d *Deps) http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
+	r.Use(middleware.Recoverer)
+	r.Use(realIP)
+	r.Use(securityHeaders)
+	r.Use(devCORS(d.Config))
+	r.Use(accessLog(d.Metrics))
+
+	r.Get("/healthz", d.Checker.Handle)
+	r.Get("/readyz", d.Checker.Handle)
+	r.Get("/metrics", d.Metrics.Handler().ServeHTTP)
+
+	h := &Handlers{deps: d}
+
+	r.Route("/v1", func(v chi.Router) {
+		v.Post("/auth/request-code", h.requestCode)
+		v.Post("/auth/verify-code", h.verifyCode)
+		v.Post("/auth/refresh", h.refresh)
+
+		v.Group(func(a chi.Router) {
+			a.Use(h.requireAuth)
+			a.Get("/me", h.me)
+			a.Patch("/me", h.patchMe)
+			a.Get("/users/search", h.userSearch)
+			a.Get("/users/{id}", h.userGet)
+			a.Get("/auth/sessions", h.listSessions)
+			a.Post("/auth/sessions/{id}/revoke", h.revokeSession)
+
+			a.Post("/chats/direct", h.chatDirect)
+			a.Get("/chats", h.chatList)
+			a.Post("/chats/{id}/pin", h.chatPin)
+			a.Post("/chats/{id}/archive", h.chatArchive)
+			a.Post("/chats/{id}/mute", h.chatMute)
+			a.Get("/chats/{id}/messages", h.chatMessages)
+			a.Get("/chats/{id}/difference", h.chatDifference)
+		})
+
+		v.Get("/ws", d.Gateway.HandleWS)
+	})
+	return r
+}
+
+// ---- middleware ----
+
+// realIP prefers X-Forwarded-For (trusted proxy) then RemoteAddr.
+func realIP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := r.RemoteAddr
+		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
+			ip = strings.Split(fwd, ",")[0]
+		}
+		if host, _, err := net.SplitHostPort(ip); err == nil {
+			ip = host
+		}
+		ctx := context.WithValue(r.Context(), ctxIP{}, ip)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// devCORS is permissive in development; production would pin a domain list.
+func devCORS(cfg *config.Config) func(http.Handler) http.Handler {
+	if cfg.AppEnv != "production" {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				origin := r.Header.Get("Origin")
+				if origin != "" {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Set("Access-Control-Allow-Credentials", "true")
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+					w.Header().Set("Access-Control-Max-Age", "3600")
+					if r.Method == http.MethodOptions {
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		}
+	}
+	return func(next http.Handler) http.Handler { return next }
+}
+
+func accessLog(metrics *observability.Metrics) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rw := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+			next.ServeHTTP(rw, r)
+			metrics.HTTPRequests.WithLabelValues(r.Method, "v1", statusClass(rw.Status())).Inc()
+		})
+	}
+}
+
+func statusClass(status int) string {
+	switch {
+	case status < 300:
+		return "2xx"
+	case status < 400:
+		return "3xx"
+	case status < 500:
+		return "4xx"
+	default:
+		return "5xx"
+	}
+}
+
+// bearerToken extracts the Authorization: Bearer value.
+func bearerToken(r *http.Request) string {
+	parts := strings.SplitN(r.Header.Get("Authorization"), " ", 2)
+	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+		return strings.TrimSpace(parts[1])
+	}
+	return ""
+}
+
+// requireAuth validates the bearer token, session liveness, and loads the user.
+func (h *Handlers) requireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := bearerToken(r)
+		if token == "" {
+			writeError(w, http.StatusUnauthorized, "missing bearer token")
+			return
+		}
+		claims, err := h.deps.Auth.ParseAccessToken(token)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "invalid token")
+			return
+		}
+		uid, err := h.deps.Auth.ResolveSession(r.Context(), claims.SessionID)
+		if err != nil {
+			if errors.Is(err, auth.ErrSessionRevoked) {
+				writeError(w, http.StatusUnauthorized, "session revoked")
+				return
+			}
+			writeError(w, http.StatusUnauthorized, "inactive session")
+			return
+		}
+		u, err := h.deps.Users.Get(r.Context(), uid)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "unknown user")
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxUser{}, u)
+		ctx = context.WithValue(ctx, ctxSessionID{}, claims.SessionID)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// handlerContext helpers --------------------------------------------------------------------
+
+type ctxUser struct{}
+type ctxSessionID struct{}
+type ctxIP struct{}
+
+func (h *Handlers) ip(r *http.Request) string {
+	if v, ok := r.Context().Value(ctxIP{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+func (h *Handlers) sessionID(r *http.Request) string {
+	if v, ok := r.Context().Value(ctxSessionID{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+func (h *Handlers) userID(r *http.Request) string {
+	u := h.user(r)
+	if u == nil {
+		return ""
+	}
+	return u.ID
+}
+
+func (h *Handlers) user(r *http.Request) *store.User {
+	if v, ok := r.Context().Value(ctxUser{}).(*store.User); ok {
+		return v
+	}
+	return nil
+}
+
+// writeError is the JSON error envelope used by all handlers.
+func writeError(w http.ResponseWriter, status int, message string) {
+	slog.Debug("http error", "status", status, "message", message)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(`{"error":"` + jsonEscape(message) + `"}`))
+}
+
+func jsonEscape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+var _ = chats.DTO{}

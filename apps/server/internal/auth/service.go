@@ -1,0 +1,374 @@
+package auth
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"morse/server/internal/config"
+	"morse/server/internal/observability"
+	"morse/server/internal/ratelimit"
+	"morse/server/internal/store"
+	"morse/server/internal/users"
+	"morse/server/internal/rpc"
+)
+
+type DeviceInfo struct {
+	Name      string
+	Platform  string
+	UserAgent string
+	IP        string
+}
+
+type AuthResult struct {
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token"`
+	ExpiresIn    int64     `json:"expires_in"`
+	User         *rpc.User `json:"user"`
+}
+
+type SessionDTO struct {
+	ID         string     `json:"id"`
+	DeviceName string     `json:"device_name"`
+	Platform   string     `json:"platform"`
+	UserAgent  string     `json:"user_agent"`
+	IP         string     `json:"ip"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastSeen   time.Time  `json:"last_seen_at"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	IsCurrent  bool       `json:"is_current"`
+	IsRevoked  bool       `json:"is_revoked"`
+}
+
+type AuthService struct {
+	db        *store.DB
+	rdb       *redis.Client
+	cfg       *config.Config
+	metrics   *observability.Metrics
+	users     *users.Service
+
+	codePerDest *ratelimit.Limiter
+	codePerIP   *ratelimit.Limiter
+	verifyPerIP *ratelimit.Limiter
+}
+
+func New(db *store.DB, rdb *redis.Client, cfg *config.Config, metrics *observability.Metrics, users *users.Service) *AuthService {
+	return &AuthService{
+		db:          db,
+		rdb:         rdb,
+		cfg:         cfg,
+		metrics:     metrics,
+		users:       users,
+		codePerDest: ratelimit.New(rdb, "rl:code:dest", 3, 5*time.Minute),
+		codePerIP:   ratelimit.New(rdb, "rl:code:ip", 10, 10*time.Minute),
+		verifyPerIP: ratelimit.New(rdb, "rl:verify:ip", 10, 10*time.Minute),
+	}
+}
+
+// sessionKey is the Redis key caching session liveness for authenticated paths.
+func sessionKey(sessionID string) string { return "auth:session:" + sessionID }
+
+// userIDKey caches user rows for authenticated request pipelines.
+func userIDKey(userID string) string { return "auth:user:" + userID }
+
+// RequestCode issues a one-time code to an email/phone. Errors are deliberately
+// generic to the caller; granularity lives in the server logs/metrics.
+func (s *AuthService) RequestCode(ctx context.Context, rawDest, kind, ip string) error {
+	dest := NormalizeDestination(kind, rawDest)
+	if !IsValidDestination(kind, dest) {
+		return ErrInvalidDestination
+	}
+	if ok, _, err := s.codePerIP.Allow(ctx, ip); err != nil || !ok {
+		if err != nil {
+			return err
+		}
+		return errRateLimit
+	}
+	if ok, _, err := s.codePerDest.Allow(ctx, dest); err != nil || !ok {
+		if err != nil {
+			return err
+		}
+		return errRateLimit
+	}
+	n, err := s.db.CountRecentCodes(ctx, dest, 5*time.Minute)
+	if err != nil {
+		return fmt.Errorf("auth: count codes: %w", err)
+	}
+	if n >= 3 {
+		return ErrTooManyCodes
+	}
+
+	code, err := generateCode()
+	if err != nil {
+		return err
+	}
+	if err := s.db.InsertLoginCode(ctx, dest, kind, s.codeHMAC(code), otpTTL); err != nil {
+		return fmt.Errorf("auth: store code: %w", err)
+	}
+
+	if kind == "email" {
+		if err := s.sendOTPEmail(dest, code); err != nil {
+			slog.Warn("auth: otp email delivery failed", "destination", dest, "error", err)
+		}
+	} else {
+		// Phone delivery (SMS gateway) arrives in Phase 2; the code is still
+		// issued and can be read from dev logs or the audit trail.
+		slog.Warn("auth: phone codes not yet delivered via SMS gateway",
+			"destination", dest, "dev_code", code)
+	}
+	if s.cfg.OTPDevPrint && kind == "email" {
+		slog.Info("auth: otp code", "destination", dest, "code", code)
+	}
+	return nil
+}
+
+// VerifyCode exchanges a code for tokens; first login auto-registers the user.
+func (s *AuthService) VerifyCode(ctx context.Context, rawDest, kind, code, ip string, dev DeviceInfo) (*AuthResult, error) {
+	dest := NormalizeDestination(kind, rawDest)
+	if !IsValidDestination(kind, dest) {
+		return nil, ErrInvalidDestination
+	}
+	if ok, _, err := s.verifyPerIP.Allow(ctx, ip); err != nil || !ok {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errRateLimit
+	}
+
+	lc, err := s.db.LatestLoginCode(ctx, dest, kind)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrInvalidCode
+	}
+	if err != nil {
+		return nil, err
+	}
+	if time.Now().After(lc.ExpiresAt) {
+		return nil, ErrCodeExpired
+	}
+	if lc.Attempts >= 5 {
+		return nil, ErrTooManyAttempts
+	}
+
+	expected := s.codeHMAC(code)
+	if subtle.ConstantTimeCompare([]byte(expected), []byte(lc.Hash)) != 1 {
+		_ = s.db.IncrementLoginAttempts(ctx, lc.ID)
+		s.metrics.AuthFailures.Inc()
+		return nil, ErrInvalidCode
+	}
+	if err := s.db.ConsumeLoginCode(ctx, lc.ID); err != nil {
+		return nil, err
+	}
+
+	user, err := s.db.EnsureUserByPrincipal(ctx, kind, dest, displayFromDestination(kind, dest))
+	if err != nil {
+		return nil, fmt.Errorf("auth: ensure user: %w", err)
+	}
+	res, err := s.openSession(ctx, user, dev)
+	if err != nil {
+		return nil, err
+	}
+	s.metrics.AuthLogins.Inc()
+	s.audit(ctx, user.ID, "", "auth.login", map[string]any{"kind": kind}, ip)
+	return res, nil
+}
+
+// Refresh rotates the refresh token and returns a fresh token pair.
+func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip string, dev DeviceInfo) (*AuthResult, error) {
+	sess, err := s.db.SessionByTokenLookup(ctx, lookupHash(refreshToken))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrInvalidToken
+	}
+	if err != nil {
+		return nil, err
+	}
+	if sess.Status != "active" {
+		return nil, ErrSessionRevoked
+	}
+	if sess.ExpiresAt != nil && time.Now().After(*sess.ExpiresAt) {
+		return nil, ErrInvalidToken
+	}
+	if !verifyRefreshToken(refreshToken, sess.RefreshHash) {
+		s.metrics.AuthFailures.Inc()
+		return nil, ErrInvalidToken
+	}
+
+	user, err := s.db.GetUserByID(ctx, sess.UserID)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+
+	newToken, err := newRefreshToken()
+	if err != nil {
+		return nil, err
+	}
+	newHash, err := hashRefreshToken(newToken)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.db.RotateSessionToken(ctx, sess.ID, lookupHash(newToken), newHash); err != nil {
+		return nil, fmt.Errorf("auth: rotate session: %w", err)
+	}
+	s.cacheSession(ctx, sess.ID, user.ID)
+	s.audit(ctx, user.ID, sess.ID, "auth.refresh", map[string]any{}, ip)
+
+	res := &AuthResult{
+		RefreshToken: newToken,
+		User:         users.ToProto(user, true),
+	}
+	access, exp, err := s.signAccessToken(user.ID, sess.ID)
+	if err != nil {
+		return nil, err
+	}
+	res.AccessToken = access
+	res.ExpiresIn = int64(time.Until(exp).Seconds())
+	s.metrics.AuthLogins.Inc()
+	return res, nil
+}
+
+func (s *AuthService) openSession(ctx context.Context, user *store.User, dev DeviceInfo) (*AuthResult, error) {
+	token, err := newRefreshToken()
+	if err != nil {
+		return nil, err
+	}
+	hash, err := hashRefreshToken(token)
+	if err != nil {
+		return nil, err
+	}
+	expiresAt := time.Now().Add(s.cfg.RefreshTokenTTL)
+	sess := &store.Session{
+		UserID:      user.ID,
+		DeviceName:  dev.Name,
+		Platform:    dev.Platform,
+		UserAgent:   dev.UserAgent,
+		IP:          dev.IP,
+		RefreshLookup: lookupHash(token),
+		RefreshHash:   hash,
+		ExpiresAt:     &expiresAt,
+	}
+	if err := s.db.CreateSession(ctx, sess); err != nil {
+		return nil, fmt.Errorf("auth: create session: %w", err)
+	}
+
+	access, exp, err := s.signAccessToken(user.ID, sess.ID)
+	if err != nil {
+		return nil, err
+	}
+	s.cacheSession(ctx, sess.ID, user.ID)
+	return &AuthResult{
+		AccessToken:  access,
+		RefreshToken: token,
+		ExpiresIn:    int64(time.Until(exp).Seconds()),
+		User:         users.ToProto(user, true),
+	}, nil
+}
+
+// ResolveSession returns the authenticated user id for a live session, or an
+// error when the session is revoked/missing. Redis caches liveness.
+func (s *AuthService) ResolveSession(ctx context.Context, sessionID string) (string, error) {
+	if uid, err := s.rdb.Get(ctx, sessionKey(sessionID)).Result(); err == nil && uid != "" {
+		return uid, nil
+	}
+	sess, err := s.db.SessionByID(ctx, sessionID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", ErrInvalidToken
+	}
+	if err != nil {
+		return "", err
+	}
+	if sess.Status != "active" {
+		return "", ErrSessionRevoked
+	}
+	s.cacheSession(ctx, sess.ID, sess.UserID)
+	return sess.UserID, nil
+}
+
+// cacheSession records session liveness; both user id and an expiry keep
+// revoked sessions from lingering beyond one hour.
+func (s *AuthService) cacheSession(ctx context.Context, sessionID, userID string) {
+	if err := s.rdb.Set(ctx, sessionKey(sessionID), userID, 1*time.Hour).Err(); err != nil {
+		slog.Warn("auth: session cache write failed", "error", err)
+	}
+}
+
+// ClearSessionCache invalidates a session's cached liveness (on revoke).
+func (s *AuthService) ClearSessionCache(ctx context.Context, sessionID string) {
+	if err := s.rdb.Del(ctx, sessionKey(sessionID)).Err(); err != nil {
+		slog.Warn("auth: session cache clear failed", "error", err)
+	}
+}
+
+// ListSessions returns the caller's sessions; the given sessionID is marked
+// current so the UI can highlight this device.
+func (s *AuthService) ListSessions(ctx context.Context, userID, currentSessionID string) ([]SessionDTO, error) {
+	rows, err := s.db.ListSessions(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SessionDTO, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, SessionDTO{
+			ID:         r.ID,
+			DeviceName: r.DeviceName,
+			Platform:   r.Platform,
+			UserAgent:  r.UserAgent,
+			IP:         r.IP,
+			CreatedAt:  r.CreatedAt,
+			LastSeen:   r.LastSeenAt,
+			ExpiresAt:  r.ExpiresAt,
+			IsCurrent:  r.ID == currentSessionID,
+			IsRevoked:  r.Status != "active",
+		})
+	}
+	return out, nil
+}
+
+// Revoke revokes a session; ok=false when it wasn't found/active.
+func (s *AuthService) Revoke(ctx context.Context, userID, sessionID string) (bool, error) {
+	ok, err := s.db.RevokeSession(ctx, sessionID, userID)
+	if err != nil {
+		return false, err
+	}
+	if ok {
+		s.ClearSessionCache(ctx, sessionID)
+		s.metrics.SessionRevokes.Inc()
+		s.audit(ctx, userID, sessionID, "session.revoke", map[string]any{}, "")
+	}
+	return ok, nil
+}
+
+func (s *AuthService) audit(ctx context.Context, actorID, sessionID, action string, detail map[string]any, ip string) {
+	if err := s.db.InsertAudit(ctx, store.AuditEntry{
+		ActorID:   actorID,
+		SessionID: sessionID,
+		Action:    action,
+		Detail:    detail,
+		IP:        ip,
+	}); err != nil {
+		slog.Warn("auth: audit write failed", "action", action, "error", err)
+	}
+}
+
+// displayFromDestination derives a friendly initial display name.
+func displayFromDestination(kind, dest string) string {
+	if kind == "email" {
+		local := strings.SplitN(dest, "@", 2)[0]
+		if local != "" {
+			return strings.ToUpper(local[:1]) + local[1:]
+		}
+	}
+	return "User " + dest
+}
+
+// errRateLimit is an internal sentinel mapped to HTTP 429 by handlers.
+var errRateLimit = errors.New("auth: rate limited")
+
+// IsRateLimit reports whether err is any of the throttling sentinels.
+func IsRateLimit(err error) bool {
+	return errors.Is(err, errRateLimit) || errors.Is(err, ErrTooManyCodes) || errors.Is(err, ErrTooManyAttempts)
+}

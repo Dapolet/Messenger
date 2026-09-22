@@ -1,0 +1,275 @@
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
+import {
+  ClientEnvelopeSchema,
+  DeleteMessageSchema,
+  DeliveredUpToSchema,
+  EditMessageSchema,
+  HeartbeatSchema,
+  Hello,
+  Message,
+  PresenceSubscribeSchema,
+  ReadUpToSchema,
+  SendMessageSchema,
+  ServerEnvelopeSchema,
+  SyncQuerySchema,
+  TypingSchema,
+} from "@morse/shared"
+
+// MorseSocket — the renderer's transport for morse.v1. It owns the WebSocket,
+// the heartbeat lease, and the decode/routing of every server envelope into
+// the typed event surface the UI store subscribes to. It does NOT own the
+// access token lifecycle or reconnection policy; RealtimeConnection does.
+
+export interface AckEvent {
+  requestId: string
+  clientMessageId: string
+  messageId: string
+  conversationId: string
+  seq: bigint
+}
+
+export interface ServerErrorEvent {
+  requestId: string
+  code: string
+  message: string
+}
+
+export interface MorseEvents {
+  hello: { self: Hello["self"]; serverTime: Hello["serverTime"] }
+  pong: { serverTime: bigint }
+  ack: AckEvent
+  messages: { messages: Message[] }
+  messageUpdated: { message: Message }
+  messageDeleted: { conversationId: string; messageId: string; forEveryone: boolean }
+  readReceipt: { conversationId: string; userId: string; seq: bigint; readAt: bigint }
+  deliveredReceipt: { conversationId: string; userId: string; seq: bigint }
+  typing: { conversationId: string; userId: string; isTyping: boolean }
+  presenceChanged: { userId: string; online: boolean; lastSeenAt: bigint }
+  presenceSnapshot: { items: { userId: string; online: boolean; lastSeenAt: bigint }[] }
+  syncGap: { conversationId: string; afterSeq: bigint }
+  error: ServerErrorEvent
+  close: { code?: number; reason?: string }
+}
+
+type MorseListener<K extends keyof MorseEvents> = (ev: MorseEvents[K]) => void
+
+export class MorseSocket {
+  private ws?: WebSocket
+  private keepAlive?: number
+  private listeners = new Map<keyof MorseEvents, Set<MorseListener<any>>>()
+
+  constructor(
+    private readonly wsURL: string,
+    private readonly accessToken: string,
+  ) {}
+
+  on<K extends keyof MorseEvents>(kind: K, fn: MorseListener<K>): void {
+    let set = this.listeners.get(kind)
+    if (!set) {
+      set = new Set()
+      this.listeners.set(kind, set)
+    }
+    set.add(fn as any)
+  }
+
+  connect(): void {
+    const ws = new WebSocket(`${this.wsURL}?token=${encodeURIComponent(this.accessToken)}`)
+    ws.binaryType = "arraybuffer"
+    this.ws = ws
+
+    ws.addEventListener("open", () => {
+      this.send({ case: "heartbeat", value: create(HeartbeatSchema, {}) })
+      this.clearKeepAlive()
+      this.keepAlive = window.setInterval(
+        () => this.send({ case: "heartbeat", value: create(HeartbeatSchema, {}) }),
+        25_000,
+      )
+    })
+    ws.addEventListener("error", () => {
+      this.emit("error", { requestId: "", code: "transport", message: "websocket error" })
+    })
+    ws.addEventListener("close", (ev) => {
+      this.clearKeepAlive()
+      this.emit("close", { code: ev.code, reason: ev.reason })
+    })
+    ws.addEventListener("message", (ev) => {
+      try {
+        const env = fromBinary(ServerEnvelopeSchema, new Uint8Array(ev.data as ArrayBuffer))
+        this.route(env)
+      } catch {
+        this.emit("error", { requestId: "", code: "decode", message: "bad frame" })
+      }
+    })
+  }
+
+  heartbeat(): void {
+    this.send({ case: "heartbeat", value: create(HeartbeatSchema, {}) })
+  }
+
+  syncQuery(lastSeqs: Map<string, bigint>): void {
+    this.send({
+      case: "syncQuery",
+      value: create(SyncQuerySchema, { lastSeqs: Object.fromEntries(lastSeqs) }),
+    })
+  }
+
+  sendMessage(
+    conversationId: string,
+    clientMessageId: string,
+    text: string,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: { type: { case: "text", value: { text } } },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
+  editMessage(conversationId: string, messageId: string, text: string): void {
+    this.send({
+      case: "editMessage",
+      value: create(EditMessageSchema, {
+        conversationId,
+        messageId,
+        content: { type: { case: "text", value: { text } } },
+      }),
+    })
+  }
+
+  deleteMessage(conversationId: string, messageId: string, forEveryone: boolean): void {
+    this.send({
+      case: "deleteMessage",
+      value: create(DeleteMessageSchema, { conversationId, messageId, forEveryone }),
+    })
+  }
+
+  readUpTo(conversationId: string, seq: bigint): void {
+    this.send({ case: "readUpTo", value: create(ReadUpToSchema, { conversationId, seq }) })
+  }
+
+  deliveredUpTo(conversationId: string, seq: bigint): void {
+    this.send({ case: "deliveredUpTo", value: create(DeliveredUpToSchema, { conversationId, seq }) })
+  }
+
+  typing(conversationId: string, userId: string, isTyping: boolean): void {
+    this.send({ case: "typing", value: create(TypingSchema, { conversationId, userId, isTyping }) })
+  }
+
+  presenceSubscribe(userIds: string[]): void {
+    if (userIds.length === 0) return
+    this.send({ case: "presenceSubscribe", value: create(PresenceSubscribeSchema, { userIds }) })
+  }
+
+  close(): void {
+    this.clearKeepAlive()
+    this.ws?.close(1000, "renderer close")
+  }
+
+  private send(msg: { case: string; value?: unknown }): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    const env = create(ClientEnvelopeSchema, { msg: msg as any })
+    this.ws.send(toBinary(ClientEnvelopeSchema, env))
+  }
+
+  private clearKeepAlive(): void {
+    if (this.keepAlive !== undefined) {
+      window.clearInterval(this.keepAlive)
+      this.keepAlive = undefined
+    }
+  }
+
+  private route(env: any): void {
+    const c = env.msg?.case as string | undefined
+    const v = env.msg?.value
+    switch (c) {
+      case "pong":
+        this.emit("pong", { serverTime: v.serverTime })
+        break
+      case "hello":
+        this.emit("hello", { self: v.self, serverTime: v.serverTime })
+        break
+      case "ack":
+        this.emit("ack", {
+          requestId: env.requestId ?? "",
+          clientMessageId: v.clientMessageId,
+          messageId: v.messageId,
+          conversationId: v.conversationId,
+          seq: v.seq,
+        })
+        break
+      case "newMessages":
+        this.emit("messages", { messages: v.messages ?? [] })
+        break
+      case "messageUpdated":
+        this.emit("messageUpdated", { message: v.message })
+        break
+      case "messageDeleted":
+        this.emit("messageDeleted", {
+          conversationId: v.conversationId,
+          messageId: v.messageId,
+          forEveryone: v.forEveryone,
+        })
+        break
+      case "readReceipt":
+        this.emit("readReceipt", {
+          conversationId: v.conversationId,
+          userId: v.userId,
+          seq: v.seq,
+          readAt: v.readAt,
+        })
+        break
+      case "deliveredReceipt":
+        this.emit("deliveredReceipt", {
+          conversationId: v.conversationId,
+          userId: v.userId,
+          seq: v.seq,
+        })
+        break
+      case "typing":
+        this.emit("typing", {
+          conversationId: v.conversationId,
+          userId: v.userId,
+          isTyping: v.isTyping,
+        })
+        break
+      case "presenceChanged":
+        this.emit("presenceChanged", {
+          userId: v.userId,
+          online: v.presence?.online,
+          lastSeenAt: v.presence?.lastSeenAt,
+        })
+        break
+      case "presenceSnapshot":
+        this.emit("presenceSnapshot", {
+          items: (v.items ?? []).map((it: any) => ({
+            userId: it.userId,
+            online: it.presence?.online,
+            lastSeenAt: it.presence?.lastSeenAt,
+          })),
+        })
+        break
+      case "syncGap":
+        this.emit("syncGap", { conversationId: v.conversationId, afterSeq: v.afterSeq })
+        break
+      case "error":
+        this.emit("error", {
+          requestId: v.requestId ?? "",
+          code: v.code ?? "",
+          message: v.message ?? "",
+        })
+        break
+      default:
+        this.emit("error", { requestId: "", code: "decode", message: `unhandled envelope: ${c}` })
+    }
+  }
+
+  private emit<K extends keyof MorseEvents>(kind: K, ev: MorseEvents[K]): void {
+    this.listeners.get(kind)?.forEach((fn) => fn(ev))
+  }
+}

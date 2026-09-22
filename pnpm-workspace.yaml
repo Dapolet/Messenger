@@ -1,0 +1,9 @@
+packages:
+  - "apps/client"
+  - "packages/shared"
+
+# pnpm v12: build-script approval moved here under the NEW key name.
+# onlyBuiltDependencies (list) no longer exists; use allowBuilds (map).
+allowBuilds:
+  electron: true
+  esbuild: true

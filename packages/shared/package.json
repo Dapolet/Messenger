@@ -1,0 +1,27 @@
+{
+  "name": "@morse/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./gen/ts/index.ts",
+      "default": "./gen/ts/index.ts"
+    }
+  },
+  "main": "./gen/ts/index.ts",
+  "types": "./gen/ts/index.ts",
+  "scripts": {
+    "gen": "buf generate",
+    "generate": "buf generate",
+    "build": "echo \"@morse/shared is consumed as TS source; run 'pnpm -w gen:proto' to regenerate\""
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.2.0"
+  },
+  "devDependencies": {
+    "@bufbuild/protoc-gen-es": "^2.0.0",
+    "typescript": "^5.6.3"
+  }
+}

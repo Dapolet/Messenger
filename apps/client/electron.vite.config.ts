@@ -1,0 +1,42 @@
+import { resolve } from "node:path";
+import { defineConfig } from "electron-vite";
+import { externalizeDepsPlugin } from "electron-vite";
+import tailwindcss from "@tailwindcss/vite";
+
+// electron-vite orchestrates the three build targets this repo needs: a Node
+// main process, a sandboxed preload, and a Chromium renderer. The renderer
+// bundle is emitted for plain web first (pnpm dev:web) so the same code runs
+// in a browser tab during development, then repackaged into Electron with
+// `pnpm dev:desktop`.
+export default defineConfig({
+  main: {
+    plugins: [externalizeDepsPlugin()],
+    build: {
+      lib: {
+        entry: resolve("src/main/index.ts"),
+      },
+    },
+  },
+  preload: {
+    plugins: [externalizeDepsPlugin()],
+    build: {
+      lib: {
+        entry: resolve("src/preload/index.ts"),
+      },
+    },
+  },
+  renderer: {
+    root: resolve("src/renderer"),
+    plugins: [tailwindcss()],
+    resolve: {
+      alias: {
+        "@shared": resolve("../../packages/shared/gen/ts"),
+      },
+    },
+    build: {
+      rollupOptions: {
+        input: resolve("src/renderer/index.html"),
+      },
+    },
+  },
+})

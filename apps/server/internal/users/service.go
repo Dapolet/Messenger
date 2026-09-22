@@ -1,0 +1,119 @@
+// Package users exposes profile reads/writes and the wire representation of a
+// user. It deliberately owns no transport concerns.
+package users
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"morse/server/internal/rpc"
+	"morse/server/internal/store"
+)
+
+type Service struct {
+	db *store.DB
+}
+
+func New(db *store.DB) *Service { return &Service{db: db} }
+
+// ToProto maps a stored user to its protobuf wire form.
+func ToProto(u *store.User, self bool) *rpc.User {
+	return &rpc.User{
+		Id:           u.ID,
+		Username:     u.Username,
+		DisplayName:  u.DisplayName,
+		Bio:          u.Bio,
+		IsSelf:       self,
+		AvatarFileId: u.AvatarFileID,
+	}
+}
+
+func (s *Service) Get(ctx context.Context, id string) (*store.User, error) {
+	u, err := s.db.GetUserByID(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	return u, err
+}
+
+func (s *Service) Search(ctx context.Context, q string) ([]*rpc.User, error) {
+	rows, err := s.db.SearchUsers(ctx, q, 20)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*rpc.User, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, &rpc.User{
+			Id:           r.ID,
+			Username:     r.Username,
+			DisplayName:  r.DisplayName,
+			Bio:          r.Bio,
+			AvatarFileId: r.AvatarID,
+		})
+	}
+	return out, nil
+}
+
+type UpdateIn struct {
+	DisplayName *string
+	Username    *string
+	Bio         *string
+}
+
+// UpdateProfile applies the provided fields; invalid values are rejected.
+func (s *Service) UpdateProfile(ctx context.Context, id string, in UpdateIn) (*rpc.User, error) {
+	current, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	name := current.DisplayName
+	bio := current.Bio
+	if in.DisplayName != nil {
+		name = *in.DisplayName
+	}
+	if in.Bio != nil {
+		bio = *in.Bio
+	}
+	if bucket(name) == "" {
+		return nil, fmt.Errorf("%w: display name is required", ErrInvalid)
+	}
+	if len(bio) > 512 {
+		return nil, fmt.Errorf("%w: bio too long", ErrInvalid)
+	}
+
+	u, err := s.db.UpdateUserProfile(ctx, id, name, bio)
+	if err != nil {
+		return nil, err
+	}
+
+	if in.Username != nil && *in.Username != current.Username && *in.Username != "" {
+		if !validUsername(*in.Username) {
+			return nil, fmt.Errorf("%w: invalid username", ErrInvalid)
+		}
+		if err := s.db.SetUsername(ctx, id, *in.Username); err != nil {
+			if errors.Is(err, store.ErrExists) {
+				return nil, ErrTaken
+			}
+			return nil, err
+		}
+		u.Username = *in.Username
+	}
+	return ToProto(u, true), nil
+}
+
+// bucket guards blank display names without importing extra validation deps.
+func bucket(s string) string { return s }
+
+func validUsername(u string) bool {
+	if len(u) < 3 || len(u) > 32 {
+		return false
+	}
+	for _, r := range u {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}

@@ -1,0 +1,409 @@
+package httpserver
+
+import (
+	"log/slog"
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"morse/server/internal/auth"
+	"morse/server/internal/chats"
+	"morse/server/internal/messages"
+	"morse/server/internal/rpc"
+	"morse/server/internal/users"
+)
+
+type Handlers struct {
+	deps *Deps
+}
+
+// ---------------------------------------------------------------------------
+// helpers
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "encoding error")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+// pbJSON renders a protobuf message in protojson camelCase so the client's
+// protobuf-es types decode it without a mapper in sight.
+func pbJSON(m proto.Message) json.RawMessage {
+	b, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(m)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(b)
+}
+
+func decodeJSON(r *http.Request, out any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	return dec.Decode(out)
+}
+
+func parseUintParam(r *http.Request, name string, def uint64) uint64 {
+	s := r.URL.Query().Get(name)
+	if s == "" {
+		return def
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+func parseLimit(r *http.Request, def int) int {
+	n := int(parseUintParam(r, "limit", uint64(def)))
+	if n <= 0 || n > 2000 {
+		return def
+	}
+	return n
+}
+
+// ---------------------------------------------------------------------------
+// auth
+
+func (h *Handlers) requestCode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Destination string `json:"destination"`
+		Kind        string `json:"kind"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	err := h.deps.Auth.RequestCode(r.Context(), body.Destination, body.Kind, h.ip(r))
+	switch {
+	case errors.Is(err, auth.ErrInvalidDestination):
+		writeError(w, http.StatusBadRequest, "invalid email or phone")
+		return
+	case auth.IsRateLimit(err):
+		writeError(w, http.StatusTooManyRequests, "too many requests")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "failed to issue code")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handlers) verifyCode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Destination string `json:"destination"`
+		Kind        string `json:"kind"`
+		Code        string `json:"code"`
+		Device      struct {
+			Name      string `json:"name"`
+			Platform  string `json:"platform"`
+			UserAgent string `json:"user_agent"`
+		} `json:"device"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	dev := auth.DeviceInfo{Name: body.Device.Name, Platform: body.Device.Platform,
+		UserAgent: body.Device.UserAgent, IP: h.ip(r)}
+	res, err := h.deps.Auth.VerifyCode(r.Context(), body.Destination, body.Kind, body.Code, h.ip(r), dev)
+	switch {
+	case errors.Is(err, auth.ErrInvalidDestination):
+		writeError(w, http.StatusBadRequest, "invalid email or phone")
+		return
+	case errors.Is(err, auth.ErrInvalidCode), errors.Is(err, auth.ErrCodeExpired):
+		writeError(w, http.StatusBadRequest, "invalid or expired code")
+		return
+	case auth.IsRateLimit(err):
+		writeError(w, http.StatusTooManyRequests, "too many attempts")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "verification failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, authJSON(res))
+}
+
+func (h *Handlers) refresh(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		RefreshToken string `json:"refresh_token"`
+		Device       struct {
+			Name      string `json:"name"`
+			Platform  string `json:"platform"`
+			UserAgent string `json:"user_agent"`
+		} `json:"device"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	res, err := h.deps.Auth.Refresh(r.Context(), body.RefreshToken, h.ip(r),
+		auth.DeviceInfo{Name: body.Device.Name, Platform: body.Device.Platform,
+			UserAgent: body.Device.UserAgent, IP: h.ip(r)})
+	switch {
+	case errors.Is(err, auth.ErrInvalidToken), errors.Is(err, auth.ErrSessionRevoked):
+		writeError(w, http.StatusUnauthorized, "invalid session token")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "refresh failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, authJSON(res))
+}
+
+func authJSON(res *auth.AuthResult) map[string]any {
+	return map[string]any{
+		"access_token":  res.AccessToken,
+		"refresh_token": res.RefreshToken,
+		"expires_in":    res.ExpiresIn,
+		"user":          pbJSON(res.User),
+	}
+}
+
+func (h *Handlers) listSessions(w http.ResponseWriter, r *http.Request) {
+	sessions, err := h.deps.Auth.ListSessions(r.Context(), h.userID(r), h.sessionID(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list sessions")
+		return
+	}
+	writeJSON(w, http.StatusOK, sessions)
+}
+
+func (h *Handlers) revokeSession(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	ok, err := h.deps.Auth.Revoke(r.Context(), h.userID(r), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to revoke session")
+		return
+	}
+	if !ok {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	// Close any live sockets bound to the revoked session, including the
+	// requesting device if it revoked itself.
+	h.deps.Gateway.RevokeSession(r.Context(), id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---------------------------------------------------------------------------
+// users
+
+func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, pbJSON(users.ToProto(h.user(r), true)))
+}
+
+func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DisplayName *string `json:"display_name"`
+		Username    *string `json:"username"`
+		Bio         *string `json:"bio"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	u, err := h.deps.Users.UpdateProfile(r.Context(), h.userID(r), users.UpdateIn{
+		DisplayName: body.DisplayName,
+		Username:    body.Username,
+		Bio:         body.Bio,
+	})
+	switch {
+	case errors.Is(err, users.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "invalid profile field")
+		return
+	case errors.Is(err, users.ErrTaken):
+		writeError(w, http.StatusConflict, "username taken")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "profile update failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, pbJSON(u))
+}
+
+func (h *Handlers) userSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	results, err := h.deps.Users.Search(r.Context(), q)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "search failed")
+		return
+	}
+	items := make([]json.RawMessage, 0, len(results))
+	for _, u := range results {
+		items = append(items, pbJSON(u))
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (h *Handlers) userGet(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	u, err := h.deps.Users.Get(r.Context(), id)
+	switch {
+	case errors.Is(err, users.ErrNotFound):
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "failed to load user")
+		return
+	}
+	writeJSON(w, http.StatusOK, pbJSON(users.ToProto(u, u.ID == h.userID(r))))
+}
+
+// ---------------------------------------------------------------------------
+// chats
+
+func (h *Handlers) chatDirect(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		UserID string `json:"user_id"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.UserID == "" {
+		writeError(w, http.StatusBadRequest, "user_id required")
+		return
+	}
+	dto, err := h.deps.Chats.StartDirect(r.Context(), h.userID(r), body.UserID)
+	switch {
+	case errors.Is(err, chats.ErrNotFound):
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	case errors.Is(err, chats.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "cannot start this chat")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "failed to start chat")
+		return
+	}
+	writeJSON(w, http.StatusOK, dto)
+}
+
+func (h *Handlers) chatList(w http.ResponseWriter, r *http.Request) {
+	list, err := h.deps.Chats.List(r.Context(), h.userID(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load chats")
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (h *Handlers) chatPin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Pinned bool `json:"pinned"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "pinned flag required")
+		return
+	}
+	err := h.deps.Chats.Pin(r.Context(), h.userID(r), chi.URLParam(r, "id"), body.Pinned)
+	if err != nil {
+		h.chatErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handlers) chatArchive(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Archived bool `json:"archived"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "archived flag required")
+		return
+	}
+	err := h.deps.Chats.Archive(r.Context(), h.userID(r), chi.URLParam(r, "id"), body.Archived)
+	if err != nil {
+		h.chatErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handlers) chatMute(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Until *time.Time `json:"until"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	err := h.deps.Chats.Mute(r.Context(), h.userID(r), chi.URLParam(r, "id"), body.Until)
+	if err != nil {
+		h.chatErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handlers) chatErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, chats.ErrNotMember):
+		writeError(w, http.StatusForbidden, "not a member")
+	case errors.Is(err, chats.ErrNotFound):
+		writeError(w, http.StatusNotFound, "chat not found")
+	default:
+		slog.Warn("chat op failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "chat operation failed")
+	}
+}
+
+func (h *Handlers) chatMessages(w http.ResponseWriter, r *http.Request) {
+	chatID := chi.URLParam(r, "id")
+	if _, err := h.deps.Chats.Access(r.Context(), h.userID(r), chatID); err != nil {
+		h.chatErr(w, err)
+		return
+	}
+	before := int64(parseUintParam(r, "before_seq", math.MaxUint64))
+	if before < 0 {
+		before = math.MaxInt64
+	}
+	msgs, watermark, err := h.deps.Messages.List(r.Context(), chatID, before, parseLimit(r, 50))
+	if err != nil {
+		h.msgErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, messagesJSON(msgs, watermark))
+}
+
+func (h *Handlers) chatDifference(w http.ResponseWriter, r *http.Request) {
+	chatID := chi.URLParam(r, "id")
+	if _, err := h.deps.Chats.Access(r.Context(), h.userID(r), chatID); err != nil {
+		h.chatErr(w, err)
+		return
+	}
+	after := int64(parseUintParam(r, "after_seq", 0))
+	msgs, watermark, err := h.deps.Messages.Difference(r.Context(), chatID, after, parseLimit(r, 1000))
+	if err != nil {
+		h.msgErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, messagesJSON(msgs, watermark))
+}
+
+func messagesJSON(msgs []*rpc.Message, watermark uint64) map[string]any {
+	items := make([]json.RawMessage, 0, len(msgs))
+	for _, m := range msgs {
+		items = append(items, pbJSON(m))
+	}
+	return map[string]any{"messages": items, "watermark": watermark}
+}
+
+func (h *Handlers) msgErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, messages.ErrNotFound):
+		writeError(w, http.StatusNotFound, "no messages")
+	default:
+		writeError(w, http.StatusInternalServerError, "message query failed")
+	}
+}
