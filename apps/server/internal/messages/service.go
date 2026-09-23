@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -232,7 +233,39 @@ func (s *Service) Difference(ctx context.Context, chatID string, afterSeq int64,
 	return out, uint64(watermark), nil
 }
 
-// resolveContent validates a Send content and returns its jsonb payload plus
+// Search runs a per-chat full-text query over message bodies and captions,
+// newest first, paginated backwards via beforeSeq. The observer param
+// hydrates per-observer data (own reactions). It is the same contract as
+// List, so the client wires search results through the identical hydration
+// path that difference-sync already uses.
+func (s *Service) Search(ctx context.Context, chatID, query string, beforeSeq int64, limit int, observer string) ([]*rpc.Message, uint64, error) {
+	if strings.TrimSpace(query) == "" {
+		return nil, 0, ErrInvalid
+	}
+	watermark, err := s.db.ConversationLastSeq(ctx, chatID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, 0, ErrNotFound
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	ok, err := s.db.IsMember(ctx, observer, chatID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !ok {
+		return nil, 0, ErrNotFound
+	}
+	rows, err := s.db.SearchMessages(ctx, chatID, query, beforeSeq, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	out, err := s.toProtoList(ctx, chatID, rows, observer)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, uint64(watermark), nil
+}
 // the row kind ("text", "media", "file"). Media references are resolved
 // through the file resolver so stored metadata is authoritative.
 func (s *Service) resolveContent(ctx context.Context, ownerID string, c *rpc.MessageContent) ([]byte, string, error) {

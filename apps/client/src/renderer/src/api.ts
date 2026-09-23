@@ -379,6 +379,36 @@ export async function chatDifference(chatId: string, afterSeq: bigint): Promise<
   }
 }
 
+/** Ctrl+F search results — same shape as MessagesPage so the panel hydrates
+ *  hits through the exact message-list path it already uses. */
+export interface SearchPage extends MessagesPage {}
+
+interface SearchRaw {
+  messages: { [k: string]: unknown }[]
+  watermark: number | string
+}
+
+/**
+ * Full-text search within a chat, newest first, paginated backwards via
+ * beforeSeq — the identical wire the server Search endpoint returns, so the
+ * panel builds a jump-to-message list like any messages page.
+ */
+export async function chatSearch(
+  chatId: string,
+  query: string,
+  beforeSeq: bigint = 18446744073709551615n,
+  limit = 50,
+): Promise<SearchPage> {
+  const raw = await request<SearchRaw>(
+    `/v1/chats/${chatId}/search?q=${encodeURIComponent(query)}&before_seq=${beforeSeq.toString()}&limit=${limit}`,
+    { auth: true },
+  )
+  return {
+    messages: raw.messages.map((m) => fromJson(MessageSchema, m as never)),
+    watermark: toBigInt(raw.watermark),
+  }
+}
+
 // ---- files / attachments --------------------------------------------------
 
 export type UploadKind = "photo" | "file" | "auto"

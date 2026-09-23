@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,6 +36,35 @@ func scanMessageRow(row pgx.Row) (*MessageRow, error) {
 		return nil, err
 	}
 	return &m, nil
+}
+
+// SearchMessages runs the per-chat full-text query against the message bodies
+// and media captions (projected into search_tsv by migration 0006). tombstones
+// ("delete for everyone") are excluded via deleted_at. Results are newest
+// first, paginated backwards from beforeSeq, mirroring ListMessagesBefore so
+// the caller can reuse the difference-style hydration and jump-to-message
+// cursor. A blank query returns no rows.
+func (db *DB) SearchMessages(ctx context.Context, chatID, query string, beforeSeq int64, limit int) ([]MessageRow, error) {
+	if strings.TrimSpace(query) == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := db.Pool.Query(ctx, `
+		select `+messageColumns+`
+		from messages m
+		where m.conversation_id = $1::uuid
+		  and m.deleted_at is null
+		  and m.seq < $3
+		  and m.search_tsv @@ websearch_to_tsquery('simple', $2)
+		order by m.seq desc
+		limit $4`, chatID, query, beforeSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectMessageRows(rows)
 }
 
 // PreviewMessage returns a single message in a conversation by id. The caller

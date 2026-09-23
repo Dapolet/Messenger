@@ -74,6 +74,7 @@ func NewRouter(d *Deps) http.Handler {
 			a.Post("/chats/{id}/mute", h.chatMute)
 			a.Get("/chats/{id}/messages", h.chatMessages)
 			a.Get("/chats/{id}/difference", h.chatDifference)
+			a.Get("/chats/{id}/search", h.chatSearch)
 
 			a.Post("/files", h.fileUpload)
 			a.Get("/files/{id}", h.fileGet)

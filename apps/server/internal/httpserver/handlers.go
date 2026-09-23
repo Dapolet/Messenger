@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -450,6 +451,32 @@ func (h *Handlers) chatDifference(w http.ResponseWriter, r *http.Request) {
 	}
 	after := int64(parseUintParam(r, "after_seq", 0))
 	msgs, watermark, err := h.deps.Messages.Difference(r.Context(), chatID, after, parseLimit(r, 1000), h.userID(r))
+	if err != nil {
+		h.msgErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, messagesJSON(msgs, watermark))
+}
+
+// chatSearch runs a full-text query against a single conversation. Wire shape
+// is intentionally identical to chatMessages (messages + watermark) so the
+// client reuses the same difference-style hydration path for reactions.
+func (h *Handlers) chatSearch(w http.ResponseWriter, r *http.Request) {
+	chatID := chi.URLParam(r, "id")
+	if _, err := h.deps.Chats.Access(r.Context(), h.userID(r), chatID); err != nil {
+		h.chatErr(w, err)
+		return
+	}
+	q := r.URL.Query().Get("q")
+	if strings.TrimSpace(q) == "" {
+		writeError(w, http.StatusBadRequest, "q query parameter is required")
+		return
+	}
+	before := int64(parseUintParam(r, "before_seq", math.MaxUint64))
+	if before < 0 {
+		before = math.MaxInt64
+	}
+	msgs, watermark, err := h.deps.Messages.Search(r.Context(), chatID, q, before, parseLimit(r, 50), h.userID(r))
 	if err != nil {
 		h.msgErr(w, err)
 		return

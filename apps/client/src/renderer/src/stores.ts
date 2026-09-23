@@ -310,6 +310,37 @@ export const conversation = {
       })
     }
   },
+  async openAt(chatId: string, selfId: string, seq: bigint): Promise<void> {
+    messagesStore.set({
+      chatId,
+      selfId,
+      items: [],
+      watermark: 0n,
+      loading: true,
+      loadingOlder: false,
+      hasMore: true,
+      peerDeliveredSeq: 0n,
+      peerReadSeq: 0n,
+      error: undefined,
+    })
+    chats.setActive(chatId)
+    try {
+      const page = await api.chatMessages(chatId, seq + 1n, 50)
+      messagesStore.set((cur) => ({
+        ...cur,
+        items: sortMessages(page.messages.map((m) => ({ msg: m, order: orderCounter++ }))),
+        watermark: page.watermark,
+        loading: false,
+        hasMore: page.messages.length === 50,
+      }))
+    } catch (err) {
+      messagesStore.set({
+        ...messagesStore.get(),
+        loading: false,
+        error: err instanceof Error ? err.message : "failed to load messages",
+      })
+    }
+  },
   clear(): void {
     messagesStore.set({
       items: [],
