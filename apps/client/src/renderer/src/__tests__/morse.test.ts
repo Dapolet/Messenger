@@ -2,10 +2,13 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import {
   AckSchema,
   ClientEnvelopeSchema,
+  EntityType,
   ErrorCode,
+  ForwardMessageSchema,
   HelloSchema,
   MessageDeletedSchema,
   MessageKind,
+  MessagePinnedSchema,
   MessageReactedSchema,
   MessageSchema,
   MessageUpdatedSchema,
@@ -49,8 +52,8 @@ class FakeWebSocket {
 
 const kinds = [
   "hello", "pong", "ack", "messages", "messageUpdated", "messageDeleted", "messageReacted",
-  "readReceipt", "deliveredReceipt", "typing", "presenceChanged", "presenceSnapshot", "syncGap",
-  "error", "close",
+  "messagePinned", "readReceipt", "deliveredReceipt", "typing", "presenceChanged", "presenceSnapshot",
+  "syncGap", "error", "close",
 ] as const
 
 function installFakes() {
@@ -313,5 +316,83 @@ describe("MorseSocket envelope routing", () => {
       throw new Error(`expected reactMessage, got ${env2.msg?.case}`)
     }
     expect(env2.msg.value.remove).toBe(true)
+  })
+
+  it("encodes sendMessage entities onto the text content", () => {
+    const { socket, ws } = wireSocket()
+    socket.sendMessage("c-1", "cm-43", "hi @alice **sam**", 0n, [
+      { type: EntityType.MENTION, offset: 3, length: 6, userId: "u2" },
+      { type: EntityType.BOLD, offset: 10, length: 3 },
+    ])
+    const env = fromBinary(ClientEnvelopeSchema, new Uint8Array(ws.sent.at(-1)!))
+    if (env.msg?.case !== "sendMessage") {
+      throw new Error(`expected sendMessage, got ${env.msg?.case}`)
+    }
+    const content = env.msg.value.content
+    if (content?.type?.case !== "text") {
+      throw new Error(`expected text content, got ${content?.type?.case}`)
+    }
+    const flat = content.type.value.entities.map((e) => ({
+      type: e.type,
+      offset: e.offset,
+      length: e.length,
+      userId: e.userId,
+    }))
+    expect(flat).toEqual([
+      { type: EntityType.MENTION, offset: 3, length: 6, userId: "u2" },
+      { type: EntityType.BOLD, offset: 10, length: 3, userId: "" },
+    ])
+  })
+
+  it("encodes forwardMessage with source conversation and message ids", () => {
+    const { socket, ws } = wireSocket()
+    socket.forwardMessage("c-9", "cm-50", "c-1", "m-7", 0n)
+    const env = fromBinary(ClientEnvelopeSchema, new Uint8Array(ws.sent.at(-1)!))
+    if (env.msg?.case !== "forwardMessage") {
+      throw new Error(`expected forwardMessage, got ${env.msg?.case}`)
+    }
+    const fwd = env.msg.value
+    expect(fwd.conversationId).toBe("c-9")
+    expect(fwd.clientMessageId).toBe("cm-50")
+    expect(fwd.sourceConversationId).toBe("c-1")
+    expect(fwd.sourceMessageId).toBe("m-7")
+  })
+
+  it("routes messagePinned broadcasts with and without a stamped message", () => {
+    const { got, inject } = wireSocket()
+    const m = makeMessage("pin-1", 9n)
+    inject({
+      msg: {
+        case: "messagePinned",
+        value: create(MessagePinnedSchema, {
+          conversationId: "c-1",
+          messageId: "pin-1",
+          pinnedBy: "u2",
+          at: 1000n,
+          message: m,
+        }),
+      },
+    })
+    expect(got("messagePinned")[0]).toMatchObject({
+      conversationId: "c-1",
+      messageId: "pin-1",
+      pinnedBy: "u2",
+      at: 1000n,
+    })
+    expect(got("messagePinned")[0].message.id).toBe("pin-1")
+
+    inject({
+      msg: {
+        case: "messagePinned",
+        value: create(MessagePinnedSchema, {
+          conversationId: "c-1",
+          messageId: "",
+          pinnedBy: "u2",
+          at: 1001n,
+        }),
+      },
+    })
+    expect(got("messagePinned")[1]).toMatchObject({ messageId: "", at: 1001n })
+    expect(got("messagePinned")[1].message).toBeUndefined()
   })
 })

@@ -25,6 +25,8 @@ func (g *Gateway) dispatch(c *Client, env *rpc.ClientEnvelope) {
 		g.handleEdit(c, reqID, m.EditMessage)
 	case *rpc.ClientEnvelope_DeleteMessage:
 		g.handleDelete(c, reqID, m.DeleteMessage)
+	case *rpc.ClientEnvelope_ForwardMessage:
+		g.handleForward(c, reqID, m.ForwardMessage)
 	case *rpc.ClientEnvelope_ReactMessage:
 		g.handleReact(c, reqID, m.ReactMessage)
 	case *rpc.ClientEnvelope_ReadUpTo:
@@ -81,7 +83,35 @@ func (g *Gateway) handleSend(c *Client, reqID string, req *rpc.SendMessage) {
 	})
 	if created {
 		// Fan out to every member's node; the sender dedupes its own echo.
-		_ = g.publishChat(c.ctx, msg.ConversationId, &rpc.ServerEnvelope{
+		_ = g.PublishChat(c.ctx, msg.ConversationId, &rpc.ServerEnvelope{
+			Msg: &rpc.ServerEnvelope_NewMessages{NewMessages: &rpc.NewMessages{
+				Messages: []*rpc.Message{msg},
+			}},
+		})
+	}
+}
+
+func (g *Gateway) handleForward(c *Client, reqID string, req *rpc.ForwardMessage) {
+	if _, ok := c.chatIDs[req.GetConversationId()]; !ok {
+		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_FORBIDDEN, "not a member")
+		return
+	}
+	msg, created, err := g.messages.Forward(c.ctx, c.userID, req)
+	if err != nil {
+		g.sendMessageError(c, reqID, err)
+		return
+	}
+	c.sendEnvelope(&rpc.ServerEnvelope{
+		RequestId: reqID,
+		Msg: &rpc.ServerEnvelope_Ack{Ack: &rpc.Ack{
+			ClientMessageId: req.ClientMessageId,
+			MessageId:       msg.Id,
+			ConversationId:  msg.ConversationId,
+			Seq:             msg.Seq,
+		}},
+	})
+	if created {
+		_ = g.PublishChat(c.ctx, msg.ConversationId, &rpc.ServerEnvelope{
 			Msg: &rpc.ServerEnvelope_NewMessages{NewMessages: &rpc.NewMessages{
 				Messages: []*rpc.Message{msg},
 			}},
@@ -99,7 +129,7 @@ func (g *Gateway) handleEdit(c *Client, reqID string, req *rpc.EditMessage) {
 		g.sendMessageError(c, reqID, err)
 		return
 	}
-	_ = g.publishChat(c.ctx, msg.ConversationId, &rpc.ServerEnvelope{
+	_ = g.PublishChat(c.ctx, msg.ConversationId, &rpc.ServerEnvelope{
 		Msg: &rpc.ServerEnvelope_MessageUpdated{MessageUpdated: &rpc.MessageUpdated{Message: msg}},
 	})
 }
@@ -117,11 +147,25 @@ func (g *Gateway) handleDelete(c *Client, reqID string, req *rpc.DeleteMessage) 
 		}},
 	}
 	if req.ForEveryone {
+		// Deleting the pinned message clears the conversation pin, so the
+		// members must see a MessagePinned (empty) alongside the tombstone.
+		wasPinned, err := g.messages.IsPinned(c.ctx, req.ConversationId, req.MessageId)
+		if err != nil {
+			g.sendMessageError(c, reqID, err)
+			return
+		}
 		if _, err := g.messages.DeleteForEveryone(c.ctx, c.userID, req.ConversationId, req.MessageId); err != nil {
 			g.sendMessageError(c, reqID, err)
 			return
 		}
-		_ = g.publishChat(c.ctx, req.ConversationId, deleted)
+		if wasPinned {
+			_ = g.PublishChat(c.ctx, req.ConversationId, &rpc.ServerEnvelope{
+				Msg: &rpc.ServerEnvelope_MessagePinned{MessagePinned: &rpc.MessagePinned{
+					ConversationId: req.ConversationId,
+				}},
+			})
+		}
+		_ = g.PublishChat(c.ctx, req.ConversationId, deleted)
 	} else {
 		// "delete for me": remove locally on this device and tell the user's
 		// other devices via their user channel; the server keeps the message.
@@ -149,7 +193,7 @@ func (g *Gateway) handleReact(c *Client, reqID string, req *rpc.ReactMessage) {
 	}
 	// Broadcasts carry counts only; each client knows which reactions are its
 	// own (mine is recomputed per-observer on page fetch).
-	_ = g.publishChat(c.ctx, msg.ConversationId, &rpc.ServerEnvelope{
+	_ = g.PublishChat(c.ctx, msg.ConversationId, &rpc.ServerEnvelope{
 		Msg: &rpc.ServerEnvelope_MessageReacted{MessageReacted: &rpc.MessageReacted{
 			ConversationId: msg.ConversationId,
 			MessageId:      msg.Id,
@@ -174,7 +218,7 @@ func (g *Gateway) handleRead(c *Client, req *rpc.ReadUpTo) {
 	if err != nil {
 		return
 	}
-	_ = g.publishChat(c.ctx, req.ConversationId, &rpc.ServerEnvelope{
+	_ = g.PublishChat(c.ctx, req.ConversationId, &rpc.ServerEnvelope{
 		Msg: &rpc.ServerEnvelope_ReadReceipt{ReadReceipt: &rpc.ReadReceipt{
 			ConversationId: req.ConversationId,
 			UserId:         c.userID,
@@ -192,7 +236,7 @@ func (g *Gateway) handleDelivered(c *Client, req *rpc.DeliveredUpTo) {
 	if err != nil {
 		return
 	}
-	_ = g.publishChat(c.ctx, req.ConversationId, &rpc.ServerEnvelope{
+	_ = g.PublishChat(c.ctx, req.ConversationId, &rpc.ServerEnvelope{
 		Msg: &rpc.ServerEnvelope_DeliveredReceipt{DeliveredReceipt: &rpc.DeliveredReceipt{
 			ConversationId: req.ConversationId,
 			UserId:         c.userID,
@@ -213,7 +257,7 @@ func (g *Gateway) handleTyping(c *Client, req *rpc.Typing) {
 	} else {
 		_ = g.typing.Clear(c.ctx, req.ConversationId, c.userID)
 	}
-	_ = g.publishChat(c.ctx, req.ConversationId, &rpc.ServerEnvelope{
+	_ = g.PublishChat(c.ctx, req.ConversationId, &rpc.ServerEnvelope{
 		Msg: &rpc.ServerEnvelope_Typing{Typing: &rpc.Typing{
 			ConversationId: req.ConversationId,
 			UserId:         c.userID,

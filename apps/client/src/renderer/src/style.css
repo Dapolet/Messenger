@@ -22,6 +22,20 @@ body,
   height: 100%;
 }
 
+/* Light theme overrides — data-theme is toggled by the appearance store.
+   Tailwind v4 emits @theme vars on :root; the attribute selector below wins by
+   specificity. --color-accent/base/ink are set inline by appearance.applyAppearance. */
+:root[data-theme="light"] {
+  --color-bg: #f4f6fb;
+  --color-panel: #ffffff;
+  --color-elevated: #eceff6;
+  --color-border: #d8deec;
+  --color-text: #1b2130;
+  --color-muted: #5c667c;
+  --color-teal: #0d9488;
+  --color-danger: #dc2626;
+}
+
 body {
   margin: 0;
   color-scheme: dark;
@@ -29,6 +43,10 @@ body {
   color: var(--color-text);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+:root[data-theme="light"] body {
+  color-scheme: light;
 }
 
 ::selection {

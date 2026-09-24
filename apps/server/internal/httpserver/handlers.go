@@ -114,6 +114,7 @@ func (h *Handlers) verifyCode(w http.ResponseWriter, r *http.Request) {
 			Name      string `json:"name"`
 			Platform  string `json:"platform"`
 			UserAgent string `json:"user_agent"`
+			ID        string `json:"id"`
 		} `json:"device"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
@@ -121,7 +122,7 @@ func (h *Handlers) verifyCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev := auth.DeviceInfo{Name: body.Device.Name, Platform: body.Device.Platform,
-		UserAgent: body.Device.UserAgent, IP: h.ip(r)}
+		UserAgent: body.Device.UserAgent, IP: h.ip(r), ID: body.Device.ID}
 	res, err := h.deps.Auth.VerifyCode(r.Context(), body.Destination, body.Kind, body.Code, h.ip(r), dev)
 	switch {
 	case errors.Is(err, auth.ErrInvalidDestination):
@@ -147,6 +148,7 @@ func (h *Handlers) refresh(w http.ResponseWriter, r *http.Request) {
 			Name      string `json:"name"`
 			Platform  string `json:"platform"`
 			UserAgent string `json:"user_agent"`
+			ID        string `json:"id"`
 		} `json:"device"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
@@ -155,7 +157,7 @@ func (h *Handlers) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.deps.Auth.Refresh(r.Context(), body.RefreshToken, h.ip(r),
 		auth.DeviceInfo{Name: body.Device.Name, Platform: body.Device.Platform,
-			UserAgent: body.Device.UserAgent, IP: h.ip(r)})
+			UserAgent: body.Device.UserAgent, IP: h.ip(r), ID: body.Device.ID})
 	switch {
 	case errors.Is(err, auth.ErrInvalidToken), errors.Is(err, auth.ErrSessionRevoked):
 		writeError(w, http.StatusUnauthorized, "invalid session token")
@@ -413,6 +415,33 @@ func (h *Handlers) chatMute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// chatDraft persists the caller's per-chat draft ("PUT /chats/{id}/draft").
+func (h *Handlers) chatDraft(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Draft string `json:"draft"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	err := h.deps.Chats.SaveDraft(r.Context(), h.userID(r), chi.URLParam(r, "id"), body.Draft)
+	switch {
+	case errors.Is(err, chats.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "draft too long")
+		return
+	case errors.Is(err, chats.ErrNotMember):
+		writeError(w, http.StatusForbidden, "not a member")
+		return
+	case errors.Is(err, chats.ErrNotFound):
+		writeError(w, http.StatusNotFound, "chat not found")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "failed to save draft")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (h *Handlers) chatErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, chats.ErrNotMember):
@@ -490,6 +519,125 @@ func messagesJSON(msgs []*rpc.Message, watermark uint64) map[string]any {
 		items = append(items, pbJSON(m))
 	}
 	return map[string]any{"messages": items, "watermark": watermark}
+}
+
+// searchKinds maps the client's filter chips onto the stored messages.kind
+// column. "" means "no filter". Unknown values make the handler 400.
+var searchKinds = map[string]string{"": "", "text": "text", "media": "media", "file": "file"}
+
+// messageSearchGlobal runs a membership-gated full-text query across every
+// conversation the caller belongs to, newest first. Optional kind narrows to
+// text/media/file rows; before_ts + before_id paginate backwards past the
+// previous page's last hit. Wire shape is {"messages": [...]} — each message
+// carries its own conversation_id so the client can jump to the chat.
+func (h *Handlers) messageSearchGlobal(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeError(w, http.StatusBadRequest, "q query parameter is required")
+		return
+	}
+	kind := r.URL.Query().Get("kind")
+	if _, ok := searchKinds[kind]; !ok {
+		writeError(w, http.StatusBadRequest, "kind must be one of text, media, file")
+		return
+	}
+	var beforeTS int64
+	if v := r.URL.Query().Get("before_ts"); v != "" {
+		ts, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || ts < 0 {
+			writeError(w, http.StatusBadRequest, "before_ts must be a non-negative integer")
+			return
+		}
+		beforeTS = ts
+	}
+	beforeID := r.URL.Query().Get("before_id")
+
+	msgs, err := h.deps.Messages.GlobalSearch(r.Context(), q, kind, beforeTS, beforeID, parseLimit(r, 50), h.userID(r))
+	if err != nil {
+		h.msgErr(w, err)
+		return
+	}
+	items := make([]json.RawMessage, 0, len(msgs))
+	for _, m := range msgs {
+		items = append(items, pbJSON(m))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": items})
+}
+
+// chatPinnedMessage returns the conversation's pinned message, or
+// {"message": null} when nothing is pinned. Used to hydrate the banner when a
+// conversation opens.
+func (h *Handlers) chatPinnedMessage(w http.ResponseWriter, r *http.Request) {
+	chatID := chi.URLParam(r, "id")
+	if _, err := h.deps.Chats.Access(r.Context(), h.userID(r), chatID); err != nil {
+		h.chatErr(w, err)
+		return
+	}
+	msg, ok, err := h.deps.Messages.Pinned(r.Context(), h.userID(r), chatID)
+	if err != nil {
+		h.msgErr(w, err)
+		return
+	}
+	var raw json.RawMessage
+	if ok {
+		raw = pbJSON(msg)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": raw})
+}
+
+// chatMessagePin pins or unpins a message within a conversation (single pin per
+// chat). The new state is broadcast to every member over the WS channel so the
+// banner updates everywhere, including the requester's other devices.
+func (h *Handlers) chatMessagePin(w http.ResponseWriter, r *http.Request) {
+	chatID := chi.URLParam(r, "id")
+	msgID := chi.URLParam(r, "messageId")
+	if _, err := h.deps.Chats.Access(r.Context(), h.userID(r), chatID); err != nil {
+		h.chatErr(w, err)
+		return
+	}
+	var body struct {
+		Pinned bool `json:"pinned"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "pinned flag required")
+		return
+	}
+	var raw json.RawMessage
+	if body.Pinned {
+		msg, err := h.deps.Messages.Pin(r.Context(), h.userID(r), chatID, msgID)
+		switch {
+		case errors.Is(err, messages.ErrInvalid):
+			writeError(w, http.StatusBadRequest, "invalid message")
+			return
+		case errors.Is(err, messages.ErrNotFound):
+			writeError(w, http.StatusNotFound, "message not found")
+			return
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, "pin failed")
+			return
+		}
+		raw = pbJSON(msg)
+		_ = h.deps.Gateway.PublishChat(r.Context(), chatID, &rpc.ServerEnvelope{
+			Msg: &rpc.ServerEnvelope_MessagePinned{MessagePinned: &rpc.MessagePinned{
+				ConversationId: chatID,
+				MessageId:      msg.GetId(),
+				PinnedBy:       h.userID(r),
+				At:             msg.GetPinnedAt(),
+				Message:        msg,
+			}},
+		})
+	} else {
+		if err := h.deps.Messages.Unpin(r.Context(), chatID); err != nil {
+			writeError(w, http.StatusInternalServerError, "unpin failed")
+			return
+		}
+		_ = h.deps.Gateway.PublishChat(r.Context(), chatID, &rpc.ServerEnvelope{
+			Msg: &rpc.ServerEnvelope_MessagePinned{MessagePinned: &rpc.MessagePinned{
+				ConversationId: chatID,
+			}},
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": raw})
 }
 
 func (h *Handlers) msgErr(w http.ResponseWriter, err error) {

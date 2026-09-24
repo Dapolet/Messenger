@@ -22,20 +22,24 @@ type Session struct {
 	LastSeenAt    time.Time
 	ExpiresAt     *time.Time
 	RevokedAt     *time.Time
+	DeviceID      string
 }
 
 func scanSession(row pgx.Row) (*Session, error) {
 	var s Session
-	var ip *string
+	var ip, deviceID *string
 	var expiresAt, revokedAt *time.Time
 	err := row.Scan(&s.ID, &s.UserID, &s.DeviceName, &s.Platform, &s.UserAgent,
 		&ip, &s.RefreshLookup, &s.RefreshHash, &s.Status, &s.CreatedAt, &s.LastSeenAt,
-		&expiresAt, &revokedAt)
+		&expiresAt, &revokedAt, &deviceID)
 	if err != nil {
 		return nil, err
 	}
 	if ip != nil {
 		s.IP = *ip
+	}
+	if deviceID != nil {
+		s.DeviceID = *deviceID
 	}
 	s.ExpiresAt, s.RevokedAt = expiresAt, revokedAt
 	return &s, nil
@@ -43,18 +47,46 @@ func scanSession(row pgx.Row) (*Session, error) {
 
 const sessionColumns = `s.id::text, s.user_id::text, s.device_name, s.platform, s.user_agent,
 	s.ip::text, s.refresh_token_lookup, s.refresh_token_hash, s.status,
-	s.created_at, s.last_seen_at, s.expires_at, s.revoked_at`
+	s.created_at, s.last_seen_at, s.expires_at, s.revoked_at, s.device_id`
 
 // CreateSession inserts a session and fills its generated id.
 func (db *DB) CreateSession(ctx context.Context, s *Session) error {
 	return db.Pool.QueryRow(ctx, `
 		insert into auth_sessions
-			(user_id, device_name, platform, user_agent, ip,
+			(user_id, device_name, platform, user_agent, ip, device_id,
 			 refresh_token_lookup, refresh_token_hash, expires_at)
-		values ($1::uuid, $2, $3, $4, $5::inet, $6, $7, $8)
+		values ($1::uuid, $2, $3, $4, $5::inet, $6, $7, $8, $9)
 		returning id::text`,
-		s.UserID, s.DeviceName, s.Platform, s.UserAgent, s.IP,
+		s.UserID, s.DeviceName, s.Platform, s.UserAgent, s.IP, s.DeviceID,
 		s.RefreshLookup, s.RefreshHash, s.ExpiresAt).Scan(&s.ID)
+}
+
+// ActiveSessionByDevice returns the caller's live session for a given device id,
+// or ErrNotFound when the device has no active, unexpired session to reuse.
+func (db *DB) ActiveSessionByDevice(ctx context.Context, userID, deviceID string) (*Session, error) {
+	s, err := scanSession(db.Pool.QueryRow(ctx, `
+		select `+sessionColumns+` from auth_sessions s
+		where s.user_id = $1::uuid and s.device_id = $2
+			and s.status = 'active'
+			and (s.expires_at is null or s.expires_at > now())`, userID, deviceID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return s, err
+}
+
+// ReactivateSession re-keys an existing session with a fresh verifier and
+// refreshes its device metadata, keeping a single row per physical device.
+func (db *DB) ReactivateSession(ctx context.Context, sessionID string, newLookup, newHash string, expiresAt *time.Time, dev Session) error {
+	_, err := db.Pool.Exec(ctx, `
+		update auth_sessions
+		set device_name = $2, platform = $3, user_agent = $4, ip = $5::inet,
+			refresh_token_lookup = $6, refresh_token_hash = $7,
+			status = 'active', revoked_at = null, expires_at = $8, last_seen_at = now()
+		where id = $1::uuid`,
+		sessionID, dev.DeviceName, dev.Platform, dev.UserAgent, dev.IP,
+		newLookup, newHash, expiresAt)
+	return err
 }
 
 func (db *DB) SessionByTokenLookup(ctx context.Context, lookup string) (*Session, error) {

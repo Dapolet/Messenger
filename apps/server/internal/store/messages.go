@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,16 +24,20 @@ type MessageRow struct {
 	EditedAt        *time.Time
 	DeletedAt       *time.Time
 	CreatedAt       time.Time
+	// ForwardedFrom is the jsonb ForwardRef of the source message when this row
+	// is a forward, nil otherwise.
+	ForwardedFrom []byte
 }
 
 const messageColumns = `m.conversation_id::text, m.id::text, m.seq, m.sender_id::text,
-	m.client_message_id::text, m.kind, m.content, m.reply_to_seq, m.edited_at, m.deleted_at, m.created_at`
+	m.client_message_id::text, m.kind, m.content, m.reply_to_seq, m.edited_at, m.deleted_at, m.created_at,
+	m.forwarded_from`
 
 func scanMessageRow(row pgx.Row) (*MessageRow, error) {
 	var m MessageRow
 	err := row.Scan(&m.ConversationID, &m.ID, &m.Seq, &m.SenderID,
 		&m.ClientMessageID, &m.Kind, &m.Content, &m.ReplyToSeq,
-		&m.EditedAt, &m.DeletedAt, &m.CreatedAt)
+		&m.EditedAt, &m.DeletedAt, &m.CreatedAt, &m.ForwardedFrom)
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +73,52 @@ func (db *DB) SearchMessages(ctx context.Context, chatID, query string, beforeSe
 	return collectMessageRows(rows)
 }
 
+// SearchMessagesGlobal runs a full-text query across every conversation the
+// requester belongs to (membership-gated), newest first. kind restricts the
+// row kind to "text", "media" or "file" ("" = any), mirroring the column
+// written by messages. beforeTS/beforeID form an opaque (created_at, id)
+// cursor so results paginate backwards the same way chat search does. Results
+// are rendered from the stored rows directly — no reaction/pin hydration, the
+// search hit list only needs the excerpt, sender and conversation.
+func (db *DB) SearchMessagesGlobal(ctx context.Context, requester, query, kind string, beforeTS int64, beforeID string, limit int) ([]MessageRow, error) {
+	if strings.TrimSpace(query) == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	sql := `
+		select ` + messageColumns + `
+		from messages m
+		join conversation_members cm on cm.conversation_id = m.conversation_id
+		where cm.user_id = $1::uuid
+		  and m.deleted_at is null
+		  and m.search_tsv @@ websearch_to_tsquery('simple', $2)`
+	args := []any{requester, query}
+	if kind != "" {
+		sql += ` and m.kind = $3`
+		args = append(args, kind)
+	}
+	if beforeTS > 0 {
+		if beforeID != "" {
+			sql += ` and (m.created_at, m.id) < ($` + strconv.Itoa(len(args)+1) + `::timestamptz, $` + strconv.Itoa(len(args)+2) + `::uuid)`
+			args = append(args, time.UnixMilli(beforeTS), beforeID)
+		} else {
+			sql += ` and m.created_at < $` + strconv.Itoa(len(args)+1) + `::timestamptz`
+			args = append(args, time.UnixMilli(beforeTS))
+		}
+	}
+	sql += `
+		order by m.created_at desc, m.id desc
+		limit ` + strconv.Itoa(limit)
+	rows, err := db.Pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("global search: %w", err)
+	}
+	defer rows.Close()
+	return collectMessageRows(rows)
+}
+
 // PreviewMessage returns a single message in a conversation by id. The caller
 // must supply the conversation id so the query prunes to one partition.
 func (db *DB) MessageByID(ctx context.Context, chatID, messageID string) (*MessageRow, error) {
@@ -87,7 +139,7 @@ func (db *DB) MessageByID(ctx context.Context, chatID, messageID string) (*Messa
 // row lock (the same `select ... for update` that serializes seq allocation),
 // so two concurrent sends from the same sender cannot both pass the key check.
 func (db *DB) InsertMessageTx(ctx context.Context, tx pgx.Tx,
-	chatID, senderID, clientMsgID, kind string, content []byte, replyToSeq *int64,
+	chatID, senderID, clientMsgID, kind string, content []byte, replyToSeq *int64, forwardedFrom []byte,
 ) (created bool, m *MessageRow, err error) {
 
 	if _, err := tx.Exec(ctx,
@@ -146,11 +198,12 @@ func (db *DB) InsertMessageTx(ctx context.Context, tx pgx.Tx,
 		Kind:            kind,
 		Content:         content,
 		ReplyToSeq:      replyToSeq,
+		ForwardedFrom:   forwardedFrom,
 	}
 	err = tx.QueryRow(ctx, `
-		insert into messages (id, conversation_id, seq, sender_id, client_message_id, kind, content, reply_to_seq)
-		values ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6, $7::jsonb, $8)
-		returning created_at`, msgID, chatID, seq, senderID, clientMsgID, kind, content, replyToSeq).
+		insert into messages (id, conversation_id, seq, sender_id, client_message_id, kind, content, reply_to_seq, forwarded_from)
+		values ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6, $7::jsonb, $8, $9::jsonb)
+		returning created_at`, msgID, chatID, seq, senderID, clientMsgID, kind, content, replyToSeq, forwardedFrom).
 		Scan(&m.CreatedAt)
 	if err != nil {
 		return false, nil, err

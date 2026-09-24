@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 import type { User } from "@morse/shared"
 import {
   ApiError,
@@ -11,27 +12,36 @@ import {
   type SessionInfo,
 } from "../api"
 import { connStore, session, useStore } from "../stores"
+import { ACCENTS, appearance, appearanceStore, type AccentKey, type Theme } from "../stores"
+import * as desktop from "../desktop"
 import { useAvatarUrl } from "../hooks"
+import i18n, { LOCALES, changeLocale } from "../i18n"
 import { displayName } from "./helpers"
 import { Avatar } from "./Avatar"
 import * as I from "./icons"
 
 function fmtAgo(iso: string): string {
   const then = new Date(iso).getTime()
-  if (Number.isNaN(then)) return "unknown"
+  if (Number.isNaN(then)) return i18n.t("helper.unknown")
   const diff = Math.max(0, Date.now() - then)
   const min = Math.floor(diff / 60_000)
-  if (min < 1) return "just now"
-  if (min < 60) return `${min}m ago`
+  if (min < 1) return i18n.t("settings.ago.justNow")
+  if (min < 60) return i18n.t("settings.ago.minutes", { n: min })
   const hrs = Math.floor(min / 60)
-  if (hrs < 24) return `${hrs}h ago`
+  if (hrs < 24) return i18n.t("settings.ago.hours", { n: hrs })
   return new Date(iso).toLocaleDateString()
 }
 
-const LAST_SEEN_OPTIONS: { value: Privacy["last_seen"]; label: string }[] = [
-  { value: "everyone", label: "Everyone" },
-  { value: "contacts", label: "My contacts" },
-  { value: "nobody", label: "Nobody" },
+const LAST_SEEN_OPTIONS: {
+  value: Privacy["last_seen"]
+  labelKey:
+    | "settings.lastSeenEveryone"
+    | "settings.lastSeenContacts"
+    | "settings.lastSeenNobody"
+}[] = [
+  { value: "everyone", labelKey: "settings.lastSeenEveryone" },
+  { value: "contacts", labelKey: "settings.lastSeenContacts" },
+  { value: "nobody", labelKey: "settings.lastSeenNobody" },
 ]
 
 export function SettingsView({
@@ -43,6 +53,8 @@ export function SettingsView({
   onBack: () => void
   onLogout: () => void
 }) {
+  const { t, i18n } = useTranslation()
+  const curLang = i18n.resolvedLanguage ?? "en"
   const conn = useStore(connStore)
   const [displayNameVal, setDisplayName] = useState(user.displayName ?? "")
   const [username, setUsername] = useState(user.username ?? "")
@@ -64,6 +76,24 @@ export function SettingsView({
   const avatarInput = useRef<HTMLInputElement>(null)
   const [avatarBusy, setAvatarBusy] = useState(false)
   const [avatarError, setAvatarError] = useState<string>()
+  const appearanceState = useStore(appearanceStore)
+
+  const [launchAtLogin, setLaunchAtLogin] = useState(false)
+
+  useEffect(() => {
+    if (!desktop.isDesktop()) return
+    let alive = true
+    desktop.getLoginItem().then((v) => alive && setLaunchAtLogin(v))
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  function toggleLaunchAtLogin(): void {
+    void desktop.setLoginItem(!launchAtLogin).then((ok) => {
+      if (ok) setLaunchAtLogin(!launchAtLogin)
+    })
+  }
 
   useEffect(() => {
     let alive = true
@@ -76,7 +106,7 @@ export function SettingsView({
       .catch(() => undefined)
     loadSessions()
       .then((s) => alive && setSessions(s))
-      .catch(() => alive && setSessError("Couldn't load your sessions"))
+      .catch(() => alive && setSessError(t("settings.errors.loadSessions")))
     return () => {
       alive = false
     }
@@ -104,7 +134,7 @@ export function SettingsView({
       setPrivacy(r.privacy)
       setSaved(true)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "save failed")
+      setError(err instanceof ApiError ? err.message : t("settings.errors.save"))
     } finally {
       setSaving(false)
     }
@@ -120,7 +150,7 @@ export function SettingsView({
       setPrivacy(r.privacy)
       setPrivSaved(true)
     } catch {
-      setPrivError("couldn't save privacy setting")
+      setPrivError(t("settings.errors.privacy"))
     } finally {
       setPrivSaving(false)
     }
@@ -140,7 +170,7 @@ export function SettingsView({
         prev.map((x) => (x.id === s.id ? { ...x, is_revoked: true } : x)),
       )
     } catch {
-      setSessError("couldn't revoke that session")
+      setSessError(t("settings.errors.revoke"))
     } finally {
       setRevoking(undefined)
     }
@@ -160,7 +190,7 @@ export function SettingsView({
       const r = await patchMe({ avatar_file_id: uploaded.id })
       session.patch(r.user)
     } catch (err) {
-      setAvatarError(err instanceof ApiError ? err.message : "avatar upload failed")
+      setAvatarError(err instanceof ApiError ? err.message : t("settings.errors.avatar"))
     } finally {
       setAvatarBusy(false)
       e.target.value = ""
@@ -175,7 +205,7 @@ export function SettingsView({
       const r = await patchMe({ avatar_file_id: "" })
       session.patch(r.user)
     } catch {
-      setAvatarError("couldn't remove avatar")
+      setAvatarError(t("settings.errors.removeAvatar"))
     } finally {
       setAvatarBusy(false)
     }
@@ -187,20 +217,20 @@ export function SettingsView({
         <button
           onClick={onBack}
           className="-ml-1 rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
-          aria-label="Back to chats"
+          aria-label={t("common.backToChats")}
         >
           <I.BackIcon />
         </button>
         <div>
-          <h2 className="text-lg font-semibold text-text">Settings</h2>
-          <p className="text-sm text-muted">Signed in as {displayName(user)}</p>
+          <h2 className="text-lg font-semibold text-text">{t("settings.title")}</h2>
+          <p className="text-sm text-muted">{t("settings.signedInAs", { name: displayName(user) })}</p>
         </div>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-6">
         <form onSubmit={save} className="mx-auto grid max-w-md gap-5">
           <section className="grid gap-4">
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">Profile</h3>
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.profile")}</h3>
             <div className="flex items-center gap-3">
               <Avatar name={displayName(user)} src={avatarUrl} online={false} size="lg" />
               <div className="grid gap-1.5">
@@ -211,7 +241,11 @@ export function SettingsView({
                     disabled={avatarBusy}
                     className="rounded-lg bg-elevated px-3 py-1.5 text-sm font-medium text-text transition hover:brightness-110 disabled:opacity-50"
                   >
-                    {avatarBusy ? "Uploading…" : user.avatarFileId ? "Change photo" : "Upload photo"}
+                    {avatarBusy
+                      ? t("settings.uploading")
+                      : user.avatarFileId
+                        ? t("settings.changePhoto")
+                        : t("settings.uploadPhoto")}
                   </button>
                   {user.avatarFileId && (
                     <button
@@ -220,7 +254,7 @@ export function SettingsView({
                       disabled={avatarBusy}
                       className="rounded-lg px-3 py-1.5 text-sm font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50"
                     >
-                      Remove
+                      {t("settings.remove")}
                     </button>
                   )}
                 </div>
@@ -235,7 +269,7 @@ export function SettingsView({
               </div>
             </div>
             <label className="grid gap-1.5 text-sm text-muted">
-              Display name
+              {t("settings.displayName")}
               <input
                 value={displayNameVal}
                 onChange={(e) => setDisplayName(e.target.value)}
@@ -243,7 +277,7 @@ export function SettingsView({
               />
             </label>
             <label className="grid gap-1.5 text-sm text-muted">
-              Username
+              {t("settings.username")}
               <input
                 value={username}
                 onChange={(e) => setUsername(e.target.value.replace(/\s/g, ""))}
@@ -251,7 +285,7 @@ export function SettingsView({
               />
             </label>
             <label className="grid gap-1.5 text-sm text-muted">
-              Bio
+              {t("settings.bio")}
               <textarea
                 rows={3}
                 value={bio}
@@ -259,7 +293,7 @@ export function SettingsView({
                 className="resize-none rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
               />
             </label>
-            {saved && <p className="text-sm text-teal">Saved.</p>}
+            {saved && <p className="text-sm text-teal">{t("settings.saved")}</p>}
             {error && (
               <p className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
                 {error}
@@ -268,9 +302,9 @@ export function SettingsView({
           </section>
 
           <section className="grid gap-3 border-t border-border pt-4">
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">Privacy</h3>
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.privacy")}</h3>
             <label className="grid gap-1.5 text-sm text-muted">
-              Who can see when I was last online
+              {t("settings.lastSeenWho")}
               <select
                 value={privacy.last_seen}
                 disabled={privSaving}
@@ -279,34 +313,116 @@ export function SettingsView({
               >
                 {LAST_SEEN_OPTIONS.map((o) => (
                   <option key={o.value} value={o.value}>
-                    {o.label}
+                    {t(o.labelKey)}
                   </option>
                 ))}
               </select>
             </label>
-            {privSaved && <p className="text-sm text-teal">Privacy saved.</p>}
+            {privSaved && <p className="text-sm text-teal">{t("settings.privacySaved")}</p>}
             {privError && (
               <p className="text-sm text-danger">{privError}</p>
             )}
           </section>
 
+          <section className="grid gap-4 border-t border-border pt-4">
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.appearance")}</h3>
+            <div className="flex items-center gap-1 rounded-xl border border-border bg-bg p-1">
+              {(["dark", "light"] as Theme[]).map((x) => (
+                <button
+                  key={x}
+                  type="button"
+                  onClick={() => appearance.setTheme(x)}
+                  className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                    appearanceState.theme === x ? "bg-accent text-accent-ink" : "text-muted hover:text-text"
+                  }`}
+                >
+                  {x === "dark" ? <I.MoonIcon className="h-4 w-4" /> : <I.SunIcon className="h-4 w-4" />}
+                  {x === "dark" ? t("settings.dark") : t("settings.light")}
+                </button>
+              ))}
+            </div>
+            <label className="grid gap-2 text-sm text-muted">
+              {t("settings.accentColor")}
+              <div className="flex flex-wrap items-center gap-2">
+                {(Object.keys(ACCENTS) as AccentKey[]).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-label={t("settings.accentLabel", { key })}
+                    title={key}
+                    onClick={() => appearance.setAccent(key)}
+                    className={`h-8 w-8 rounded-full border-2 transition hover:scale-105 ${
+                      appearanceState.accent === key ? "border-text ring-2 ring-accent" : "border-transparent"
+                    }`}
+                    style={{ background: ACCENTS[key].value }}
+                  />
+                ))}
+              </div>
+            </label>
+          </section>
+
+          <section className="grid gap-3 border-t border-border pt-4">
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.language")}</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              {LOCALES.map((l) => (
+                <button
+                  key={l.code}
+                  type="button"
+                  aria-pressed={curLang === l.code}
+                  onClick={() => changeLocale(l.code)}
+                  className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                    curLang === l.code
+                      ? "bg-accent text-accent-ink"
+                      : "bg-elevated text-muted hover:text-text"
+                  }`}
+                >
+                  {l.label}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {desktop.isDesktop() && (
+            <section className="grid gap-3 border-t border-border pt-4">
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.desktop")}</h3>
+              <label className="flex items-center justify-between gap-3">
+                <span className="text-sm text-text">{t("settings.launchAtLogin")}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={launchAtLogin}
+                  onClick={toggleLaunchAtLogin}
+                  className={`relative h-6 w-11 rounded-full transition ${
+                    launchAtLogin ? "bg-accent" : "bg-elevated"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-text shadow transition ${
+                      launchAtLogin ? "left-[22px]" : "left-0.5"
+                    }`}
+                  />
+                </button>
+              </label>
+            </section>
+          )}
+
           <section className="grid gap-3 border-t border-border pt-4">
             <div className="flex items-baseline justify-between">
-              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">Devices</h3>
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.devices")}</h3>
               <button
                 type="button"
                 onClick={() =>
                   loadSessions().catch(() =>
-                    setSessError("Couldn't load your sessions"),
+                    setSessError(t("settings.errors.loadSessions")),
                   )
                 }
                 className="text-xs font-medium text-accent transition hover:brightness-110"
               >
-                Refresh
+                {t("settings.refresh")}
               </button>
             </div>
             {sessions.length === 0 && !sessError && (
-              <p className="text-sm text-muted">Loading sessions…</p>
+              <p className="text-sm text-muted">{t("settings.loadingSessions")}</p>
             )}
             {sessError && <p className="text-sm text-danger">{sessError}</p>}
             <ul className="grid gap-2">
@@ -320,14 +436,14 @@ export function SettingsView({
                       {s.device_name}
                       {s.is_current && (
                         <span className="ml-2 rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent">
-                          this device
+                          {t("settings.thisDevice")}
                         </span>
                       )}
                     </p>
                     <p className="truncate text-xs text-muted">
                       {s.is_revoked
-                        ? "Signed out"
-                        : `${s.platform} · last active ${fmtAgo(s.last_seen_at)}`}
+                        ? t("settings.signedOut")
+                        : `${s.platform} · ${t("settings.lastActive", { time: fmtAgo(s.last_seen_at) })}`}
                     </p>
                   </div>
                   {!s.is_revoked && (
@@ -337,7 +453,7 @@ export function SettingsView({
                       onClick={() => void revoke(s)}
                       className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50"
                     >
-                      Sign out
+                      {t("common.signOut")}
                     </button>
                   )}
                 </li>
@@ -355,7 +471,7 @@ export function SettingsView({
                     : "bg-danger"
               }`}
             />
-            Connection: {conn.phase}
+            {t("settings.connection", { phase: conn.phase })}
           </div>
 
           <div className="flex items-center gap-3 border-t border-border pt-4">
@@ -364,14 +480,14 @@ export function SettingsView({
               onClick={logout}
               className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-danger transition hover:bg-danger/10"
             >
-              <I.LogoutIcon className="h-4 w-4" /> Sign out
+              <I.LogoutIcon className="h-4 w-4" /> {t("common.signOut")}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="ml-auto rounded-lg bg-accent px-4 py-2 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50"
             >
-              {saving ? "Saving…" : "Save profile"}
+              {saving ? t("settings.saving") : t("settings.saveProfile")}
             </button>
           </div>
         </form>

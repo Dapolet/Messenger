@@ -1,6 +1,9 @@
 import * as api from "./api"
-import { File as FileShape } from "@morse/shared"
+import * as cache from "./offline"
+import * as desktop from "./desktop"
+import { File as FileShape, type Message } from "@morse/shared"
 import { MorseSocket } from "./morse"
+import type { TextEntityInput } from "./morse"
 import {
   chats,
   chatsStore,
@@ -11,6 +14,7 @@ import {
   presence,
   typing,
 } from "./stores"
+import { displayName, msgExcerpt, uuid } from "./ui/helpers"
 
 // RealtimeConnection — owns the single WebSocket, keeps it alive with
 // exponential backoff, and funnels every morse.v1 envelope into the stores.
@@ -29,6 +33,7 @@ export function isRealtimeOpen(): boolean {
 
 export function startRealtime(): void {
   manualStop = false
+  registerNotificationReplies()
   connect()
 }
 
@@ -65,6 +70,9 @@ function wire(s: MorseSocket): void {
     backoffMs = 1000
     sendSyncQuery()
     subscribePeerPresence()
+    // Replay anything the user sent while we were away/offline. The server
+    // deduplicates by client_message_id, so replays are idempotent.
+    void flushOutbox()
   })
 
   s.on("pong", () => {
@@ -74,9 +82,11 @@ function wire(s: MorseSocket): void {
   s.on("messages", ({ messages }) => {
     const active = messagesStore.get()
     for (const m of messages) {
+      void cache.cacheMessages(m.conversationId, [m])
       const isSelf = m.senderId === selfId
       if (isSelf && m.clientMessageId) {
         conversation.applyServer([m])
+        void cache.removeOutbox(m.clientMessageId)
         continue
       }
       const isActiveChat = active.chatId === m.conversationId
@@ -87,11 +97,14 @@ function wire(s: MorseSocket): void {
       if (isActiveChat) {
         sendRead(m.conversationId, m.seq)
         chats.reduceUnread(m.conversationId, m.seq)
+      } else {
+        maybeNotify(m)
       }
     }
   })
 
   s.on("ack", ({ clientMessageId, messageId, conversationId, seq }) => {
+    void cache.removeOutbox(clientMessageId)
     if (messagesStore.get().chatId === conversationId) {
       conversation.ack(clientMessageId, messageId, seq)
       sendRead(conversationId, seq)
@@ -101,6 +114,7 @@ function wire(s: MorseSocket): void {
 
   s.on("messageUpdated", ({ message }) => {
     conversation.update(message)
+    void cache.cacheMessages(message.conversationId, [message])
     const cur = chatsStore.get()
     const item = cur.items.find((i) => i.id === message.conversationId)
     if (item && item.lastMessage?.id === message.id) {
@@ -115,10 +129,24 @@ function wire(s: MorseSocket): void {
       chats.patch(conversationId, { lastMessage: undefined })
     }
     conversation.remove(conversationId, messageId)
+    void cache.removeMessage(conversationId, messageId)
   })
 
   s.on("messageReacted", ({ conversationId, messageId, reactions }) => {
     conversation.reacted(conversationId, messageId, reactions)
+  })
+
+  s.on("messagePinned", ({ conversationId, messageId, message }) => {
+    if (messagesStore.get().chatId !== conversationId) return
+    if (messageId === "") {
+      conversation.setPinned(undefined)
+      return
+    }
+    // Prefer the live list item (reactions/edits stay fresh) over the stamped
+    // copy shipped with the broadcast when we already have it loaded.
+    const cur = messagesStore.get()
+    const seen = cur.items.find((i) => i.msg.id === messageId)?.msg
+    conversation.setPinned(seen ?? message)
   })
 
   s.on("readReceipt", ({ conversationId, userId, seq }) => {
@@ -158,6 +186,8 @@ function wire(s: MorseSocket): void {
   })
 
   s.on("close", () => {
+    // Persist any coalesced rows while we still can.
+    cache.flush()
     conn.set("offline")
     if (manualStop) return
     scheduleReconnect()
@@ -174,6 +204,43 @@ function scheduleReconnect(): void {
     })
   }, backoffMs)
   backoffMs = Math.min(backoffMs * 2, 15_000)
+}
+
+// ---- native desktop notifications -----------------------------------------
+
+/** Fires a native notification for an incoming message the user isn't looking at. */
+function maybeNotify(m: Message): void {
+  const item = chatsStore.get().items.find((i) => i.id === m.conversationId)
+  if (item?.mutedUntil && item.mutedUntil.getTime() > Date.now()) return
+  const title = displayName(item?.peer)
+  desktop.notify({
+    title: title === "Unknown" ? item?.title || "Morse" : title,
+    body: msgExcerpt(m),
+    chatId: m.conversationId,
+    tag: m.conversationId,
+    silent: false,
+  })
+}
+
+let replyRegistered = false
+
+/**
+ * Wires macOS inline-reply notifications once. The reply is queued as a local
+ * message (persisting an outbox row) when its conversation is open, and always
+ * routed over the socket — the client_message_id dedupes on the server.
+ */
+function registerNotificationReplies(): void {
+  if (replyRegistered) return
+  if (!desktop.onNotificationReply) return
+  replyRegistered = true
+  desktop.onNotificationReply((reply) => {
+    const cmid = uuid()
+    chats.clearUnread(reply.chatId)
+    if (messagesStore.get().chatId === reply.chatId) {
+      conversation.enqueueLocal(reply.text, cmid, selfId)
+    }
+    sendText(reply.chatId, reply.text, cmid)
+  })
 }
 
 function sendSyncQuery(): void {
@@ -205,6 +272,7 @@ async function fetchGap(conversationId: string, afterSeq: bigint): Promise<void>
     }
   }
   if (page.messages.length > 0) {
+    void cache.cacheMessages(conversationId, page.messages)
     const last = page.messages.at(-1)
     if (last) {
       chats.onIncoming(conversationId, last, active.chatId === conversationId)
@@ -214,14 +282,44 @@ async function fetchGap(conversationId: string, afterSeq: bigint): Promise<void>
 
 // ---- privileged sends (used by the UI) -----------------------------------
 
+// Replay the persistent outbox over the live socket. Dedupe is guaranteed by
+// the server's client_message_id handling, so re-sending an acked-but-not-
+// yet-removed row is safe.
+export async function flushOutbox(): Promise<void> {
+  if (!socket?.isOpen() || !selfId) return
+  const rows = await cache.listOutbox()
+  for (const row of rows) {
+    try {
+      if (row.kind === "text") {
+        socket.sendMessage(row.chatId, row.clientMessageId, row.text ?? "", row.replyToSeq, row.entities)
+      } else if (row.kind === "forward" && row.sourceChatId && row.sourceMessageId) {
+        socket.forwardMessage(
+          row.chatId,
+          row.clientMessageId,
+          row.sourceChatId,
+          row.sourceMessageId,
+          row.replyToSeq,
+        )
+      } else if (row.file) {
+        socket.sendMedia(row.chatId, row.clientMessageId, row.file, row.caption ?? "", row.replyToSeq)
+      }
+    } catch {
+      /* keep the row for the next flush */
+    }
+  }
+}
+
 export function sendText(
   chatId: string,
   text: string,
   clientMessageId: string,
   replyToSeq?: bigint,
+  entities?: TextEntityInput[],
 ): boolean {
-  if (!socket || !selfId) return false
-  socket.sendMessage(chatId, clientMessageId, text, replyToSeq)
+  if (!selfId) return false
+  // If the socket isn't open yet the optimistic bubble stays "sending" and the
+  // outbox (row persisted by conversation.enqueueLocal) flushes on hello.
+  if (socket?.isOpen()) socket.sendMessage(chatId, clientMessageId, text, replyToSeq, entities)
   return true
 }
 
@@ -232,8 +330,25 @@ export function sendMedia(
   caption = "",
   replyToSeq?: bigint,
 ): boolean {
-  if (!socket || !selfId) return false
-  socket.sendMedia(chatId, clientMessageId, file, caption, replyToSeq)
+  if (!selfId) return false
+  if (socket?.isOpen()) socket.sendMedia(chatId, clientMessageId, file, caption, replyToSeq)
+  return true
+}
+
+/**
+ * Forwards a message from another conversation into this one. The caller
+ * persists an outbox row (enqueueForward / cache.enqueueOutbox) so a drop
+ * replays on the next hello; the server dedupes by client_message_id.
+ */
+export function sendForward(
+  chatId: string,
+  clientMessageId: string,
+  sourceChatId: string,
+  sourceMessageId: string,
+  replyToSeq?: bigint,
+): boolean {
+  if (!selfId) return false
+  if (socket?.isOpen()) socket.forwardMessage(chatId, clientMessageId, sourceChatId, sourceMessageId, replyToSeq)
   return true
 }
 
@@ -254,8 +369,13 @@ export function sendReact(chatId: string, messageId: string, emoji: string, remo
   socket?.react(chatId, messageId, emoji, remove)
 }
 
-export function editText(chatId: string, messageId: string, text: string): void {
-  socket?.editMessage(chatId, messageId, text)
+export function editText(
+  chatId: string,
+  messageId: string,
+  text: string,
+  entities?: TextEntityInput[],
+): void {
+  socket?.editMessage(chatId, messageId, text, entities)
 }
 
 export function editMediaCaption(chatId: string, messageId: string, fileId: string, caption: string): void {

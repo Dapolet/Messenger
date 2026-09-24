@@ -23,6 +23,14 @@ export default defineConfig({
       lib: {
         entry: resolve("src/preload/index.ts"),
       },
+      rollupOptions: {
+        // Sandboxed preloads run through a CJS require() polyfill without an
+        // ESM context, so the preload must be emitted as CommonJS even though
+        // the rest of the package is "type": "module".
+        output: {
+          format: "cjs",
+        },
+      },
     },
   },
   renderer: {

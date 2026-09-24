@@ -23,6 +23,57 @@ func mediaContent(file *rpc.File, caption string) *rpc.MessageContent {
 	}
 }
 
+func textWithEntities(text string, entities []*rpc.TextEntity) *rpc.MessageContent {
+	return &rpc.MessageContent{
+		Type: &rpc.MessageContent_Text{Text: &rpc.TextContent{Text: text, Entities: entities}},
+	}
+}
+
+func ent(kind rpc.EntityType, offset, length uint32) *rpc.TextEntity {
+	return &rpc.TextEntity{Type: kind, Offset: offset, Length: length}
+}
+
+func TestMarshalContentTextEntities(t *testing.T) {
+	// In-bounds entities are accepted and preserved through the jsonb form.
+	content := textWithEntities("hello @bob", []*rpc.TextEntity{
+		ent(rpc.EntityType_ENTITY_TYPE_MENTION, 6, 4),
+		ent(rpc.EntityType_ENTITY_TYPE_BOLD, 0, 5),
+	})
+	b, _, err := marshalContent(content)
+	if err != nil {
+		t.Fatalf("valid entities: err = %v", err)
+	}
+	var out rpc.MessageContent
+	if err := protojson.Unmarshal(b, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got := out.GetText().GetEntities(); len(got) != 2 || got[0].GetType() != rpc.EntityType_ENTITY_TYPE_MENTION {
+		t.Fatalf("entities not preserved: %+v", got)
+	}
+
+	// Plain text without entities stays accepted (legacy payloads).
+	if _, _, err := marshalContent(textContent("hi")); err != nil {
+		t.Fatalf("no entities: err = %v", err)
+	}
+
+	// Span past the end of the text is rejected.
+	if _, _, err := marshalContent(textWithEntities("hi", []*rpc.TextEntity{ent(rpc.EntityType_ENTITY_TYPE_BOLD, 0, 3)})); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("overflow entity: err = %v, want ErrInvalid", err)
+	}
+	// Zero-length spans are rejected.
+	if _, _, err := marshalContent(textWithEntities("hi", []*rpc.TextEntity{ent(rpc.EntityType_ENTITY_TYPE_URL, 1, 0)})); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("zero-length entity: err = %v, want ErrInvalid", err)
+	}
+	// Offset past the end is rejected.
+	if _, _, err := marshalContent(textWithEntities("hi", []*rpc.TextEntity{ent(rpc.EntityType_ENTITY_TYPE_BOLD, 2, 1)})); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("offset past end: err = %v, want ErrInvalid", err)
+	}
+	// Unknown entity types are rejected.
+	if _, _, err := marshalContent(textWithEntities("hi", []*rpc.TextEntity{ent(rpc.EntityType(99), 0, 2)})); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown type: err = %v, want ErrInvalid", err)
+	}
+}
+
 func TestMarshalContentText(t *testing.T) {
 	if _, _, err := marshalContent(nil); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("nil content: err = %v, want ErrInvalid", err)

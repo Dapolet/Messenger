@@ -1,5 +1,6 @@
 import { File as FileShape, MediaKind, Message } from "@morse/shared"
 import type { User } from "@morse/shared"
+import i18n from "../i18n"
 
 export function msgText(msg: Message): string {
   const content = msg.content
@@ -20,10 +21,12 @@ export function msgMedia(msg: Message): { file?: FileShape; caption: string } | 
 export function msgExcerpt(msg: Message): string {
   const media = msgMedia(msg)
   if (media?.file) {
-    return media.file.kind === MediaKind.PHOTO ? "Photo" : media.file.name || "File"
+    return media.file.kind === MediaKind.PHOTO
+      ? i18n.t("helper.photo")
+      : media.file.name || i18n.t("conv.file")
   }
   if (media?.caption) return collapse(media.caption)
-  if (msg.deletedAt !== undefined && msg.deletedAt > 0n) return "Message deleted"
+  if (msg.deletedAt !== undefined && msg.deletedAt > 0n) return i18n.t("helper.messageDeleted")
   return collapse(msgText(msg) || "")
 }
 
@@ -51,8 +54,8 @@ export function isSelf(msg: Message, selfId: string): boolean {
 }
 
 export function displayName(user?: User | null): string {
-  if (!user) return "Unknown"
-  return user.displayName || user.username || "Unknown"
+  if (!user) return i18n.t("helper.unknown")
+  return user.displayName || user.username || i18n.t("helper.unknown")
 }
 
 export function initials(name: string): string {
@@ -80,22 +83,19 @@ export function fmtChatTime(date?: Date): string {
   if (sameDay) return fmtClock(date)
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
-  if (date.toDateString() === yesterday.toDateString()) return "yesterday"
+  if (date.toDateString() === yesterday.toDateString()) return i18n.t("helper.yesterday")
   return date.toLocaleDateString(undefined, { day: "numeric", month: "short" })
 }
 
 /** Relative-ish last-seen label; 0 means unknown or privacy-hidden. */
 export function fmtLastSeen(lastSeenAt: bigint): string {
-  if (lastSeenAt <= 0n) return "offline"
+  if (lastSeenAt <= 0n) return i18n.t("helper.offline")
   const date = new Date(Number(lastSeenAt))
   const diffMs = Date.now() - Number(lastSeenAt)
-  if (diffMs < 60_000) return "last seen just now"
-  if (diffMs < 3_600_000) return `last seen ${Math.floor(diffMs / 60_000)}m ago`
-  if (diffMs < 86_400_000) {
-    const diffH = Math.floor(diffMs / 3_600_000)
-    return `last seen ${diffH}h ago`
-  }
-  return `last seen ${date.toLocaleDateString()}`
+  if (diffMs < 60_000) return i18n.t("helper.lastSeenJustNow")
+  if (diffMs < 3_600_000) return i18n.t("helper.lastSeenMins", { n: Math.floor(diffMs / 60_000) })
+  if (diffMs < 86_400_000) return i18n.t("helper.lastSeenHours", { n: Math.floor(diffMs / 3_600_000) })
+  return i18n.t("helper.lastSeenDate", { date: date.toLocaleDateString() })
 }
 
 /** Reaction row shape carried on Message.reactions. */

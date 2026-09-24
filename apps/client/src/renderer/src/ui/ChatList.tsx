@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 import type { User } from "@morse/shared"
 import { chats, chatsStore, connStore, presenceStore, typingStore, useStore } from "../stores"
 import * as realtime from "../realtime"
-import { displayName, fmtChatTime, msgText } from "./helpers"
+import { displayName, fmtChatTime, msgExcerpt } from "./helpers"
 import { useAvatarUrl } from "../hooks"
 import { Avatar } from "./Avatar"
 import * as I from "./icons"
@@ -15,6 +16,153 @@ function chatLastTime(chat: ChatItem): Date | undefined {
   return undefined
 }
 
+function chatName(chat: ChatItem): string {
+  return chat.title ?? displayName(chat.peer)
+}
+
+function matchChat(chat: ChatItem, q: string): boolean {
+  if (!q) return true
+  const hay = `${chatName(chat)} ${chat.peer?.username ?? ""} ${chat.title ?? ""}`.toLowerCase()
+  return hay.includes(q)
+}
+
+const MUTE_DURATIONS: { key: "hour" | "eightHours" | "day" | "week"; ms: number }[] = [
+  { key: "hour", ms: 3_600_000 },
+  { key: "eightHours", ms: 8 * 3_600_000 },
+  { key: "day", ms: 24 * 3_600_000 },
+  { key: "week", ms: 7 * 24 * 3_600_000 },
+]
+
+function ChatRow({
+  chat,
+  active,
+  muted,
+  onSelect,
+}: {
+  chat: ChatItem
+  active: boolean
+  muted: boolean
+  onSelect: (id: string) => void
+}) {
+  const { t } = useTranslation()
+  const { map: presenceMap } = useStore(presenceStore)
+  const { map: typingMap } = useStore(typingStore)
+  const peer = chat.peer
+  const name = chatName(chat)
+  const typingNow = peer ? typingMap[peer.id] === true : false
+  const online = peer ? presenceMap[peer.id]?.online : undefined
+  const unread = Number(chat.unreadCount)
+  const [hovered, setHovered] = useState(false)
+  const [muteOpen, setMuteOpen] = useState(false)
+  const draftPreview = chat.draft?.trim()
+
+  return (
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => {
+        setHovered(false)
+        setMuteOpen(false)
+      }}
+      onClick={() => onSelect(chat.id)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") onSelect(chat.id)
+      }}
+      className={`relative flex w-full cursor-pointer items-center gap-3 border-b border-border/60 px-4 py-3 text-left transition ${
+        active ? "bg-elevated" : "hover:bg-elevated/60"
+      }`}
+    >
+      <Avatar name={name} online={online} />
+
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {chat.isPinned && <I.PinIcon className="h-3 w-3 shrink-0 text-muted" />}
+            {muted && !chat.isArchived && <I.BellOffIcon className="h-3 w-3 shrink-0 text-muted" />}
+            <span className="truncate text-sm font-medium text-text">{name}</span>
+          </span>
+          <span className="shrink-0 text-xs text-muted">{fmtChatTime(chatLastTime(chat))}</span>
+        </div>
+        <div className="mt-0.5 flex items-center justify-between gap-2">
+          {typingNow ? (
+            <span className="truncate text-xs text-teal">{t("chats.typing")}</span>
+          ) : draftPreview ? (
+            <span className="truncate text-xs italic text-accent/80">
+              {t("chats.draftPreview", { preview: draftPreview })}
+            </span>
+          ) : chat.lastMessage ? (
+            <span className="truncate text-xs text-muted">{msgExcerpt(chat.lastMessage)}</span>
+          ) : (
+            <span className="truncate text-xs text-muted">{t("chats.noMessages")}</span>
+          )}
+          {!chat.isArchived && unread > 0 && (
+            <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-accent-ink">
+              {unread > 99 ? "99+" : unread}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {hovered && !muted && (
+        <div
+          className="absolute right-2 top-1/2 z-20 flex -translate-y-1/2 items-center gap-0.5 rounded-lg border border-border bg-elevated p-0.5 shadow-lg"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => chats.pin(chat.id, !chat.isPinned)}
+            className={`rounded-md p-1.5 transition hover:bg-elevated ${
+              chat.isPinned ? "text-accent" : "text-muted hover:text-text"
+            }`}
+            aria-label={chat.isPinned ? t("chats.unpinChat") : t("chats.pinChat")}
+            title={chat.isPinned ? t("chats.unpin") : t("chats.pin")}
+          >
+            <I.PinIcon className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={() => setMuteOpen((v) => !v)}
+            className="rounded-md p-1.5 text-muted transition hover:bg-elevated hover:text-text"
+            aria-label={t("chats.muteChat")}
+            title={t("chats.mute")}
+          >
+            <I.BellIcon className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={() => chats.archive(chat.id, !chat.isArchived)}
+            className={`rounded-md p-1.5 transition hover:bg-elevated ${
+              chat.isArchived ? "text-accent" : "text-muted hover:text-text"
+            }`}
+            aria-label={chat.isArchived ? t("chats.unarchiveChat") : t("chats.archiveChat")}
+            title={chat.isArchived ? t("chats.unarchiveChat") : t("chats.archiveChat")}
+          >
+            <I.ArchiveIcon className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {muteOpen && (
+        <div
+          className="absolute right-2 top-full z-30 w-36 rounded-xl border border-border bg-elevated p-1 shadow-xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {MUTE_DURATIONS.map((d) => (
+            <button
+              key={d.key}
+              onClick={() => {
+                chats.mute(chat.id, new Date(Date.now() + d.ms))
+                setMuteOpen(false)
+              }}
+              className="block w-full rounded-lg px-3 py-1.5 text-left text-xs text-text transition hover:bg-bg"
+            >
+              {t(`chats.muteDurations.${d.key}`)}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ChatList({
   activeId,
   user,
@@ -23,6 +171,7 @@ export function ChatList({
   onNav,
   onLogout,
   onSettings,
+  focusToken,
 }: {
   activeId?: string
   user: User
@@ -31,15 +180,16 @@ export function ChatList({
   onNav: (view: "chat" | "contacts" | "settings") => void
   onLogout: () => void
   onSettings: () => void
+  focusToken?: number
 }) {
   const { items, loading, error, search, searchQuery } = useStore(chatsStore)
-  const { map: presenceMap } = useStore(presenceStore)
-  const { map: typingMap } = useStore(typingStore)
   const conn = useStore(connStore)
   const selfAvatar = useAvatarUrl(user.avatarFileId)
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchDebounced, setSearchDebounced] = useState("")
   const debounceRef = useRef<number | undefined>(undefined)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const { t } = useTranslation()
 
   const searching = searchQuery !== ""
 
@@ -53,6 +203,19 @@ export function ChatList({
     return () => window.clearTimeout(debounceRef.current)
   }, [searchQuery])
 
+  // Desktop shortcut (Cmd/Ctrl+F) steers focus into the search field. Each
+  // new token re-focuses and selects prior text so typing replaces it.
+  useEffect(() => {
+    if (!focusToken) return
+    searchRef.current?.focus()
+    searchRef.current?.select()
+  }, [focusToken])
+
+  const q = searchQuery.trim().toLowerCase()
+  const filtered = items.filter((c) => matchChat(c, q))
+  const activeChats = filtered.filter((c) => !c.isArchived)
+  const archivedChats = filtered.filter((c) => c.isArchived)
+
   function pickUser(u: User): void {
     setSearchDebounced("")
     void chats.startDirect(u.id).then((dto) => {
@@ -60,6 +223,21 @@ export function ChatList({
         realtime.subscribePresence([dto.peer?.id ?? u.id])
         onSelect(dto.id)
       }
+    })
+  }
+
+  function renderRows(list: ChatItem[]): React.ReactNode {
+    return list.map((chat) => {
+      const isMuted = chat.mutedUntil ? chat.mutedUntil.getTime() > Date.now() : false
+      return (
+        <ChatRow
+          key={chat.id}
+          chat={chat}
+          active={chat.id === activeId}
+          muted={isMuted}
+          onSelect={onSelect}
+        />
+      )
     })
   }
 
@@ -79,13 +257,17 @@ export function ChatList({
                     : "bg-danger"
               }`}
             />
-            {conn.phase === "online" ? "online" : conn.phase === "connecting" ? "connecting" : "offline"}
+            {conn.phase === "online"
+              ? t("common.online")
+              : conn.phase === "connecting"
+                ? t("common.connecting")
+                : t("common.offline")}
           </div>
         </div>
         <button
           onClick={() => setMenuOpen((v) => !v)}
           className="rounded-lg p-2 text-muted transition hover:bg-elevated hover:text-text"
-          aria-label="Menu"
+          aria-label={t("chats.menu")}
         >
           <I.DotsIcon />
         </button>
@@ -98,13 +280,13 @@ export function ChatList({
               }}
               className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-text hover:bg-bg"
             >
-              <I.EditIcon className="h-4 w-4" /> Profile & settings
+              <I.EditIcon className="h-4 w-4" /> {t("chats.profileSettings")}
             </button>
             <button
               onClick={onLogout}
               className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-danger hover:bg-bg"
             >
-              <I.LogoutIcon className="h-4 w-4" /> Sign out
+              <I.LogoutIcon className="h-4 w-4" /> {t("common.signOut")}
             </button>
           </div>
         )}
@@ -116,16 +298,17 @@ export function ChatList({
             <I.SearchIcon className="h-4 w-4" />
           </span>
           <input
+            ref={searchRef}
             value={searchQuery}
             onChange={(e) => chatsStore.set({ ...chatsStore.get(), searchQuery: e.target.value })}
-            placeholder="Search users"
+            placeholder={t("chats.searchPlaceholder")}
             className="w-full rounded-full border border-border bg-bg py-2 pl-9 pr-3 text-sm text-text outline-none placeholder:text-muted/60 focus:border-accent"
           />
         </div>
         {searching && (
           <div className="absolute left-3 right-3 top-16 z-20 max-h-64 overflow-auto rounded-xl border border-border bg-elevated p-1 shadow-xl">
             {search.length === 0 && !loading ? (
-              <p className="px-3 py-2.5 text-sm text-muted">No users found</p>
+              <p className="px-3 py-2.5 text-sm text-muted">{t("chats.noUsers")}</p>
             ) : (
               search.map((u) => (
                 <button
@@ -147,56 +330,24 @@ export function ChatList({
 
       <nav className="flex-1 overflow-y-auto">
         {loading && items.length === 0 && (
-          <p className="px-4 py-6 text-sm text-muted">Loading chats…</p>
+          <p className="px-4 py-6 text-sm text-muted">{t("chats.loading")}</p>
         )}
         {error && items.length === 0 && (
           <p className="px-4 py-6 text-sm text-danger">{error}</p>
         )}
         {!loading && !error && items.length === 0 && (
-          <div className="px-4 py-6 text-sm text-muted">
-            No chats yet. Search for someone to start a conversation.
+          <div className="px-4 py-6 text-sm text-muted">{t("chats.empty")}</div>
+        )}
+        {searching && filtered.length === 0 && items.length > 0 && (
+          <p className="px-4 py-6 text-sm text-muted">{t("chats.noMatch", { q })}</p>
+        )}
+        {renderRows(activeChats)}
+        {!searching && archivedChats.length > 0 && (
+          <div className="sticky top-0 z-10 bg-panel/95 px-4 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-muted backdrop-blur">
+            {t("chats.archived")}
           </div>
         )}
-        {items.map((chat) => {
-          const peer = chat.peer
-          const name = chat.title ?? displayName(peer)
-          const preview = chat.lastMessage ? msgText(chat.lastMessage) : "No messages"
-          const typingNow = chat.peer ? typingMap[chat.peer.id] === true : false
-          const online = peer ? presenceMap[peer.id]?.online : undefined
-          const unread = Number(chat.unreadCount)
-          const active = chat.id === activeId
-          return (
-            <button
-              key={chat.id}
-              onClick={() => onSelect(chat.id)}
-              className={`flex w-full items-center gap-3 border-b border-border/60 px-4 py-3 text-left transition ${
-                active ? "bg-elevated" : "hover:bg-elevated/60"
-              }`}
-            >
-              <Avatar name={name} online={online} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="truncate text-sm font-medium text-text">{name}</span>
-                  <span className="shrink-0 text-xs text-muted">
-                    {fmtChatTime(chatLastTime(chat))}
-                  </span>
-                </div>
-                <div className="mt-0.5 flex items-center justify-between gap-2">
-                  {typingNow ? (
-                    <span className="truncate text-xs text-teal">typing…</span>
-                  ) : (
-                    <span className="truncate text-xs text-muted">{preview}</span>
-                  )}
-                  {unread > 0 && (
-                    <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-accent-ink">
-                      {unread > 99 ? "99+" : unread}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </button>
-          )
-        })}
+        {!searching && archivedChats.length > 0 && renderRows(archivedChats)}
       </nav>
 
       <footer className="flex border-t border-border">

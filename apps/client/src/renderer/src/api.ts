@@ -7,15 +7,10 @@ import {
   User,
   UserSchema,
 } from "@morse/shared"
+import type { MorseBridge } from "../../preload/api"
 
-// MorseBridge — the exposed subset of the preload API. Web mode lacks it.
-interface MorseBridge {
-  getRefreshToken: () => string | null
-  setRefreshToken: (token: string) => boolean
-  clearRefreshToken: () => void
-}
-
-const bridge = (globalThis as any).morse as MorseBridge | undefined
+// The exposed subset of the preload API. Web mode lacks it entirely.
+const bridge: MorseBridge | undefined = (globalThis as { morse?: MorseBridge }).morse
 
 const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8080"
 
@@ -84,12 +79,30 @@ export function clearTokens(): void {
 
 // ---- device ---------------------------------------------------------------
 
-function deviceInfo(): { name: string; platform: string; user_agent: string } {
+// Stable installation-scoped id: sitting in the Devices list is the *same
+// physical device*, so repeated logins must reuse its session instead of
+// stacking duplicates. Survives reloads and app restarts.
+function deviceID(): string {
+  try {
+    const key = "morse.device_id"
+    let id = localStorage.getItem(key)
+    if (!id) {
+      id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+      localStorage.setItem(key, id)
+    }
+    return id
+  } catch {
+    return ""
+  }
+}
+
+function deviceInfo(): { name: string; platform: string; user_agent: string; id: string } {
   const ua = navigator.userAgent
   return {
     name: bridge ? "Morse Desktop" : "Morse Web",
     platform: (navigator as any).platform || "web",
     user_agent: ua,
+    id: deviceID(),
   }
 }
 
@@ -271,6 +284,7 @@ export interface ChatDTO {
   isPinned: boolean
   isArchived: boolean
   mutedUntil?: Date
+  draft?: string
 }
 
 interface ChatRaw {
@@ -287,6 +301,7 @@ interface ChatRaw {
   is_pinned?: boolean | null
   is_archived?: boolean | null
   muted_until?: string | null
+  draft?: string | null
 }
 
 function toBigInt(v: number | string | null | undefined): bigint {
@@ -309,6 +324,7 @@ function parseChatDTO(raw: ChatRaw): ChatDTO {
     isPinned: raw.is_pinned ?? false,
     isArchived: raw.is_archived ?? false,
     mutedUntil: raw.muted_until ? new Date(raw.muted_until) : undefined,
+    draft: raw.draft ?? undefined,
   }
 }
 
@@ -409,9 +425,75 @@ export async function chatSearch(
   }
 }
 
+/**
+ * Persists the caller's draft for a conversation. Sending an empty string
+ * clears it on the server (kept in sync with the chat-list DTO).
+ */
+export async function saveChatDraft(chatId: string, draft: string): Promise<void> {
+  await request(`/v1/chats/${encodeURIComponent(chatId)}/draft`, {
+    method: "PUT",
+    body: { draft },
+    auth: true,
+  })
+}
+
+export async function setChatPin(chatId: string, pinned: boolean): Promise<void> {
+  await request(`/v1/chats/${encodeURIComponent(chatId)}/pin`, {
+    method: "POST",
+    body: { pinned },
+    auth: true,
+  })
+}
+
+export async function setChatArchive(chatId: string, archived: boolean): Promise<void> {
+  await request(`/v1/chats/${encodeURIComponent(chatId)}/archive`, {
+    method: "POST",
+    body: { archived },
+    auth: true,
+  })
+}
+
+/** until === undefined unmutes; otherwise treats it as an ISO timestamp. */
+export async function setChatMute(chatId: string, until?: Date): Promise<void> {
+  await request(`/v1/chats/${encodeURIComponent(chatId)}/mute`, {
+    method: "POST",
+    body: { until: until ? until.toISOString() : null },
+    auth: true,
+  })
+}
+
+/**
+ * The conversation's pinned message, if any. The wire top-level key is
+ * `message: Message|null` — null when nothing is pinned.
+ */
+export async function pinnedMessage(chatId: string): Promise<MessageShape | undefined> {
+  const res = await request<{ message?: { [k: string]: unknown } | null }>(
+    `/v1/chats/${encodeURIComponent(chatId)}/pinned`,
+    { auth: true },
+  )
+  return res.message ? fromJson(MessageSchema, res.message as never) : undefined
+}
+
+/**
+ * Pins or unpins a message in a conversation. The server broadcasts the
+ * change to every member over the socket; the response echoes the resulting
+ * pinned message (or null) so the UI can reconcile its own optimistic state.
+ */
+export async function setMessagePin(
+  chatId: string,
+  messageId: string,
+  pinned: boolean,
+): Promise<MessageShape | undefined> {
+  const res = await request<{ message?: { [k: string]: unknown } | null }>(
+    `/v1/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/pin`,
+    { method: "POST", body: { pinned }, auth: true },
+  )
+  return res.message ? fromJson(MessageSchema, res.message as never) : undefined
+}
+
 // ---- files / attachments --------------------------------------------------
 
-export type UploadKind = "photo" | "file" | "auto"
+export type UploadKind = "photo" | "file" | "thumb" | "auto"
 
 function rawToFile(raw: { [k: string]: unknown }): FileShape {
   return fromJson(FileSchema, raw as never)
@@ -420,12 +502,15 @@ function rawToFile(raw: { [k: string]: unknown }): FileShape {
 /**
  * Uploads an attachment through an XHR so per-byte progress is visible. The
  * returned File proto carries the server-assigned id used by media messages.
+ * Pass an AbortSignal to cancel the transfer (used for the single-part path of
+ * small attachments).
  */
 export function uploadFile(
   file: globalThis.File,
   kind: UploadKind,
   onProgress?: (percent: number) => void,
   retried = false,
+  signal?: AbortSignal,
 ): Promise<FileShape> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
@@ -436,11 +521,12 @@ export function uploadFile(
         if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100))
       }
     }
+    signal?.addEventListener("abort", () => xhr.abort())
     const fail = (status: number, message: string) => reject(new ApiError(status, message))
     xhr.onload = async () => {
       if (xhr.status === 401 && !retried) {
         if (await tryRefresh()) {
-          resolve(uploadFile(file, kind, onProgress, true))
+          resolve(uploadFile(file, kind, onProgress, true, signal))
         } else {
           fail(401, "unauthorized")
         }
@@ -470,6 +556,130 @@ export function uploadFile(
     form.append("kind", kind)
     xhr.send(form)
   })
+}
+
+/** Progress snapshot shared by resumable upload callbacks. */
+export interface ResumableProgress {
+  /** Bytes acknowledged by the server so far. */
+  sent: number
+  total: number
+  percent: number
+}
+
+/**
+ * Starts a chunked multipart upload, streams 5 MiB parts (S3's minimum for
+ * non-final parts) with per-part retries (a dropped part resumes on the next
+ * attempt), and completes with a client-computed SHA-256. Throwing an
+ * AbortError aborts the session on the server.
+ */
+export async function uploadFileResumable(
+  file: globalThis.File,
+  kind: "photo" | "file",
+  onProgress?: (p: ResumableProgress) => void,
+  signal?: AbortSignal,
+): Promise<FileShape> {
+  const PART = 5 << 20
+  const tries = 3
+  const numParts = Math.max(1, Math.ceil(file.size / PART))
+  const init = await request<{ upload_id: string }>("/v1/files/upload", {
+    method: "POST",
+    body: { name: file.name, mime: file.type, kind, size: file.size },
+    auth: true,
+  })
+  const uploadId = init.upload_id
+  const sha256 = await sha256Hex(file)
+  let sent = 0
+  let failed: unknown = null
+  for (let part = 1; part <= numParts; part++) {
+    const start = (part - 1) * PART
+    const blob = file.slice(start, Math.min(start + PART, file.size))
+    for (let attempt = 0; attempt <= tries; attempt++) {
+      try {
+        await putPart(uploadId, part, blob, signal)
+        sent += blob.size
+        onProgress?.({ sent, total: file.size, percent: Math.round((sent / file.size) * 100) })
+        failed = null
+        break
+      } catch (err) {
+        if (signal?.aborted || attempt === tries) {
+          failed = err
+          break
+        }
+        await new Promise((r) => setTimeout(r, Math.min(400 * (attempt + 1), 2000)))
+      }
+    }
+    if (failed !== null) break
+  }
+  if (failed !== null) {
+    await abortUpload(uploadId).catch(() => {})
+    if (signal?.aborted) throw new ApiError(0, "cancelled")
+    throw failed
+  }
+  try {
+    const res = await request<{ file?: { [k: string]: unknown } }>(
+      `/v1/files/upload/${encodeURIComponent(uploadId)}/complete`,
+      { method: "POST", body: { sha256 }, auth: true },
+    )
+    return rawToFile(res.file ?? {})
+  } catch (err) {
+    await abortUpload(uploadId).catch(() => {})
+    throw err
+  }
+}
+
+async function putPart(
+  uploadId: string,
+  partNumber: number,
+  blob: Blob,
+  signal?: AbortSignal,
+  retried = false,
+): Promise<void> {
+  const res = await fetch(`${BASE}/v1/files/upload/${encodeURIComponent(uploadId)}/parts/${partNumber}`, {
+    method: "PUT",
+    headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+    body: blob,
+    signal,
+  })
+  if (res.status === 401 && accessToken && !retried) {
+    if (await tryRefresh()) return putPart(uploadId, partNumber, blob, signal, true)
+    throw new ApiError(401, "unauthorized")
+  }
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`
+    try {
+      const body = (await res.json()) as { error?: string }
+      if (body.error) message = body.error
+    } catch {
+      /* non-json body */
+    }
+    throw new ApiError(res.status, message)
+  }
+}
+
+async function abortUpload(uploadId: string): Promise<void> {
+  await request(`/v1/files/upload/${encodeURIComponent(uploadId)}`, {
+    method: "DELETE",
+    auth: true,
+  })
+}
+
+/** SHA-256 hex digest of a Blob via WebCrypto, matching the wire checksum. */
+export async function sha256Hex(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer()
+  const digest = await crypto.subtle.digest("SHA-256", buf)
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
+}
+
+/**
+ * Points a photo at its self-uploaded preview. Returns the updated photo file
+ * carrying thumbnail_file_id.
+ */
+export async function linkThumbnail(photoId: string, thumbId: string): Promise<FileShape> {
+  const res = await request<{ file?: { [k: string]: unknown } }>(
+    `/v1/files/${encodeURIComponent(photoId)}/thumbnail`,
+    { method: "PATCH", body: { thumbnail_file_id: thumbId }, auth: true },
+  )
+  return rawToFile(res.file ?? {})
 }
 
 const blobUrlCache = new Map<string, string>()

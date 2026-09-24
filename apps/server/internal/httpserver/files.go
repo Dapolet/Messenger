@@ -37,7 +37,7 @@ func (h *Handlers) fileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	kind, auto := parseUploadKind(r.FormValue("kind"))
+	kind, auto, isThumb := parseUploadKind(r.FormValue("kind"))
 
 	out, err := h.deps.Files.Upload(r.Context(), h.userID(r), files.UploadInput{
 		Name:     header.Filename,
@@ -46,6 +46,7 @@ func (h *Handlers) fileUpload(w http.ResponseWriter, r *http.Request) {
 		AutoKind: auto,
 		Size:     header.Size,
 		Body:     file,
+		IsThumb:  isThumb,
 	})
 	switch {
 	case errors.Is(err, files.ErrTooLarge):
@@ -89,13 +90,48 @@ func (h *Handlers) fileGet(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, body)
 }
 
-func parseUploadKind(v string) (rpc.MediaKind, bool) {
+func (h *Handlers) fileLinkThumbnail(w http.ResponseWriter, r *http.Request) {
+	parentID := chi.URLParam(r, "id")
+	if _, err := uuid.Parse(parentID); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid file id")
+		return
+	}
+	var body struct {
+		ThumbnailFileID string `json:"thumbnail_file_id"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.ThumbnailFileID == "" {
+		writeError(w, http.StatusBadRequest, "thumbnail_file_id required")
+		return
+	}
+	if _, err := uuid.Parse(body.ThumbnailFileID); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid thumbnail file id")
+		return
+	}
+	row, err := h.deps.Files.LinkThumbnail(r.Context(), h.userID(r), parentID, body.ThumbnailFileID)
+	switch {
+	case errors.Is(err, files.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "invalid thumbnail link")
+		return
+	case errors.Is(err, files.ErrNotFound):
+		writeError(w, http.StatusNotFound, "file not found")
+		return
+	case err != nil:
+		slog.Warn("link thumbnail failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "link failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"file": pbJSON(files.ToProto(row))})
+}
+
+func parseUploadKind(v string) (rpc.MediaKind, bool, bool) {
 	switch strings.ToLower(v) {
 	case "photo":
-		return rpc.MediaKind_MEDIA_KIND_PHOTO, false
+		return rpc.MediaKind_MEDIA_KIND_PHOTO, false, false
 	case "file":
-		return rpc.MediaKind_MEDIA_KIND_FILE, false
+		return rpc.MediaKind_MEDIA_KIND_FILE, false, false
+	case "thumb":
+		return rpc.MediaKind_MEDIA_KIND_PHOTO, false, true
 	default:
-		return rpc.MediaKind_MEDIA_KIND_FILE, true // derive from MIME
+		return rpc.MediaKind_MEDIA_KIND_FILE, true, false // derive from MIME
 	}
 }

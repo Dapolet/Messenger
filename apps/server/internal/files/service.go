@@ -48,10 +48,18 @@ type Service struct {
 	db       *store.DB
 	objs     storage.Objects
 	maxBytes int64
+	sessions *sessionRegistry
 }
 
 func New(db *store.DB, objs storage.Objects, maxBytes int64) *Service {
-	return &Service{db: db, objs: objs, maxBytes: maxBytes}
+	return &Service{
+		db:       db,
+		objs:     objs,
+		maxBytes: maxBytes,
+		sessions: newSessionRegistry(func(ctx context.Context, sess *UploadSession) error {
+			return objs.AbortMultipartUpload(ctx, sess.Key, sess.UploadID)
+		}),
+	}
 }
 
 // UploadInput is a validated upload intent. Size must be the exact byte count
@@ -66,6 +74,10 @@ type UploadInput struct {
 	AutoKind bool
 	Size     int64
 	Body     io.Reader
+	// IsThumb marks the file as a self-uploaded preview JPEG. Thumb rows are
+	// never valid as standalone message media; they only make sense linked to
+	// a parent photo through LinkThumbnail. Their MIME must be an image type.
+	IsThumb bool
 }
 
 // Upload streams the body to object storage while computing its sha256 and,
@@ -103,6 +115,16 @@ func (s *Service) Upload(ctx context.Context, ownerID string, in UploadInput) (*
 	if kind != rpc.MediaKind_MEDIA_KIND_PHOTO && kind != rpc.MediaKind_MEDIA_KIND_FILE {
 		return nil, fmt.Errorf("%w: kind must be photo or file", ErrInvalid)
 	}
+	if in.IsThumb && !strings.HasPrefix(mime, "image/") {
+		return nil, fmt.Errorf("%w: thumbnails must be images", ErrInvalid)
+	}
+
+	var rowKind string
+	if in.IsThumb {
+		rowKind = store.FileKindThumb
+	} else {
+		rowKind = storeKind(kind)
+	}
 
 	var width, height *int32
 	if kind == rpc.MediaKind_MEDIA_KIND_PHOTO || strings.HasPrefix(mime, "image/") {
@@ -124,7 +146,7 @@ func (s *Service) Upload(ctx context.Context, ownerID string, in UploadInput) (*
 	row, err := s.db.CreateFile(ctx, &store.FileRow{
 		ID:         id,
 		OwnerID:    ownerID,
-		Kind:       storeKind(kind),
+		Kind:       rowKind,
 		Name:       sanitizeName(in.Name),
 		MIME:       mime,
 		Size:       in.Size,
@@ -174,12 +196,43 @@ func (s *Service) OwnedFile(ctx context.Context, ownerID, fileID string) (*store
 	return row, err
 }
 
+// LinkThumbnail points parentID (a photo owned by the caller) at thumbID (a
+// thumb the caller uploaded). Both must exist and belong to ownerID; the thumb
+// must not already be linked elsewhere. Returns the updated parent row.
+func (s *Service) LinkThumbnail(ctx context.Context, ownerID, parentID, thumbID string) (*store.FileRow, error) {
+	if parentID == thumbID {
+		return nil, fmt.Errorf("%w: a file cannot be its own thumbnail", ErrInvalid)
+	}
+	parent, err := s.OwnedFile(ctx, ownerID, parentID)
+	if err != nil {
+		return nil, err
+	}
+	if parent.Kind != store.FileKindPhoto {
+		return nil, fmt.Errorf("%w: only photos can have thumbnails", ErrInvalid)
+	}
+	if parent.ThumbnailOf != nil {
+		return nil, fmt.Errorf("%w: photo already has a thumbnail", ErrInvalid)
+	}
+	thumb, err := s.OwnedFile(ctx, ownerID, thumbID)
+	if err != nil {
+		return nil, err
+	}
+	if thumb.Kind != store.FileKindThumb {
+		return nil, fmt.Errorf("%w: thumbnail file must be kind thumb", ErrInvalid)
+	}
+	return s.db.LinkThumbnail(ctx, parentID, thumbID)
+}
+
 // Resolve implements messages.MediaResolver: authoritative File metadata for a
-// media reference owned by ownerID.
+// media reference owned by ownerID. Thumb rows are not message media, so they
+// are rejected here.
 func (s *Service) Resolve(ctx context.Context, ownerID, fileID string) (*rpc.File, error) {
 	row, err := s.OwnedFile(ctx, ownerID, fileID)
 	if err != nil {
 		return nil, err
+	}
+	if row.Kind == store.FileKindThumb {
+		return nil, fmt.Errorf("%w: a thumbnail is not message media", ErrInvalid)
 	}
 	return ToProto(row), nil
 }
@@ -205,6 +258,9 @@ func ToProto(row *store.FileRow) *rpc.File {
 	if row.Height != nil {
 		v := uint32(*row.Height)
 		f.Height = &v
+	}
+	if row.ThumbnailOf != nil { // this row is the photo; link its preview
+		f.ThumbnailFileId = row.ThumbnailOf
 	}
 	return f
 }

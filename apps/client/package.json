@@ -7,18 +7,27 @@
   "main": "out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
-    "dev:web": "vite dev src/renderer",
+    "dev:web": "vite dev",
+    "build:web": "vite build",
+    "preview:web": "vite preview",
     "dev:desktop": "electron-vite dev",
     "build": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "tsc --noEmit -p tsconfig.web.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "desktop:package": "electron-builder --dir",
+    "desktop:dist": "electron-builder"
   },
   "dependencies": {
     "@morse/shared": "workspace:*",
+    "@tanstack/react-virtual": "^3.14.13",
+    "dexie": "^4.4.6",
+    "electron-updater": "^6.6.2",
+    "i18next": "^26.4.2",
     "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react-dom": "^19.3.0",
+    "react-i18next": "^17.0.15"
   },
   "devDependencies": {
     "@bufbuild/protobuf": "^2.2.0",
@@ -27,10 +36,47 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "electron": "^33.2.0",
+    "electron-builder": "^24.13.3",
     "electron-vite": "^2.3.0",
+    "fake-indexeddb": "^6.2.5",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.6.3",
     "vite": "^5.4.0",
     "vitest": "^2.1.9"
+  },
+  "build": {
+    "appId": "com.morse.messenger",
+    "productName": "Morse",
+    "directories": {
+      "output": "out-dist"
+    },
+    "files": [
+      "out/**"
+    ],
+    "protocols": [
+      {
+        "name": "Morse deep link",
+        "schemes": [
+          "morse"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.social-networking",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ]
+    }
   }
 }

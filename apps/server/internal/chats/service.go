@@ -52,6 +52,7 @@ type DTO struct {
 	IsPinned      bool            `json:"is_pinned"`
 	IsArchived    bool            `json:"is_archived"`
 	MutedUntil    *time.Time      `json:"muted_until,omitempty"`
+	Draft         string          `json:"draft,omitempty"`
 }
 
 // StartDirect get-or-creates a 1:1 chat and returns its DTO for the caller.
@@ -134,6 +135,7 @@ func (s *Service) dtoFromRow(ctx context.Context, r *store.ChatListRow) (*DTO, e
 		IsPinned:      r.IsPinned,
 		IsArchived:    r.IsArchived,
 		MutedUntil:    r.MutedUntil,
+		Draft:         r.Draft,
 	}
 	if r.LastSeq > r.LastReadSeq {
 		dto.UnreadCount = uint64(r.LastSeq - r.LastReadSeq)
@@ -213,6 +215,16 @@ func (s *Service) Archive(ctx context.Context, uid, chatID string, archived bool
 func (s *Service) Mute(ctx context.Context, uid, chatID string, until *time.Time) error {
 	return s.withAccess(ctx, uid, chatID, func() error {
 		return s.db.MuteChat(ctx, uid, chatID, until)
+	})
+}
+
+// SaveDraft persists the caller's draft for a conversation; empty clears it.
+func (s *Service) SaveDraft(ctx context.Context, uid, chatID, draft string) error {
+	if len(draft) > 4096 {
+		return ErrInvalid
+	}
+	return s.withAccess(ctx, uid, chatID, func() error {
+		return s.db.SetDraft(ctx, uid, chatID, draft)
 	})
 }
 

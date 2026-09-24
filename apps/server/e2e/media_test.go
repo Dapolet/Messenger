@@ -20,6 +20,8 @@ import (
 	"morse/server/internal/rpc"
 )
 
+const chunkedPart = 5 << 20 // S3 minimum for non-final parts
+
 // uploadForm posts a multipart file body to /v1/files and returns the parsed
 // {"file": {...}} object.
 func (s *stack) uploadForm(t *testing.T, token, fileName, mime, kind string, payload []byte) map[string]any {
@@ -221,5 +223,115 @@ func TestMediaMessageJourney(t *testing.T) {
 	a.send(&rpc.ClientEnvelope{RequestId: "r-media-bad-edit", Msg: &rpc.ClientEnvelope_EditMessage{EditMessage: mediaEdit(chatID, messageID, mediaContent(uuid.NewString(), "x"))}})
 	if err := a.expectError(envelopeTimeout); err == nil {
 		t.Fatal("expected an error for switching the media file id on edit")
+	}
+}
+
+// TestChunkedUploadAndThumbnail exercises the Slice F media hardening: a
+// resumable multipart upload (init + parts + complete echoing the client
+// checksum) and the preview link round-trip (PATCH /v1/files/{id}/thumbnail).
+func TestChunkedUploadAndThumbnail(t *testing.T) {
+	s := start(t)
+	alice := s.signUp(t, "alice-chunk-"+uuid.NewString()[:8]+"@morse.test", "alice-chunk")
+	bob := s.signUp(t, "bob-chunk-"+uuid.NewString()[:8]+"@morse.test", "bob-chunk")
+
+	// -- chunked upload spread over two parts -------------------------------
+	payload := bytes.Repeat([]byte{0xcd, 0xdc}, (6<<20)/2) // 5 MiB + 1 MiB
+	sum := sha256.Sum256(payload)
+	token := alice.AccessToken
+
+	res := s.request(t, "POST", "/v1/files/upload", token, map[string]any{
+		"name": "movie.png", "mime": "image/png", "kind": "photo", "size": len(payload),
+	})
+	var init struct {
+		UploadID string `json:"upload_id"`
+		Size     int    `json:"size"`
+	}
+	decodeJSON(t, res, &init)
+	if init.UploadID == "" || init.Size != len(payload) {
+		t.Fatalf("init = %+v", init)
+	}
+
+	half := chunkedPart // 4 MiB part + remainder
+	if len(payload) <= half {
+		t.Fatal("test payload must span two parts")
+	}
+	parts := [][]byte{payload[:half], payload[half:]}
+	for i, p := range parts {
+		req, err := http.NewRequest("PUT", s.srv.URL+"/v1/files/upload/"+init.UploadID+"/parts/"+strconv.Itoa(i+1), bytes.NewReader(p))
+		if err != nil {
+			t.Fatalf("new part request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("Content-Length", strconv.Itoa(len(p)))
+		req.Header.Set("X-Forwarded-For", clientAddr)
+		req.Header.Set("Authorization", "Bearer "+token)
+		partRes, perr := http.DefaultClient.Do(req)
+		if perr != nil {
+			t.Fatalf("PUT part %d: %v", i+1, perr)
+		}
+		body, rerr := io.ReadAll(partRes.Body)
+		partRes.Body.Close()
+		if partRes.StatusCode != http.StatusOK || rerr != nil {
+			t.Fatalf("PUT part %d status = %d (%v): %s", i+1, partRes.StatusCode, rerr, body)
+		}
+		var partOut struct {
+			ETag string `json:"etag"`
+		}
+		if err := json.Unmarshal(body, &partOut); err != nil || partOut.ETag == "" {
+			t.Fatalf("part %d response %q: err=%v", i+1, body, err)
+		}
+	}
+
+	res = s.request(t, "POST", "/v1/files/upload/"+init.UploadID+"/complete", token, map[string]string{
+		"sha256": hex.EncodeToString(sum[:]),
+	})
+	var completed struct {
+		File map[string]any `json:"file"`
+	}
+	decodeJSON(t, res, &completed)
+	if completed.File["id"] != init.UploadID || completed.File["sha256"] != hex.EncodeToString(sum[:]) {
+		t.Fatalf("completed upload = %+v", completed.File)
+	}
+	if completed.File["kind"] != "MEDIA_KIND_PHOTO" {
+		t.Fatalf("completed kind = %v, want MEDIA_KIND_PHOTO", completed.File["kind"])
+	}
+
+	// The session is consumed: a second complete now 404s.
+	res = s.request(t, "POST", "/v1/files/upload/"+init.UploadID+"/complete", token, map[string]string{
+		"sha256": hex.EncodeToString(sum[:]),
+	})
+	if res.StatusCode != http.StatusNotFound {
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		t.Fatalf("second complete status = %d (%s), want 404", res.StatusCode, body)
+	}
+
+	// -- preview link ---------------------------------------------------------
+	photo := s.uploadForm(t, alice.AccessToken, "big.png", "image/png", "photo", tinyPNG(t))
+	thumb := s.uploadForm(t, alice.AccessToken, "t.png", "image/jpeg", "thumb", tinyPNG(t))
+	photoID, thumbID := photo["id"].(string), thumb["id"].(string)
+
+	res = s.request(t, "PATCH", "/v1/files/"+photoID+"/thumbnail", token, map[string]string{
+		"thumbnail_file_id": thumbID,
+	})
+	var linked struct {
+		File map[string]any `json:"file"`
+	}
+	decodeJSON(t, res, &linked)
+	if linked.File["thumbnailFileId"] != thumbID {
+		t.Fatalf("linked thumbnailFileId = %v, want %s", linked.File["thumbnailFileId"], thumbID)
+	}
+	// Double-linking the same thumb is refused.
+	res = s.request(t, "PATCH", "/v1/files/"+photoID+"/thumbnail", token, map[string]string{
+		"thumbnail_file_id": thumbID,
+	})
+	if res.StatusCode != http.StatusBadRequest {
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		t.Fatalf("double link status = %d (%s), want 400", res.StatusCode, body)
+	}
+	// A thumbnail is not uploadable as a standalone share: bob cannot reach it.
+	if status, _ := s.downloadBytes(t, bob.AccessToken, thumbID); status != http.StatusForbidden {
+		t.Fatalf("outsider thumb download status = %d, want 403", status)
 	}
 }

@@ -1,10 +1,12 @@
 import { useState } from "react"
+import { useTranslation } from "react-i18next"
 import { ApiError, requestCode } from "../api"
 import { session } from "../stores"
 
 type Step = "email" | "code"
 
 export function Login({ onDone }: { onDone: () => void }) {
+  const { t } = useTranslation()
   const [step, setStep] = useState<Step>("email")
   const [email, setEmail] = useState("")
   const [code, setCode] = useState("")
@@ -19,10 +21,10 @@ export function Login({ onDone }: { onDone: () => void }) {
     setError(undefined)
     try {
       await requestCode(email.trim())
-      setHint("A 6-digit code was emailed to you. It is also printed to the server log.")
+      setHint(t("login.hint"))
       setStep("code")
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "failed to request code")
+      setError(err instanceof ApiError ? err.message : t("login.errors.requestCode"))
     } finally {
       setBusy(false)
     }
@@ -37,7 +39,7 @@ export function Login({ onDone }: { onDone: () => void }) {
       await session.login(email.trim(), code.trim())
       onDone()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "verification failed")
+      setError(err instanceof ApiError ? err.message : t("login.errors.verify"))
     } finally {
       setBusy(false)
     }
@@ -52,7 +54,7 @@ export function Login({ onDone }: { onDone: () => void }) {
           </div>
           <div>
             <h1 className="text-2xl font-semibold tracking-tight text-text">Morse</h1>
-            <p className="text-sm text-muted">Sign in with your email</p>
+            <p className="text-sm text-muted">{t("login.subtitle")}</p>
           </div>
         </div>
 
@@ -60,7 +62,7 @@ export function Login({ onDone }: { onDone: () => void }) {
           {step === "email" ? (
             <form onSubmit={sendCode} className="grid gap-4">
               <label className="grid gap-1.5 text-sm text-muted">
-                Email
+                {t("login.email")}
                 <input
                   type="email"
                   required
@@ -77,16 +79,16 @@ export function Login({ onDone }: { onDone: () => void }) {
                 disabled={busy}
                 className="rounded-lg bg-accent px-4 py-2.5 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50"
               >
-                {busy ? "Sending…" : "Request code"}
+                {busy ? t("login.sending") : t("login.requestCode")}
               </button>
             </form>
           ) : (
             <form onSubmit={verify} className="grid gap-4">
               <p className="text-sm text-muted">
-                Code sent to <span className="text-text">{email}</span>
+                {t("login.codeSentTo")} <span className="text-text">{email}</span>
               </p>
               <label className="grid gap-1.5 text-sm text-muted">
-                Verification code
+                {t("login.verificationCode")}
                 <input
                   required
                   autoFocus
@@ -105,14 +107,14 @@ export function Login({ onDone }: { onDone: () => void }) {
                   onClick={() => setStep("email")}
                   className="text-sm text-muted transition hover:text-text"
                 >
-                  Back
+                  {t("login.back")}
                 </button>
                 <button
                   type="submit"
                   disabled={busy || code.length < 4}
                   className="ml-auto rounded-lg bg-accent px-4 py-2.5 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50"
                 >
-                  {busy ? "Verifying…" : "Sign in"}
+                  {busy ? t("login.verifying") : t("login.signIn")}
                 </button>
               </div>
             </form>

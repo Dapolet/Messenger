@@ -151,6 +151,9 @@ type ChatListRow struct {
 	LastMsgCreatedAt   *time.Time
 	LastMsgDeletedAt   *time.Time
 
+	Draft         string
+	DraftUpdatedAt *time.Time
+
 	PeerID          *string
 	PeerUsername    *string
 	PeerDisplayName *string
@@ -162,6 +165,7 @@ const chatListQuery = `
 	select
 		c.id::text, c.kind, c.title, c.last_seq, c.last_message_at,
 		cm.last_read_seq, cm.last_delivered_seq, cm.is_pinned, cm.is_archived, cm.muted_until,
+		cm.draft, cm.draft_updated_at,
 		l.id::text, l.seq, l.sender_id::text, l.client_message_id::text, l.kind, l.content, l.created_at, l.deleted_at,
 		u.id::text, u.username::text, u.display_name, u.bio, u.avatar_file_id::text
 	from conversation_members cm
@@ -193,6 +197,7 @@ func scanChatListRows(rows pgx.Rows) ([]ChatListRow, error) {
 		var lastCreatedAt, lastDeletedAt *time.Time
 		err := rows.Scan(&r.ID, &r.Kind, &r.Title, &r.LastSeq, &r.LastMessageAt,
 			&r.LastReadSeq, &r.LastDeliveredSeq, &r.IsPinned, &r.IsArchived, &r.MutedUntil,
+			&r.Draft, &r.DraftUpdatedAt,
 			&lastID, &lastSeq, &lastSenderID, &lastClientMsgID, &lastKind, &lastContent, &lastCreatedAt, &lastDeletedAt,
 			&r.PeerID, &r.PeerUsername, &r.PeerDisplayName, &r.PeerBio, &r.PeerAvatar)
 		if err != nil {
@@ -259,6 +264,15 @@ func (db *DB) MuteChat(ctx context.Context, userID, chatID string, until *time.T
 	_, err := db.Pool.Exec(ctx, `
 		update conversation_members set muted_until = $3
 		where conversation_id = $1::uuid and user_id = $2::uuid`, chatID, userID, until)
+	return err
+}
+
+// SetDraft stores the caller's draft for a conversation. Empty text clears it.
+func (db *DB) SetDraft(ctx context.Context, userID, chatID, draft string) error {
+	_, err := db.Pool.Exec(ctx, `
+		update conversation_members
+		set draft = $3, draft_updated_at = now()
+		where conversation_id = $1::uuid and user_id = $2::uuid`, chatID, userID, draft)
 	return err
 }
 

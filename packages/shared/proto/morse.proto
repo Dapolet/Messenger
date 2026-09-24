@@ -35,6 +35,10 @@ message ClientEnvelope {
     // per conversation, so the server can tell it what it missed.
     SyncQuery sync_query = 11;
     ReactMessage react_message = 12;
+    // Re-publish an existing message into another conversation. The source is
+    // resolved server-side so the copy is authoritative and gets a
+    // forwarded_from marker.
+    ForwardMessage forward_message = 13;
   }
 }
 
@@ -58,6 +62,8 @@ message ServerEnvelope {
     SyncGap sync_gap = 13;
     ServerError error = 14;
     MessageReacted message_reacted = 15;
+    // Broad or withdrawn (message_id cleared) pin event for a conversation.
+    MessagePinned message_pinned = 16;
   }
 }
 
@@ -108,6 +114,22 @@ message ReactMessage {
   string message_id = 2;
   string emoji = 3;
   bool remove = 4;
+}
+
+// Re-publish an existing message into another conversation. The server copies
+// the source message's kind + content and attaches a forwarded_from marker
+// pointing back at the original. Set client_message_id to make the forward
+// idempotent (like SendMessage).
+message ForwardMessage {
+  // Target conversation the copy lands in.
+  string conversation_id = 1;
+  // Client-generated UUID used as an idempotency key for retries.
+  string client_message_id = 2;
+  // Where the original message lives.
+  string source_conversation_id = 3;
+  string source_message_id = 4;
+  optional uint64 reply_to_seq = 5;
+  uint64 client_ts = 6;
 }
 
 // The reader has opened the conversation and all messages up to seq are read.
@@ -181,6 +203,17 @@ message MessageReacted {
   string conversation_id = 1;
   string message_id = 2;
   repeated Reaction reactions = 3;
+}
+
+// A conversation's pinned message changed. Broadcast to all channel members
+// when a message is pinned or unpinned. message_id is empty on unpin; message
+// is populated (for the pinned message) when pinning.
+message MessagePinned {
+  string conversation_id = 1;
+  string message_id = 2;
+  string pinned_by = 3;
+  uint64 at = 4;
+  Message message = 5;
 }
 
 // One emoji summary on a message: how many users reacted and — where the
@@ -260,6 +293,19 @@ message Message {
   uint64 created_at = 11;
   // Aggregated emoji reactions (counts; mine per-observer where computed).
   repeated Reaction reactions = 12;
+  // Set when this message is a copy of a message from another conversation.
+  ForwardRef forwarded_from = 13;
+  // Set when the message is the conversation's pinned message.
+  optional uint64 pinned_at = 14;
+  optional string pinned_by = 15;
+}
+
+// Pointer to the original message a forwarded copy was taken from.
+message ForwardRef {
+  string conversation_id = 1;
+  string message_id = 2;
+  uint64 seq = 3;
+  string sender_id = 4;
 }
 
 enum MessageKind {
@@ -291,6 +337,9 @@ message File {
   optional uint32 height = 6;
   string sha256 = 7;
   MediaKind kind = 8;
+  // Self-uploaded preview (small JPEG) the sender linked before the message
+  // was sent. Clients render this first and load the full-res object lazily.
+  optional string thumbnail_file_id = 9;
 }
 
 message MediaContent {

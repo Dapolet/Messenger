@@ -255,7 +255,9 @@ func presenceChanged(uid string, online bool, lastSeenMs int64) *rpc.ServerEnvel
 
 // ---- publishing ----
 
-func (g *Gateway) publishChat(ctx context.Context, chatID string, env *rpc.ServerEnvelope) error {
+// PublishChat fans an envelope out to every member of a conversation. Used by
+// the WS handlers and the REST surface (e.g. pin events) alike.
+func (g *Gateway) PublishChat(ctx context.Context, chatID string, env *rpc.ServerEnvelope) error {
 	return g.publish(ctx, chatChannel(chatID), env)
 }
 

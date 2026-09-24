@@ -76,6 +76,12 @@ export const ChevronLeftIcon = ({ className }: IconProps) => (
   </Svg>
 )
 
+export const ChevronRightIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="m9 18 6-6-6-6" />
+  </Svg>
+)
+
 export const MenuIcon = ({ className }: IconProps) => (
   <Svg className={className}>
     <>
@@ -216,6 +222,12 @@ export const ReplyIcon = ({ className }: IconProps) => (
   </Svg>
 )
 
+export const ForwardIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M4 12h13M13 6l6 6-6 6" />
+  </Svg>
+)
+
 export const ContactsIcon = ({ className }: IconProps) => (
   <Svg className={className}>
     <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
@@ -238,5 +250,38 @@ export const CopyIcon = ({ className }: IconProps) => (
   <Svg className={className}>
     <rect x="9" y="9" width="13" height="13" rx="2" />
     <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </Svg>
+)
+
+export const SunIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2" />
+      <path d="M12 20v2" />
+      <path d="m4.93 4.93 1.41 1.41" />
+      <path d="m17.66 17.66 1.41 1.41" />
+      <path d="M2 12h2" />
+      <path d="M20 12h2" />
+      <path d="m6.34 17.66-1.41 1.41" />
+      <path d="m19.07 4.93-1.41 1.41" />
+    </>
+  </Svg>
+)
+
+export const MoonIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+  </Svg>
+)
+
+export const BellOffIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <>
+      <path d="M18.5 12.5a6.5 6.5 0 0 0 .5-2.5 7 7 0 0 0-5.5-6.8V2.5a1.5 1.5 0 0 0-3 0v.7" />
+      <path d="M6.3 8A6.6 6.6 0 0 0 6 10c0 7-3 9-3 9h13" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+      <path d="m2 2 20 20" />
+    </>
   </Svg>
 )

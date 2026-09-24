@@ -72,12 +72,22 @@ func NewRouter(d *Deps) http.Handler {
 			a.Post("/chats/{id}/pin", h.chatPin)
 			a.Post("/chats/{id}/archive", h.chatArchive)
 			a.Post("/chats/{id}/mute", h.chatMute)
+			a.Put("/chats/{id}/draft", h.chatDraft)
 			a.Get("/chats/{id}/messages", h.chatMessages)
 			a.Get("/chats/{id}/difference", h.chatDifference)
 			a.Get("/chats/{id}/search", h.chatSearch)
+			a.Get("/chats/{id}/pinned", h.chatPinnedMessage)
+			a.Post("/chats/{id}/messages/{messageId}/pin", h.chatMessagePin)
+
+			a.Get("/search/messages", h.messageSearchGlobal)
 
 			a.Post("/files", h.fileUpload)
 			a.Get("/files/{id}", h.fileGet)
+			a.Patch("/files/{id}/thumbnail", h.fileLinkThumbnail)
+			a.Post("/files/upload", h.chunkedUploadInit)
+			a.Put("/files/upload/{uploadId}/parts/{partNumber}", h.chunkedUploadPart)
+			a.Post("/files/upload/{uploadId}/complete", h.chunkedUploadComplete)
+			a.Delete("/files/upload/{uploadId}", h.chunkedUploadAbort)
 		})
 
 		v.Get("/ws", d.Gateway.HandleWS)

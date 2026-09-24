@@ -17,6 +17,78 @@ func device(name, ip string) auth.DeviceInfo {
 	return auth.DeviceInfo{Name: name, Platform: "it", UserAgent: "integration", IP: ip}
 }
 
+// deviceID attaches the installation-scoped id that keyed logins push.
+func deviceID(id string, name, ip string) auth.DeviceInfo {
+	return auth.DeviceInfo{Name: name, Platform: "it", UserAgent: "integration", IP: ip, ID: id}
+}
+
+// TestSameDeviceReusesSession regresses "devices duplicating when logging in
+// from the same device": a repeated login carrying the same device id must
+// rotate the existing active session instead of minting a new row.
+func TestSameDeviceReusesSession(t *testing.T) {
+	ctx := t.Context()
+	env := infra(t)
+
+	dest := "device-" + uuid.NewString()[:8] + "@morse.test"
+	env.issueCode(t, dest)
+	ip := "203.0.113.40"
+
+	first, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, deviceID("d1", "primary", ip))
+	if err != nil {
+		t.Fatalf("VerifyCode (first login): %v", err)
+	}
+	sid1 := env.sessionOf(t, first)
+	if sid1 == "" {
+		t.Fatal("first login returned no session id")
+	}
+
+	env.issueCode(t, dest)
+	second, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, deviceID("d1", "primary", ip))
+	if err != nil {
+		t.Fatalf("VerifyCode (same device, 2nd login): %v", err)
+	}
+	if sid2 := env.sessionOf(t, second); sid2 != sid1 {
+		t.Fatalf("same-device relogin minted a new session: got %q want %q", sid2, sid1)
+	}
+
+	// Reusing the session rotates its verifier: the first login's refresh
+	// token is retired once the 2nd login re-keys the same row.
+	if _, err := env.auth.Refresh(ctx, first.RefreshToken, ip, device("primary", ip)); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Fatalf("reused rotated refresh token: err = %v, want ErrInvalidToken", err)
+	}
+
+	sessions, err := env.auth.ListSessions(ctx, first.User.Id, env.sessionOf(t, second))
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("ListSessions len = %d, want 1 (same device collapsed)", len(sessions))
+	}
+
+	// A different device id still opens a separate session.
+	env.issueCode(t, dest)
+	third, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, deviceID("d2", "laptop", ip))
+	if err != nil {
+		t.Fatalf("VerifyCode (2nd device): %v", err)
+	}
+	sessions, err = env.auth.ListSessions(ctx, first.User.Id, env.sessionOf(t, third))
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 2 {
+		t.Fatalf("ListSessions len = %d, want 2 after second device", len(sessions))
+	}
+}
+
+func (e *testEnv) sessionOf(t *testing.T, res *auth.AuthResult) string {
+	t.Helper()
+	claims, err := e.auth.ParseAccessToken(res.AccessToken)
+	if err != nil {
+		t.Fatalf("ParseAccessToken: %v", err)
+	}
+	return claims.SessionID
+}
+
 func TestVerifyCodeLifecycleAndSessions(t *testing.T) {
 	env := infra(t)
 	dest := "verify-" + uuid.NewString()[:8] + "@morse.test"

@@ -4,8 +4,10 @@ import {
   DeleteMessageSchema,
   DeliveredUpToSchema,
   EditMessageSchema,
+  EntityType,
   File as FileShape,
   FileSchema,
+  ForwardMessageSchema,
   HeartbeatSchema,
   Hello,
   MediaContentSchema,
@@ -32,6 +34,16 @@ export interface AckEvent {
   seq: bigint
 }
 
+/** Markdown/spans the composer derived for a text message. Offsets and
+ *  lengths are UTF-8 byte ranges the server validates against the text. */
+export interface TextEntityInput {
+  type: EntityType
+  offset: number
+  length: number
+  url?: string
+  userId?: string
+}
+
 export interface ServerErrorEvent {
   requestId: string
   code: string
@@ -46,6 +58,13 @@ export interface MorseEvents {
   messageUpdated: { message: Message }
   messageDeleted: { conversationId: string; messageId: string; forEveryone: boolean }
   messageReacted: { conversationId: string; messageId: string; reactions: Message["reactions"] }
+  messagePinned: {
+    conversationId: string
+    messageId: string
+    pinnedBy: string
+    at: bigint
+    message?: Message
+  }
   readReceipt: { conversationId: string; userId: string; seq: bigint; readAt: bigint }
   deliveredReceipt: { conversationId: string; userId: string; seq: bigint }
   typing: { conversationId: string; userId: string; isTyping: boolean }
@@ -111,6 +130,10 @@ export class MorseSocket {
     this.send({ case: "heartbeat", value: create(HeartbeatSchema, {}) })
   }
 
+  isOpen(): boolean {
+    return this.ws !== undefined && this.ws.readyState === WebSocket.OPEN
+  }
+
   syncQuery(lastSeqs: Map<string, bigint>): void {
     this.send({
       case: "syncQuery",
@@ -123,13 +146,14 @@ export class MorseSocket {
     clientMessageId: string,
     text: string,
     replyToSeq?: bigint,
+    entities?: TextEntityInput[],
   ): void {
     this.send({
       case: "sendMessage",
       value: create(SendMessageSchema, {
         conversationId,
         clientMessageId,
-        content: { type: { case: "text", value: { text } } },
+        content: { type: { case: "text", value: { text, entities } } },
         replyToSeq,
         clientTs: BigInt(Date.now()),
       }),
@@ -160,13 +184,18 @@ export class MorseSocket {
     })
   }
 
-  editMessage(conversationId: string, messageId: string, text: string): void {
+  editMessage(
+    conversationId: string,
+    messageId: string,
+    text: string,
+    entities?: TextEntityInput[],
+  ): void {
     this.send({
       case: "editMessage",
       value: create(EditMessageSchema, {
         conversationId,
         messageId,
-        content: { type: { case: "text", value: { text } } },
+        content: { type: { case: "text", value: { text, entities } } },
       }),
     })
   }
@@ -200,6 +229,31 @@ export class MorseSocket {
     this.send({
       case: "reactMessage",
       value: create(ReactMessageSchema, { conversationId, messageId, emoji, remove }),
+    })
+  }
+
+  /**
+   * Copies a message from the source conversation into the target one. The
+   * server answers with an Ack carrying the new message's id/seq; the copy
+   * carries a `forwarded_from` marker pointing back to the original.
+   */
+  forwardMessage(
+    conversationId: string,
+    clientMessageId: string,
+    sourceConversationId: string,
+    sourceMessageId: string,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "forwardMessage",
+      value: create(ForwardMessageSchema, {
+        conversationId,
+        clientMessageId,
+        sourceConversationId,
+        sourceMessageId,
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
     })
   }
 
@@ -275,6 +329,15 @@ export class MorseSocket {
           conversationId: v.conversationId,
           messageId: v.messageId,
           reactions: v.reactions ?? [],
+        })
+        break
+      case "messagePinned":
+        this.emit("messagePinned", {
+          conversationId: v.conversationId,
+          messageId: v.messageId,
+          pinnedBy: v.pinnedBy,
+          at: v.at,
+          message: v.message,
         })
         break
       case "readReceipt":

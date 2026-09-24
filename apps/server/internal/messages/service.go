@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	maxTextLen    = 4096
-	maxCaptionLen = 1024
+	maxTextLen      = 4096
+	maxCaptionLen   = 1024
+	maxTextEntities = 1000
 )
 
 var (
@@ -73,7 +74,85 @@ func (s *Service) Send(ctx context.Context, senderID string, req *rpc.SendMessag
 	var row *store.MessageRow
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		c, r, err := s.db.InsertMessageTx(ctx, tx,
-			req.ConversationId, senderID, req.ClientMessageId, kind, contentBytes, replyPtr)
+			req.ConversationId, senderID, req.ClientMessageId, kind, contentBytes, replyPtr, nil)
+		created, row = c, r
+		return err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if created {
+		s.metrics.MessagesSent.Inc()
+	}
+	return Proto(row), created, nil
+}
+
+// Forward copies an existing message into another conversation. The copy keeps
+// the source's kind and content verbatim and carries a forwarded_from marker
+// pointing back at the original. Like Send, it is idempotent on the client's
+// client_message_id and returns created=false on a retry.
+func (s *Service) Forward(ctx context.Context, senderID string, req *rpc.ForwardMessage) (*rpc.Message, bool, error) {
+	if req.GetConversationId() == "" || req.GetSourceConversationId() == "" {
+		return nil, false, fmt.Errorf("%w: conversation required", ErrInvalid)
+	}
+	if req.GetSourceMessageId() == "" {
+		return nil, false, fmt.Errorf("%w: source message required", ErrInvalid)
+	}
+	if req.ClientMessageId == "" {
+		return nil, false, fmt.Errorf("%w: client_message_id required", ErrInvalid)
+	}
+	if _, err := uuid.Parse(req.ClientMessageId); err != nil {
+		return nil, false, fmt.Errorf("%w: malformed client_message_id", ErrInvalid)
+	}
+	if _, err := uuid.Parse(req.SourceMessageId); err != nil {
+		return nil, false, fmt.Errorf("%w: malformed source_message_id", ErrInvalid)
+	}
+	// The forwarder must be able to read the source (source-chat membership)
+	// and place the copy (target-chat membership).
+
+	ok, err := s.db.IsMember(ctx, senderID, req.SourceConversationId)
+	if err != nil {
+		return nil, false, err
+	}
+	if !ok {
+		return nil, false, ErrNotFound
+	}
+	ok, err = s.db.IsMember(ctx, senderID, req.ConversationId)
+	if err != nil {
+		return nil, false, err
+	}
+	if !ok {
+		return nil, false, ErrNotFound
+	}
+	src, err := s.db.MessageByID(ctx, req.SourceConversationId, req.SourceMessageId)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, false, ErrNotFound
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if src.DeletedAt != nil {
+		return nil, false, ErrNotFound
+	}
+	ref, err := protojson.Marshal(&rpc.ForwardRef{
+		ConversationId: src.ConversationID,
+		MessageId:      src.ID,
+		Seq:            uint64(src.Seq),
+		SenderId:       src.SenderID,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	var replyPtr *int64
+	if req.ReplyToSeq != nil {
+		v := int64(*req.ReplyToSeq)
+		replyPtr = &v
+	}
+	var created bool
+	var row *store.MessageRow
+	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		c, r, err := s.db.InsertMessageTx(ctx, tx,
+			req.ConversationId, senderID, req.ClientMessageId, src.Kind, src.Content, replyPtr, ref)
 		created, row = c, r
 		return err
 	})
@@ -105,6 +184,9 @@ func (s *Service) Edit(ctx context.Context, senderID, chatID, msgID string, newC
 		return nil, err
 	}
 	out := Proto(updated)
+	if err := s.stampIfPinned(ctx, chatID, out); err != nil {
+		return nil, err
+	}
 	if err := s.attachReactions(ctx, chatID, out, senderID); err != nil {
 		return nil, err
 	}
@@ -121,6 +203,11 @@ func (s *Service) DeleteForEveryone(ctx context.Context, senderID, chatID, msgID
 	}
 	row, err := s.db.SoftDeleteMessage(ctx, chatID, msgID)
 	if err != nil {
+		return nil, err
+	}
+	// Deleting the pinned message clears the conversation pin (single-pin
+	// policy). The caller broadcasts the unpin via the MessagePinned event.
+	if _, err := s.db.ClearPinIfMessage(ctx, chatID, msgID); err != nil {
 		return nil, err
 	}
 	return Proto(row), nil
@@ -185,6 +272,9 @@ func (s *Service) React(ctx context.Context, userID, chatID, msgID, emoji string
 		return nil, err
 	}
 	out := Proto(row)
+	if err := s.stampIfPinned(ctx, chatID, out); err != nil {
+		return nil, err
+	}
 	if err := s.attachReactions(ctx, chatID, out, userID); err != nil {
 		return nil, err
 	}
@@ -266,6 +356,29 @@ func (s *Service) Search(ctx context.Context, chatID, query string, beforeSeq in
 	}
 	return out, uint64(watermark), nil
 }
+
+// GlobalSearch runs a cross-chat full-text query for the observer, newest
+// first. Membership gating happens inside the store query. kind restricts to
+// "text", "media" or "file" rows ("" = any); beforeTS/beforeID paginate
+// backwards past the given (created_at, id) cursor. Hits are the same wire
+// Messages as List, carrying their own conversation_id so the client can jump.
+func (s *Service) GlobalSearch(ctx context.Context, query, kind string, beforeTS int64, beforeID string, limit int, observer string) ([]*rpc.Message, error) {
+	if strings.TrimSpace(query) == "" {
+		return nil, ErrInvalid
+	}
+	rows, err := s.db.SearchMessagesGlobal(ctx, observer, query, kind, beforeTS, beforeID, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*rpc.Message, 0, len(rows))
+	for i := range rows {
+		m := Proto(&rows[i])
+		m.Reactions = nil
+		out = append(out, m)
+	}
+	return out, nil
+}
+
 // the row kind ("text", "media", "file"). Media references are resolved
 // through the file resolver so stored metadata is authoritative.
 func (s *Service) resolveContent(ctx context.Context, ownerID string, c *rpc.MessageContent) ([]byte, string, error) {
@@ -360,6 +473,9 @@ func marshalContent(c *rpc.MessageContent) ([]byte, string, error) {
 		if len(text.GetText()) > maxTextLen {
 			return nil, "", fmt.Errorf("%w: text too long", ErrInvalid)
 		}
+		if err := validateTextEntities(text); err != nil {
+			return nil, "", err
+		}
 		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
 			Type: &rpc.MessageContent_Text{Text: text},
 		})
@@ -388,6 +504,34 @@ func marshalContent(c *rpc.MessageContent) ([]byte, string, error) {
 	}
 }
 
+// validateTextEntities checks that every text-formatting entity lies inside the
+// text payload. Offsets and lengths are byte-based (matching the protojson wire
+// form and Go's len()), each span must be non-empty, and only known entity
+// types are accepted.
+func validateTextEntities(text *rpc.TextContent) error {
+	entities := text.GetEntities()
+	if len(entities) > maxTextEntities {
+		return fmt.Errorf("%w: too many entities", ErrInvalid)
+	}
+	n := len(text.GetText())
+	for _, e := range entities {
+		if e == nil {
+			continue
+		}
+		switch e.GetType() {
+		case rpc.EntityType_ENTITY_TYPE_BOLD, rpc.EntityType_ENTITY_TYPE_ITALIC,
+			rpc.EntityType_ENTITY_TYPE_MENTION, rpc.EntityType_ENTITY_TYPE_URL,
+			rpc.EntityType_ENTITY_TYPE_PRE:
+		default:
+			return fmt.Errorf("%w: unknown entity type", ErrInvalid)
+		}
+		if e.GetLength() == 0 || uint64(e.GetOffset())+uint64(e.GetLength()) > uint64(n) {
+			return fmt.Errorf("%w: text entity out of bounds", ErrInvalid)
+		}
+	}
+	return nil
+}
+
 // kindFromRow maps the stored messages.kind to the wire MessageKind. Unknown
 // rows degrade to TEXT so pre-media data keeps rendering as before.
 func kindFromRow(kind string) rpc.MessageKind {
@@ -412,6 +556,15 @@ func (s *Service) attachReactions(ctx context.Context, chatID string, m *rpc.Mes
 	return nil
 }
 
+// listPin loads the conversation's pin once for a list, tolerating "none".
+func listPin(ctx context.Context, db *store.DB, chatID string) (*store.Pin, error) {
+	pin, err := db.PinnedMessage(ctx, chatID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	return pin, err
+}
+
 // toProtoList converts rows to wire form, hydrating reactions for the
 // observer with a single batched query (no N+1).
 func (s *Service) toProtoList(ctx context.Context, chatID string, rows []store.MessageRow, observer string) ([]*rpc.Message, error) {
@@ -423,13 +576,28 @@ func (s *Service) toProtoList(ctx context.Context, chatID string, rows []store.M
 	if err != nil {
 		return nil, err
 	}
+	pin, err := listPin(ctx, s.db, chatID)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]*rpc.Message, 0, len(rows))
 	for i := range rows {
 		m := Proto(&rows[i])
 		m.Reactions = reactionsToProto(reacts[rows[i].ID])
+		if pin != nil && pin.MessageID == rows[i].ID {
+			stampPinned(m, pin)
+		}
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// stampPinned sets the wire pinned_at/pinned_by fields from a pin row.
+func stampPinned(m *rpc.Message, pin *store.Pin) {
+	at := uint64(pin.CreatedAt.UnixMilli())
+	m.PinnedAt = &at
+	by := pin.PinnedBy
+	m.PinnedBy = &by
 }
 
 func reactionsToProto(in []store.Reaction) []*rpc.Reaction {
@@ -472,5 +640,99 @@ func Proto(row *store.MessageRow) *rpc.Message {
 			m.Content = &content
 		}
 	}
+	if len(row.ForwardedFrom) > 0 {
+		var ref rpc.ForwardRef
+		if err := protojson.Unmarshal(row.ForwardedFrom, &ref); err == nil {
+			m.ForwardedFrom = &ref
+		}
+	}
 	return m
+}
+
+// Pin sets the conversation's pinned message. Any member may pin; pinning a
+// new message replaces the previous pin (single-pin policy). The returned
+// message carries the pinned_at/pinned_by stamp.
+func (s *Service) Pin(ctx context.Context, userID, chatID, msgID string) (*rpc.Message, error) {
+	if _, err := uuid.Parse(msgID); err != nil {
+		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
+	}
+	row, err := s.db.MessageByID(ctx, chatID, msgID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.DeletedAt != nil {
+		return nil, ErrNotFound
+	}
+	pin, err := s.db.SetPin(ctx, chatID, msgID, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := Proto(row)
+	stampPinned(out, pin)
+	return out, nil
+}
+
+// Unpin clears the conversation's pinned message.
+func (s *Service) Unpin(ctx context.Context, chatID string) error {
+	return s.db.ClearPin(ctx, chatID)
+}
+
+// IsPinned reports whether msgID is the conversation's current pin. Used by
+// "delete for everyone" to decide whether to broadcast an unpin.
+func (s *Service) IsPinned(ctx context.Context, chatID, msgID string) (bool, error) {
+	pin, err := s.db.PinnedMessage(ctx, chatID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return pin.MessageID == msgID, nil
+}
+
+// Pinned returns the conversation's pinned message plus its stamp, or
+// (nil, false, nil) when nothing is pinned. The observer hydrates per-observer
+// reaction data on the returned message.
+func (s *Service) Pinned(ctx context.Context, observer, chatID string) (*rpc.Message, bool, error) {
+	pin, err := s.db.PinnedMessage(ctx, chatID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	row, err := s.db.MessageByID(ctx, chatID, pin.MessageID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	out := Proto(row)
+	stampPinned(out, pin)
+	if err := s.attachReactions(ctx, chatID, out, observer); err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
+}
+
+// stampIfPinned stamps a single message when it is the chat's current pin.
+func (s *Service) stampIfPinned(ctx context.Context, chatID string, m *rpc.Message) error {
+	if m.GetId() == "" {
+		return nil
+	}
+	pin, err := s.db.PinnedMessage(ctx, chatID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if pin.MessageID == m.GetId() {
+		stampPinned(m, pin)
+	}
+	return nil
 }

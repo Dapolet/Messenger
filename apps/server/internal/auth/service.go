@@ -24,6 +24,7 @@ type DeviceInfo struct {
 	Platform  string
 	UserAgent string
 	IP        string
+	ID        string
 }
 
 type AuthResult struct {
@@ -241,12 +242,46 @@ func (s *AuthService) openSession(ctx context.Context, user *store.User, dev Dev
 		return nil, err
 	}
 	expiresAt := time.Now().Add(s.cfg.RefreshTokenTTL)
+
+	// A stable device id lets a repeated login reuse the device's existing
+	// active session (rotating its verifier in place) instead of minting a
+	// duplicate row. Different device ids still open distinct sessions.
+	if dev.ID != "" {
+		existing, err := s.db.ActiveSessionByDevice(ctx, user.ID, dev.ID)
+		switch {
+		case err == nil:
+			reuse := &store.Session{
+				DeviceName: dev.Name,
+				Platform:   dev.Platform,
+				UserAgent:  dev.UserAgent,
+				IP:         dev.IP,
+			}
+			if err := s.db.ReactivateSession(ctx, existing.ID, lookupHash(token), hash, &expiresAt, *reuse); err != nil {
+				return nil, fmt.Errorf("auth: reuse session: %w", err)
+			}
+			access, exp, err := s.signAccessToken(user.ID, existing.ID)
+			if err != nil {
+				return nil, err
+			}
+			s.cacheSession(ctx, existing.ID, user.ID)
+			return &AuthResult{
+				AccessToken:  access,
+				RefreshToken: token,
+				ExpiresIn:    int64(time.Until(exp).Seconds()),
+				User:         users.ToProto(user, true),
+			}, nil
+		case !errors.Is(err, store.ErrNotFound):
+			return nil, fmt.Errorf("auth: lookup session: %w", err)
+		}
+	}
+
 	sess := &store.Session{
 		UserID:        user.ID,
 		DeviceName:    dev.Name,
 		Platform:      dev.Platform,
 		UserAgent:     dev.UserAgent,
 		IP:            dev.IP,
+		DeviceID:      dev.ID,
 		RefreshLookup: lookupHash(token),
 		RefreshHash:   hash,
 		ExpiresAt:     &expiresAt,
