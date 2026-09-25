@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  coerceDate,
   displayName,
   fmtBytes,
   fmtChatTime,
+  fmtClock,
   fmtLastSeen,
   initials,
+  insertEmojiAtCursor,
   isSelf,
   isToday,
   msgExcerpt,
   msgMedia,
   msgText,
+  pollOf,
   QUICK_REACTIONS,
+  recomputePoll,
   recomputeReactions,
   uuid,
 } from "../ui/helpers"
@@ -95,6 +100,29 @@ describe("ui or helpers", () => {
     expect(fmtChatTime(past)).toMatch(/May|mai|may/)
   })
 
+  it("date helpers survive stale cache values that are not Date instances", () => {
+    // Older builds persisted Date fields as ISO strings; these must not throw.
+    const iso = "2020-05-04T10:00:00.000Z"
+    expect(fmtChatTime(iso as never)).toBe(fmtChatTime(new Date(iso)))
+    expect(fmtClock(iso as never)).toBe(fmtClock(new Date(iso)))
+    expect(isToday(iso as never)).toBe(isToday(new Date(iso)))
+    expect(fmtChatTime("not-a-date" as never)).toBe("")
+    expect(fmtClock("not-a-date" as never)).toBe("")
+    expect(isToday("not-a-date" as never)).toBe(false)
+  })
+
+  it("coerceDate normalizes Dates, ISO strings and epoch values and rejects junk", () => {
+    const d = new Date("2020-05-04T10:00:00.000Z")
+    expect(coerceDate(d)).toBe(d)
+    expect(coerceDate(d.toISOString())).toEqual(d)
+    expect(coerceDate(d.getTime())).toEqual(d)
+    expect(coerceDate(BigInt(d.getTime()))).toEqual(d)
+    expect(coerceDate(new Date("nope"))).toBeUndefined()
+    expect(coerceDate("nope")).toBeUndefined()
+    expect(coerceDate(null)).toBeUndefined()
+    expect(coerceDate(undefined)).toBeUndefined()
+  })
+
   it("fmtLastSeen hides unknown and renders relative gaps", () => {
     expect(fmtLastSeen(0n)).toBe("offline")
     expect(fmtLastSeen(-5n)).toBe("offline")
@@ -113,6 +141,39 @@ describe("ui or helpers", () => {
     const b = uuid()
     expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
     expect(a).not.toBe(b)
+  })
+})
+
+describe("insertEmojiAtCursor", () => {
+  it("inserts at the caret and returns the trailing caret position", () => {
+    const out = insertEmojiAtCursor("hi bob", 3, 3, "😀")
+    expect(out.text).toBe("hi 😀bob")
+    expect(out.caret).toBe(5)
+  })
+
+  it("replaces a selected range", () => {
+    const out = insertEmojiAtCursor("hello", 1, 4, "😀")
+    expect(out.text).toBe("h😀o")
+    expect(out.caret).toBe(3)
+  })
+
+  it("appends when the caret sits at the end", () => {
+    const out = insertEmojiAtCursor("draft", 5, 5, "❤️")
+    expect(out.text).toBe("draft❤️")
+  })
+
+  it("treats a multi-unit emoji as UTF-16 length 2 for the caret", () => {
+    const out = insertEmojiAtCursor("ab", 1, 1, "🎉")
+    expect(out.caret).toBe(3)
+    expect(out.text).toBe("a🎉b")
+  })
+
+  it("clamps out-of-range selections to the string bounds", () => {
+    // -3 → 0, 99 → len: the whole "ab" becomes the selection, so only the
+    // emoji remains.
+    const out = insertEmojiAtCursor("ab", -3, 99, "👍")
+    expect(out.text).toBe("👍")
+    expect(out.caret).toBe(2)
   })
 })
 
@@ -153,5 +214,90 @@ describe("recomputeReactions", () => {
   it("QUICK_REACTIONS is a stable non-empty palette", () => {
     expect(QUICK_REACTIONS.length).toBeGreaterThan(3)
     expect(new Set(QUICK_REACTIONS).size).toBe(QUICK_REACTIONS.length)
+  })
+})
+
+const pollMsg = (poll: unknown) => ({ content: { type: { case: "poll", value: { poll } } } })
+
+const snap = () => ({
+  question: "Tea or coffee?",
+  options: [
+    { text: "Tea", id: 1, votes: 3, mine: false, pct: 75 },
+    { text: "Coffee", id: 2, votes: 1, mine: false, pct: 25 },
+  ],
+  closed: false,
+  anonymous: false,
+  totalVotes: 4n,
+})
+
+describe("pollOf", () => {
+  it("returns the poll payload for poll messages and undefined otherwise", () => {
+    expect(pollOf(pollMsg({ question: "Q", options: [] }) as any)?.question).toBe("Q")
+    expect(pollOf({ content: { type: { case: "text", value: { text: "hi" } } } } as any)).toBeUndefined()
+    expect(pollOf({} as any)).toBeUndefined()
+  })
+})
+
+describe("recomputePoll", () => {
+  it("registers a first vote by bumping its count", () => {
+    const next = recomputePoll(snap(), undefined, 2)
+    expect(next.options.map((o) => o.votes)).toEqual([3, 2])
+    expect(next.options[1]?.mine).toBe(true)
+    expect(next.options[0]?.mine).toBe(false)
+    expect(next.totalVotes).toBe(5n)
+  })
+
+  it("moves a held vote to a new option, dropping the old one on the server", () => {
+    const cur = snap()
+    cur.options[1]!.mine = true
+    const next = recomputePoll(cur, 2, 1)
+    expect(next.options.map((o) => o.votes)).toEqual([4, 0])
+    expect(next.options[0]?.mine).toBe(true)
+    expect(next.options[1]?.mine).toBe(false)
+    expect(next.totalVotes).toBe(4n)
+  })
+
+  it("withdraws the held vote", () => {
+    expect(recomputePoll(snap(), 1, undefined).options.map((o) => o.votes)).toEqual([2, 1])
+    expect(recomputePoll(snap(), 1, undefined).totalVotes).toBe(3n)
+  })
+
+  it("keeps one vote per user when tapping the same option again", () => {
+    const next = recomputePoll(snap(), 1, 1)
+    expect(next.options[1]?.votes).toBe(1)
+    expect(next.totalVotes).toBe(4n)
+  })
+
+  it("computes integer floor percentages like the server", () => {
+    const cur = {
+      question: "Q",
+      options: [{ text: "a", id: 1, votes: 1, mine: false }, { text: "b", id: 2, votes: 1, mine: false }],
+      closed: false,
+      anonymous: true,
+      totalVotes: 2n,
+    }
+    const next = recomputePoll(cur, undefined, 1)
+    expect(next.options[0]?.pct).toBe(66)
+    expect(next.options[1]?.pct).toBe(33)
+    expect(next.anonymous).toBe(true)
+  })
+})
+
+describe("msgExcerpt for rich kinds", () => {
+  it("labels voice, sticker, location, contact, and poll", () => {
+    expect(
+      msgExcerpt({ content: { type: { case: "voice", value: { durationMs: 5000 } } } } as any),
+    ).toBe("Voice message")
+    expect(
+      msgExcerpt({ content: { type: { case: "sticker", value: { emoji: "❤️" } } } } as any),
+    ).toBe("Sticker")
+    expect(
+      msgExcerpt({ content: { type: { case: "location", value: {} } } } as any),
+    ).toBe("📍 Location")
+    expect(
+      msgExcerpt({ content: { type: { case: "contact", value: { userId: "u1" } } } } as any),
+    ).toBe("Contact")
+    expect(msgExcerpt(pollMsg({ question: "Tea or coffee?" }) as any)).toBe("Tea or coffee?")
+    expect(msgExcerpt(pollMsg({}) as any)).toBe("Poll")
   })
 })

@@ -204,6 +204,19 @@ func (h *Handlers) revokeSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// logout removes the caller's own current session (device). It is the
+// server-side counterpart to the client's sign-out so the session does not
+// linger in the device list. Live sockets bound to it are closed.
+func (h *Handlers) logout(w http.ResponseWriter, r *http.Request) {
+	sid := h.sessionID(r)
+	if _, err := h.deps.Auth.Logout(r.Context(), h.userID(r), sid); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to log out")
+		return
+	}
+	h.deps.Gateway.RevokeSession(r.Context(), sid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // ---------------------------------------------------------------------------
 // users
 
@@ -415,6 +428,14 @@ func (h *Handlers) chatMute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (h *Handlers) chatDelete(w http.ResponseWriter, r *http.Request) {
+	if err := h.deps.Chats.Delete(r.Context(), h.userID(r), chi.URLParam(r, "id")); err != nil {
+		h.chatErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // chatDraft persists the caller's per-chat draft ("PUT /chats/{id}/draft").
 func (h *Handlers) chatDraft(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -523,7 +544,11 @@ func messagesJSON(msgs []*rpc.Message, watermark uint64) map[string]any {
 
 // searchKinds maps the client's filter chips onto the stored messages.kind
 // column. "" means "no filter". Unknown values make the handler 400.
-var searchKinds = map[string]string{"": "", "text": "text", "media": "media", "file": "file"}
+var searchKinds = map[string]string{
+	"": "", "text": "text", "media": "media", "file": "file",
+	"voice": "voice", "sticker": "sticker", "location": "location",
+	"contact": "contact", "poll": "poll",
+}
 
 // messageSearchGlobal runs a membership-gated full-text query across every
 // conversation the caller belongs to, newest first. Optional kind narrows to
@@ -538,7 +563,7 @@ func (h *Handlers) messageSearchGlobal(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := r.URL.Query().Get("kind")
 	if _, ok := searchKinds[kind]; !ok {
-		writeError(w, http.StatusBadRequest, "kind must be one of text, media, file")
+		writeError(w, http.StatusBadRequest, "kind must be one of text, media, file, voice, sticker, location, contact, poll")
 		return
 	}
 	var beforeTS int64

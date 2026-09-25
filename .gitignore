@@ -3,6 +3,7 @@ dist/
 dist-web/
 dist-electron/
 out/
+out-dist/
 build/
 coverage/
 *.log
@@ -15,4 +16,5 @@ apps/server/tmp/
 *.tsbuildinfo
 docs
 notes.md
+Uni
 

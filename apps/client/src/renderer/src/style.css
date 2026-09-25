@@ -1,16 +1,24 @@
 @import "tailwindcss";
 
 @theme {
-  --color-bg: #0f1117;
-  --color-panel: #161a23;
-  --color-elevated: #1d2331;
-  --color-border: #262d3d;
-  --color-text: #e7eaf0;
-  --color-muted: #8b93a7;
-  --color-accent: #ffb020;
-  --color-accent-ink: #1a1300;
-  --color-teal: #2dd4bf;
-  --color-danger: #ff5c5c;
+  --color-bg: #0d1014;
+  --color-panel: #15181e;
+  --color-elevated: #20252d;
+  --color-border: #303744;
+  --color-text: #f5f3f6;
+  --color-muted: #a6afbd;
+  --color-accent: #f09ab8;
+  --color-accent-ink: #2a1420;
+  --color-accent-strong: #ffb8ce;
+  --color-accent-soft: #3a2430;
+  --color-secondary: #8cccf2;
+  --color-secondary-ink: #102a3a;
+  --color-secondary-strong: #55a9d0;
+  --color-secondary-soft: #1c3443;
+  --color-success: #65d6b5;
+  --color-warning: #f0bd7a;
+  --color-danger: #ff8296;
+  --color-teal: #8cccf2;
   --font-sans:
     -apple-system, "SF Pro Text", "Segoe UI", system-ui, "Helvetica Neue",
     sans-serif;
@@ -22,24 +30,35 @@ body,
   height: 100%;
 }
 
-/* Light theme overrides — data-theme is toggled by the appearance store.
-   Tailwind v4 emits @theme vars on :root; the attribute selector below wins by
-   specificity. --color-accent/base/ink are set inline by appearance.applyAppearance. */
 :root[data-theme="light"] {
-  --color-bg: #f4f6fb;
+  --color-bg: #f7fafe;
   --color-panel: #ffffff;
-  --color-elevated: #eceff6;
-  --color-border: #d8deec;
-  --color-text: #1b2130;
-  --color-muted: #5c667c;
-  --color-teal: #0d9488;
-  --color-danger: #dc2626;
+  --color-elevated: #edf5fc;
+  --color-border: #d6e3f0;
+  --color-text: #202333;
+  --color-muted: #5f6b80;
+  --color-accent: #b94f76;
+  --color-accent-ink: #ffffff;
+  --color-accent-strong: #9f3f63;
+  --color-accent-soft: #f9e5ed;
+  --color-secondary: #2a78a8;
+  --color-secondary-ink: #ffffff;
+  --color-secondary-strong: #1f6691;
+  --color-secondary-soft: #e5f3fb;
+  --color-success: #21866f;
+  --color-warning: #9a641e;
+  --color-danger: #c83d5d;
+  --color-teal: #2a78a8;
 }
 
 body {
   margin: 0;
   color-scheme: dark;
-  background: var(--color-bg);
+  accent-color: var(--color-accent);
+  background:
+    radial-gradient(circle at 8% 0%, color-mix(in srgb, var(--color-accent) 10%, transparent), transparent 32rem),
+    radial-gradient(circle at 100% 100%, color-mix(in srgb, var(--color-secondary) 8%, transparent), transparent 30rem),
+    var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
@@ -53,7 +72,6 @@ body {
   background: color-mix(in srgb, var(--color-accent) 35%, transparent);
 }
 
-/* Custom scrollbars for the desktop shell. */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--color-border) transparent;

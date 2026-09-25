@@ -33,7 +33,7 @@ func (h *Handlers) chunkedUploadInit(w http.ResponseWriter, r *http.Request) {
 	}
 	kind, ok := rpcMediaKind(body.Kind)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "kind must be photo or file")
+		writeError(w, http.StatusBadRequest, "kind must be photo, file, audio or video")
 		return
 	}
 	sess, err := h.deps.Files.InitUpload(r.Context(), h.userID(r), kind, body.Name, body.MIME, body.Size)
@@ -140,6 +140,10 @@ func rpcMediaKind(v string) (rpc.MediaKind, bool) {
 	switch strings.ToLower(v) {
 	case "photo":
 		return rpc.MediaKind_MEDIA_KIND_PHOTO, true
+	case "audio":
+		return rpc.MediaKind_MEDIA_KIND_AUDIO, true
+	case "video":
+		return rpc.MediaKind_MEDIA_KIND_VIDEO, true
 	case "file":
 		return rpc.MediaKind_MEDIA_KIND_FILE, true
 	default:

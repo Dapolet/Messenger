@@ -12,12 +12,14 @@ import {
   type SessionInfo,
 } from "../api"
 import { connStore, session, useStore } from "../stores"
-import { ACCENTS, appearance, appearanceStore, type AccentKey, type Theme } from "../stores"
+import { appearance, appearanceStore, type Theme } from "../stores"
 import * as desktop from "../desktop"
+import * as push from "../push"
 import { useAvatarUrl } from "../hooks"
 import i18n, { LOCALES, changeLocale } from "../i18n"
 import { displayName } from "./helpers"
 import { Avatar } from "./Avatar"
+import { FoldersManager } from "./FoldersManager"
 import * as I from "./icons"
 
 function fmtAgo(iso: string): string {
@@ -79,6 +81,12 @@ export function SettingsView({
   const appearanceState = useStore(appearanceStore)
 
   const [launchAtLogin, setLaunchAtLogin] = useState(false)
+  const [foldersOpen, setFoldersOpen] = useState(false)
+
+  const [pushOn, setPushOn] = useState(false)
+  const [pushAvailable, setPushAvailable] = useState(false)
+  const [pushBusy, setPushBusy] = useState(false)
+  const [pushError, setPushError] = useState<string>()
 
   useEffect(() => {
     if (!desktop.isDesktop()) return
@@ -93,6 +101,30 @@ export function SettingsView({
     void desktop.setLoginItem(!launchAtLogin).then((ok) => {
       if (ok) setLaunchAtLogin(!launchAtLogin)
     })
+  }
+
+  useEffect(() => {
+    if (!push.pushSupported()) return
+    let alive = true
+    void push.pushEnabledByServer().then((enabled) => alive && setPushAvailable(enabled))
+    void push.isPushActive().then((on) => alive && setPushOn(on))
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  async function togglePush(): Promise<void> {
+    setPushBusy(true)
+    setPushError(undefined)
+    try {
+      const next = pushOn ? await push.disablePush() : await push.enablePush()
+      setPushOn(next)
+      if (!next) setPushError(t("settings.pushError"))
+    } catch {
+      setPushError(t("settings.pushError"))
+    } finally {
+      setPushBusy(false)
+    }
   }
 
   useEffect(() => {
@@ -158,14 +190,17 @@ export function SettingsView({
 
   async function revoke(s: SessionInfo): Promise<void> {
     if (revoking) return
+    // The current device is removed by logout, which deletes the session while
+    // the access token is still valid. Revoking it first would leave a revoked
+    // row behind (the delete would 401) and duplicate the device on re-login.
+    if (s.is_current) {
+      onLogout()
+      return
+    }
     setRevoking(s.id)
     setSessError(undefined)
     try {
       await revokeSession(s.id)
-      if (s.is_current) {
-        onLogout()
-        return
-      }
       setSessions((prev) =>
         prev.map((x) => (x.id === s.id ? { ...x, is_revoked: true } : x)),
       )
@@ -327,7 +362,7 @@ export function SettingsView({
           <section className="grid gap-4 border-t border-border pt-4">
             <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.appearance")}</h3>
             <div className="flex items-center gap-1 rounded-xl border border-border bg-bg p-1">
-              {(["dark", "light"] as Theme[]).map((x) => (
+              {(["system", "light", "dark"] as Theme[]).map((x) => (
                 <button
                   key={x}
                   type="button"
@@ -336,29 +371,17 @@ export function SettingsView({
                     appearanceState.theme === x ? "bg-accent text-accent-ink" : "text-muted hover:text-text"
                   }`}
                 >
-                  {x === "dark" ? <I.MoonIcon className="h-4 w-4" /> : <I.SunIcon className="h-4 w-4" />}
-                  {x === "dark" ? t("settings.dark") : t("settings.light")}
+                  {x === "system" ? (
+                    <I.MonitorIcon className="h-4 w-4" />
+                  ) : x === "dark" ? (
+                    <I.MoonIcon className="h-4 w-4" />
+                  ) : (
+                    <I.SunIcon className="h-4 w-4" />
+                  )}
+                  {x === "system" ? t("settings.system") : x === "dark" ? t("settings.dark") : t("settings.light")}
                 </button>
               ))}
             </div>
-            <label className="grid gap-2 text-sm text-muted">
-              {t("settings.accentColor")}
-              <div className="flex flex-wrap items-center gap-2">
-                {(Object.keys(ACCENTS) as AccentKey[]).map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-label={t("settings.accentLabel", { key })}
-                    title={key}
-                    onClick={() => appearance.setAccent(key)}
-                    className={`h-8 w-8 rounded-full border-2 transition hover:scale-105 ${
-                      appearanceState.accent === key ? "border-text ring-2 ring-accent" : "border-transparent"
-                    }`}
-                    style={{ background: ACCENTS[key].value }}
-                  />
-                ))}
-              </div>
-            </label>
           </section>
 
           <section className="grid gap-3 border-t border-border pt-4">
@@ -381,6 +404,49 @@ export function SettingsView({
               ))}
             </div>
           </section>
+
+          <section className="grid gap-3 border-t border-border pt-4">
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("folders.section")}</h3>
+            <p className="text-sm text-muted">{t("folders.sectionHint")}</p>
+            <div>
+              <button
+                type="button"
+                onClick={() => setFoldersOpen(true)}
+                className="rounded-lg border border-border px-3 py-2 text-sm font-medium text-text transition hover:bg-elevated"
+              >
+                {t("folders.manage")}
+              </button>
+            </div>
+          </section>
+
+          {push.pushSupported() && (
+            <section className="grid gap-3 border-t border-border pt-4">
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">
+                {t("settings.notifications")}
+              </h3>
+              <label className="flex items-center justify-between gap-3">
+                <span className="text-sm text-text">{t("settings.pushNotifications")}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pushOn}
+                  disabled={pushBusy || !pushAvailable}
+                  onClick={() => void togglePush()}
+                  className={`relative h-6 w-11 rounded-full transition disabled:opacity-50 ${
+                    pushOn ? "bg-accent" : "bg-elevated"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-text shadow transition ${
+                      pushOn ? "left-[22px]" : "left-0.5"
+                    }`}
+                  />
+                </button>
+              </label>
+              {!pushAvailable && <p className="text-xs text-muted">{t("settings.pushUnavailable")}</p>}
+              {pushError && <p className="text-sm text-danger">{pushError}</p>}
+            </section>
+          )}
 
           {desktop.isDesktop() && (
             <section className="grid gap-3 border-t border-border pt-4">
@@ -465,9 +531,9 @@ export function SettingsView({
             <span
               className={`inline-block h-2 w-2 rounded-full ${
                 conn.phase === "online"
-                  ? "bg-emerald-500"
+                  ? "bg-success"
                   : conn.phase === "connecting"
-                    ? "bg-amber-400 animate-pulse"
+                    ? "bg-warning animate-pulse"
                     : "bg-danger"
               }`}
             />
@@ -492,6 +558,7 @@ export function SettingsView({
           </div>
         </form>
       </div>
+      {foldersOpen && <FoldersManager onClose={() => setFoldersOpen(false)} />}
     </section>
   )
 }

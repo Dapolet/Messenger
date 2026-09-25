@@ -15,8 +15,10 @@ import (
 	"morse/server/internal/chats"
 	"morse/server/internal/config"
 	"morse/server/internal/files"
+	"morse/server/internal/folders"
 	"morse/server/internal/messages"
 	"morse/server/internal/observability"
+	"morse/server/internal/push"
 	"morse/server/internal/store"
 	"morse/server/internal/users"
 	"morse/server/internal/wsgateway"
@@ -33,7 +35,9 @@ type Deps struct {
 	Chats    *chats.Service
 	Messages *messages.Service
 	Files    *files.Service
+	Folders  *folders.Service
 	Gateway  *wsgateway.Gateway
+	Push     *push.Service
 }
 
 // NewRouter assembles the chi router with security/observability middleware.
@@ -56,6 +60,7 @@ func NewRouter(d *Deps) http.Handler {
 		v.Post("/auth/request-code", h.requestCode)
 		v.Post("/auth/verify-code", h.verifyCode)
 		v.Post("/auth/refresh", h.refresh)
+		v.Get("/push/key", h.pushKey)
 
 		v.Group(func(a chi.Router) {
 			a.Use(h.requireAuth)
@@ -66,12 +71,14 @@ func NewRouter(d *Deps) http.Handler {
 			a.Get("/users/{id}", h.userGet)
 			a.Get("/auth/sessions", h.listSessions)
 			a.Post("/auth/sessions/{id}/revoke", h.revokeSession)
+			a.Post("/auth/logout", h.logout)
 
 			a.Post("/chats/direct", h.chatDirect)
 			a.Get("/chats", h.chatList)
 			a.Post("/chats/{id}/pin", h.chatPin)
 			a.Post("/chats/{id}/archive", h.chatArchive)
 			a.Post("/chats/{id}/mute", h.chatMute)
+			a.Delete("/chats/{id}", h.chatDelete)
 			a.Put("/chats/{id}/draft", h.chatDraft)
 			a.Get("/chats/{id}/messages", h.chatMessages)
 			a.Get("/chats/{id}/difference", h.chatDifference)
@@ -81,6 +88,12 @@ func NewRouter(d *Deps) http.Handler {
 
 			a.Get("/search/messages", h.messageSearchGlobal)
 
+			a.Get("/folders", h.foldersList)
+			a.Post("/folders", h.foldersCreate)
+			a.Put("/folders/order", h.foldersReorder)
+			a.Patch("/folders/{id}", h.foldersUpdate)
+			a.Delete("/folders/{id}", h.foldersDelete)
+
 			a.Post("/files", h.fileUpload)
 			a.Get("/files/{id}", h.fileGet)
 			a.Patch("/files/{id}/thumbnail", h.fileLinkThumbnail)
@@ -88,6 +101,9 @@ func NewRouter(d *Deps) http.Handler {
 			a.Put("/files/upload/{uploadId}/parts/{partNumber}", h.chunkedUploadPart)
 			a.Post("/files/upload/{uploadId}/complete", h.chunkedUploadComplete)
 			a.Delete("/files/upload/{uploadId}", h.chunkedUploadAbort)
+
+			a.Post("/push/subscribe", h.pushSubscribe)
+			a.Post("/push/unsubscribe", h.pushUnsubscribe)
 		})
 
 		v.Get("/ws", d.Gateway.HandleWS)
@@ -131,7 +147,7 @@ func devCORS(cfg *config.Config) func(http.Handler) http.Handler {
 				if origin != "" {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 					w.Header().Set("Access-Control-Allow-Credentials", "true")
-					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 					w.Header().Set("Access-Control-Max-Age", "3600")
 					if r.Method == http.MethodOptions {

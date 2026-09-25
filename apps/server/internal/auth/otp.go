@@ -34,6 +34,18 @@ func generateCode() (string, error) {
 	return string(digits[:]), nil
 }
 
+func IsValidCode(code string) bool {
+	if len(code) != 6 {
+		return false
+	}
+	for _, r := range code {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // codeHMAC fingerprints a code so only the digest is persisted.
 func (s *AuthService) codeHMAC(code string) string {
 	mac := hmac.New(sha256.New, []byte(s.cfg.OTPHMACSecret))

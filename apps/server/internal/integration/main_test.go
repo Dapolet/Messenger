@@ -29,6 +29,7 @@ import (
 	"morse/server/internal/chats"
 	"morse/server/internal/config"
 	"morse/server/internal/files"
+	"morse/server/internal/folders"
 	"morse/server/internal/messages"
 	"morse/server/internal/observability"
 	"morse/server/internal/presence"
@@ -67,6 +68,7 @@ type testEnv struct {
 	typing   *typing.Service
 	chats    *chats.Service
 	messages *messages.Service
+	folders  *folders.Service
 	auth     *auth.AuthService
 
 	// files is non-nil only when MinIO is reachable; media tests gate on it.
@@ -137,6 +139,7 @@ func setup() *testEnv {
 		typing:   typing.New(rdb),
 		chats:    chats.New(db, usersSvc, presenceSvc),
 		messages: messages.New(db, metrics, medres),
+		folders:  folders.New(db),
 		auth: auth.New(db, rdb, &config.Config{
 			AppEnv:          "test",
 			JWTSecret:       []byte(testJWTSecret),

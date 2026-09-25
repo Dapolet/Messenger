@@ -237,6 +237,61 @@ export const ContactsIcon = ({ className }: IconProps) => (
   </Svg>
 )
 
+export const MicIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+    <line x1="12" y1="19" x2="12" y2="22" />
+  </Svg>
+)
+
+export const MapPinIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+    <circle cx="12" cy="10" r="3" />
+  </Svg>
+)
+
+export const PollIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <line x1="18" y1="20" x2="18" y2="10" />
+    <line x1="12" y1="20" x2="12" y2="4" />
+    <line x1="6" y1="20" x2="6" y2="14" />
+  </Svg>
+)
+
+export const StickerIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M15 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6.5" />
+    <path d="M15 3a3 3 0 0 1 3 3v6" />
+    <path d="M21 12v6a3 3 0 0 1-3 3h-1" />
+    <path d="M9 9h.01" />
+    <path d="M13 9h.01" />
+  </Svg>
+)
+
+export const PersonIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <circle cx="12" cy="8" r="4" />
+    <path d="M5.5 21a6.5 6.5 0 0 1 13 0" />
+  </Svg>
+)
+
+export const ImageIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <circle cx="9" cy="9" r="2" />
+    <path d="m21 15-3.5-3.5a2 2 0 0 0-2.8 0L6 20" />
+  </Svg>
+)
+
+export const FileIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+    <path d="M14 2v6h6" />
+  </Svg>
+)
+
 export const SmileIcon = ({ className }: IconProps) => (
   <Svg className={className}>
     <circle cx="12" cy="12" r="10" />
@@ -246,10 +301,42 @@ export const SmileIcon = ({ className }: IconProps) => (
   </Svg>
 )
 
+export const PlayIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <polygon points="6 3 20 12 6 21 6 3" fill="currentColor" stroke="none" />
+  </Svg>
+)
+
+export const PauseIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
+    <rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
+  </Svg>
+)
+
 export const CopyIcon = ({ className }: IconProps) => (
   <Svg className={className}>
     <rect x="9" y="9" width="13" height="13" rx="2" />
     <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </Svg>
+)
+
+export const SakuraBonsaiLogo = ({ className }: IconProps) => (
+  <img
+    src="/sakura-bonsai.svg"
+    alt=""
+    aria-hidden="true"
+    className={base(className)}
+  />
+)
+
+export const MonitorIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <>
+      <rect x="3" y="4" width="18" height="13" rx="2" />
+      <path d="M8 21h8" />
+      <path d="M12 17v4" />
+    </>
   </Svg>
 )
 
@@ -283,5 +370,11 @@ export const BellOffIcon = ({ className }: IconProps) => (
       <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
       <path d="m2 2 20 20" />
     </>
+  </Svg>
+)
+
+export const PlusIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M12 5v14M5 12h14" />
   </Svg>
 )

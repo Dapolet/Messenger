@@ -137,3 +137,38 @@ func TestGetOrCreateDirectIsStable(t *testing.T) {
 		t.Fatalf("second GetOrCreateDirect = created %v id %s vs %s, err %v", created2, c2.ID, c1.ID, err)
 	}
 }
+
+func TestDeleteChatForEveryone(t *testing.T) {
+	env := infra(t)
+	a, b, c := env.newUser(t), env.newUser(t), env.newUser(t)
+	ab := env.newDirect(t, a, b)
+	env.sendN(t, ab, a.ID, 2)
+
+	// A non-member cannot delete the conversation.
+	if err := env.chats.Delete(ctx, c.ID, ab); err == nil {
+		t.Fatal("Delete by non-member: want error, got nil")
+	}
+
+	// A member deletes it for everyone.
+	if err := env.chats.Delete(ctx, a.ID, ab); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	// The conversation is gone from both members' chat lists.
+	for name, id := range map[string]string{"A": a.ID, "B": b.ID} {
+		list, err := env.chats.List(ctx, id)
+		if err != nil {
+			t.Fatalf("List(%s): %v", name, err)
+		}
+		for _, dto := range list {
+			if dto.ID == ab {
+				t.Fatalf("%s still lists deleted chat %s", name, ab)
+			}
+		}
+	}
+
+	// Messages were removed by cascade; re-deleting is a not-found.
+	if err := env.chats.Delete(ctx, b.ID, ab); err == nil {
+		t.Fatal("second Delete: want error, got nil")
+	}
+}

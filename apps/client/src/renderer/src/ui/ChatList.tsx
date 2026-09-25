@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { User } from "@morse/shared"
-import { chats, chatsStore, connStore, presenceStore, typingStore, useStore } from "../stores"
+import { chats, chatsStore, connStore, folders, foldersStore, presenceStore, typingStore, useStore } from "../stores"
 import * as realtime from "../realtime"
-import { displayName, fmtChatTime, msgExcerpt } from "./helpers"
+import { coerceDate, displayName, fmtChatTime, folderMatches, msgExcerpt } from "./helpers"
 import { useAvatarUrl } from "../hooks"
 import { Avatar } from "./Avatar"
 import * as I from "./icons"
@@ -26,11 +26,12 @@ function matchChat(chat: ChatItem, q: string): boolean {
   return hay.includes(q)
 }
 
-const MUTE_DURATIONS: { key: "hour" | "eightHours" | "day" | "week"; ms: number }[] = [
+const MUTE_DURATIONS: { key: "hour" | "eightHours" | "day" | "week" | "forever"; ms: number }[] = [
   { key: "hour", ms: 3_600_000 },
   { key: "eightHours", ms: 8 * 3_600_000 },
   { key: "day", ms: 24 * 3_600_000 },
   { key: "week", ms: 7 * 24 * 3_600_000 },
+  { key: "forever", ms: 253_402_300_799_000 },
 ]
 
 function ChatRow({
@@ -54,7 +55,21 @@ function ChatRow({
   const unread = Number(chat.unreadCount)
   const [hovered, setHovered] = useState(false)
   const [muteOpen, setMuteOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const draftPreview = chat.draft?.trim()
+
+  async function confirmDelete(): Promise<void> {
+    if (deleting) return
+    setDeleting(true)
+    try {
+      await chats.remove(chat.id)
+    } catch {
+      setDeleteOpen(true)
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   return (
     <div
@@ -62,6 +77,7 @@ function ChatRow({
       onMouseLeave={() => {
         setHovered(false)
         setMuteOpen(false)
+        setDeleteOpen(false)
       }}
       onClick={() => onSelect(chat.id)}
       role="button"
@@ -104,7 +120,7 @@ function ChatRow({
         </div>
       </div>
 
-      {hovered && !muted && (
+      {hovered && (
         <div
           className="absolute right-2 top-1/2 z-20 flex -translate-y-1/2 items-center gap-0.5 rounded-lg border border-border bg-elevated p-0.5 shadow-lg"
           onClick={(e) => e.stopPropagation()}
@@ -120,12 +136,32 @@ function ChatRow({
             <I.PinIcon className="h-3.5 w-3.5" />
           </button>
           <button
-            onClick={() => setMuteOpen((v) => !v)}
-            className="rounded-md p-1.5 text-muted transition hover:bg-elevated hover:text-text"
-            aria-label={t("chats.muteChat")}
-            title={t("chats.mute")}
+            onClick={() => {
+              setDeleteOpen(false)
+              if (muted) {
+                chats.mute(chat.id, undefined)
+              } else {
+                setMuteOpen((v) => !v)
+              }
+            }}
+            className={`rounded-md p-1.5 transition hover:bg-elevated ${
+              muted ? "text-accent" : "text-muted hover:text-text"
+            }`}
+            aria-label={muted ? t("chats.unmuteChat") : t("chats.muteChat")}
+            title={muted ? t("chats.unmute") : t("chats.mute")}
           >
-            <I.BellIcon className="h-3.5 w-3.5" />
+            {muted ? <I.BellOffIcon className="h-3.5 w-3.5" /> : <I.BellIcon className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            onClick={() => {
+              setMuteOpen(false)
+              setDeleteOpen((v) => !v)
+            }}
+            className="rounded-md p-1.5 text-muted transition hover:bg-elevated hover:text-danger"
+            aria-label={t("chats.deleteChat")}
+            title={t("chats.deleteChat")}
+          >
+            <I.TrashIcon className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => chats.archive(chat.id, !chat.isArchived)}
@@ -137,6 +173,31 @@ function ChatRow({
           >
             <I.ArchiveIcon className="h-3.5 w-3.5" />
           </button>
+        </div>
+      )}
+
+      {deleteOpen && (
+        <div
+          className="absolute right-2 top-full z-30 w-56 rounded-xl border border-border bg-elevated p-2.5 shadow-xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <p className="text-xs font-semibold text-text">{t("chats.deleteChatConfirm")}</p>
+          <p className="mt-1 text-[11px] leading-snug text-muted">{t("chats.deleteChatWarning")}</p>
+          <div className="mt-2.5 flex justify-end gap-1.5">
+            <button
+              onClick={() => setDeleteOpen(false)}
+              className="rounded-lg px-2.5 py-1 text-xs text-muted transition hover:bg-bg hover:text-text"
+            >
+              {t("chats.cancel")}
+            </button>
+            <button
+              onClick={() => void confirmDelete()}
+              disabled={deleting}
+              className="rounded-lg bg-danger px-2.5 py-1 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+            >
+              {t("chats.delete")}
+            </button>
+          </div>
         </div>
       )}
 
@@ -183,15 +244,22 @@ export function ChatList({
   focusToken?: number
 }) {
   const { items, loading, error, search, searchQuery } = useStore(chatsStore)
+  const foldersState = useStore(foldersStore)
   const conn = useStore(connStore)
   const selfAvatar = useAvatarUrl(user.avatarFileId)
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchDebounced, setSearchDebounced] = useState("")
+  const [now, setNow] = useState(() => Date.now())
   const debounceRef = useRef<number | undefined>(undefined)
   const searchRef = useRef<HTMLInputElement>(null)
   const { t } = useTranslation()
 
   const searching = searchQuery !== ""
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(id)
+  }, [])
 
   useEffect(() => {
     if (debounceRef.current) window.clearTimeout(debounceRef.current)
@@ -212,9 +280,15 @@ export function ChatList({
   }, [focusToken])
 
   const q = searchQuery.trim().toLowerCase()
+  // Folder membership is recomputed against the live chat list so a folder stays
+  // correct as unread counts change between refetches.
+  const activeFolder = foldersState.items.find((f) => f.id === foldersState.activeId)
   const filtered = items.filter((c) => matchChat(c, q))
-  const activeChats = filtered.filter((c) => !c.isArchived)
-  const archivedChats = filtered.filter((c) => c.isArchived)
+  const folderFiltered = activeFolder
+    ? filtered.filter((c) => folderMatches(c, activeFolder.filter))
+    : filtered
+  const activeChats = folderFiltered.filter((c) => !c.isArchived)
+  const archivedChats = folderFiltered.filter((c) => c.isArchived)
 
   function pickUser(u: User): void {
     setSearchDebounced("")
@@ -228,7 +302,8 @@ export function ChatList({
 
   function renderRows(list: ChatItem[]): React.ReactNode {
     return list.map((chat) => {
-      const isMuted = chat.mutedUntil ? chat.mutedUntil.getTime() > Date.now() : false
+      const mutedUntil = coerceDate(chat.mutedUntil)
+      const isMuted = mutedUntil ? mutedUntil.getTime() > now : false
       return (
         <ChatRow
           key={chat.id}
@@ -251,9 +326,9 @@ export function ChatList({
             <span
               className={`inline-block h-1.5 w-1.5 rounded-full ${
                 conn.phase === "online"
-                  ? "bg-emerald-500"
+                  ? "bg-success"
                   : conn.phase === "connecting"
-                    ? "bg-amber-400 animate-pulse"
+                    ? "bg-warning animate-pulse"
                     : "bg-danger"
               }`}
             />
@@ -328,6 +403,30 @@ export function ChatList({
         )}
       </div>
 
+      {foldersState.items.length > 0 && (
+        <div className="flex gap-1.5 overflow-x-auto border-b border-border px-3 py-2">
+          <button
+            onClick={() => folders.setActive(undefined)}
+            className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition ${
+              activeFolder === undefined ? "bg-accent text-accent-ink" : "bg-elevated text-muted hover:text-text"
+            }`}
+          >
+            {t("folders.all")}
+          </button>
+          {foldersState.items.map((f) => (
+            <button
+              key={f.id}
+              onClick={() => folders.setActive(f.id)}
+              className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition ${
+                activeFolder?.id === f.id ? "bg-accent text-accent-ink" : "bg-elevated text-muted hover:text-text"
+              }`}
+            >
+              {f.name}
+            </button>
+          ))}
+        </div>
+      )}
+
       <nav className="flex-1 overflow-y-auto">
         {loading && items.length === 0 && (
           <p className="px-4 py-6 text-sm text-muted">{t("chats.loading")}</p>
@@ -340,6 +439,9 @@ export function ChatList({
         )}
         {searching && filtered.length === 0 && items.length > 0 && (
           <p className="px-4 py-6 text-sm text-muted">{t("chats.noMatch", { q })}</p>
+        )}
+        {!searching && activeFolder !== undefined && folderFiltered.length === 0 && items.length > 0 && (
+          <div className="px-4 py-6 text-sm text-muted">{t("folders.empty")}</div>
         )}
         {renderRows(activeChats)}
         {!searching && archivedChats.length > 0 && (

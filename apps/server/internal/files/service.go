@@ -68,8 +68,9 @@ type UploadInput struct {
 	// Name is the original filename; it is sanitized to a basename on ingest.
 	Name string
 	MIME string
-	// Kind is MEDIA_KIND_FILE or MEDIA_KIND_PHOTO (rendered inline). When
-	// AutoKind is set, Kind is ignored and derived from the sniffed MIME.
+	// Kind is MEDIA_KIND_FILE, MEDIA_KIND_PHOTO (rendered inline),
+	// MEDIA_KIND_AUDIO or MEDIA_KIND_VIDEO. When AutoKind is set, Kind is
+	// ignored and derived from the sniffed MIME.
 	Kind     rpc.MediaKind
 	AutoKind bool
 	Size     int64
@@ -106,14 +107,22 @@ func (s *Service) Upload(ctx context.Context, ownerID string, in UploadInput) (*
 	}
 	kind := in.Kind
 	if in.AutoKind {
-		if strings.HasPrefix(mime, "image/") {
+		switch {
+		case strings.HasPrefix(mime, "image/"):
 			kind = rpc.MediaKind_MEDIA_KIND_PHOTO
-		} else {
+		case strings.HasPrefix(mime, "audio/"):
+			kind = rpc.MediaKind_MEDIA_KIND_AUDIO
+		default:
 			kind = rpc.MediaKind_MEDIA_KIND_FILE
 		}
 	}
-	if kind != rpc.MediaKind_MEDIA_KIND_PHOTO && kind != rpc.MediaKind_MEDIA_KIND_FILE {
-		return nil, fmt.Errorf("%w: kind must be photo or file", ErrInvalid)
+	switch kind {
+	case rpc.MediaKind_MEDIA_KIND_PHOTO,
+		rpc.MediaKind_MEDIA_KIND_FILE,
+		rpc.MediaKind_MEDIA_KIND_AUDIO,
+		rpc.MediaKind_MEDIA_KIND_VIDEO:
+	default:
+		return nil, fmt.Errorf("%w: kind must be photo, file, audio or video", ErrInvalid)
 	}
 	if in.IsThumb && !strings.HasPrefix(mime, "image/") {
 		return nil, fmt.Errorf("%w: thumbnails must be images", ErrInvalid)
@@ -246,9 +255,14 @@ func ToProto(row *store.FileRow) *rpc.File {
 		Size:   uint64(row.Size),
 		Sha256: row.SHA256,
 	}
-	if row.Kind == store.FileKindPhoto {
+	switch row.Kind {
+	case store.FileKindPhoto:
 		f.Kind = rpc.MediaKind_MEDIA_KIND_PHOTO
-	} else {
+	case store.FileKindAudio:
+		f.Kind = rpc.MediaKind_MEDIA_KIND_AUDIO
+	case store.FileKindVideo:
+		f.Kind = rpc.MediaKind_MEDIA_KIND_VIDEO
+	default:
 		f.Kind = rpc.MediaKind_MEDIA_KIND_FILE
 	}
 	if row.Width != nil {
@@ -266,8 +280,13 @@ func ToProto(row *store.FileRow) *rpc.File {
 }
 
 func storeKind(k rpc.MediaKind) string {
-	if k == rpc.MediaKind_MEDIA_KIND_PHOTO {
+	switch k {
+	case rpc.MediaKind_MEDIA_KIND_PHOTO:
 		return store.FileKindPhoto
+	case rpc.MediaKind_MEDIA_KIND_AUDIO:
+		return store.FileKindAudio
+	case rpc.MediaKind_MEDIA_KIND_VIDEO:
+		return store.FileKindVideo
 	}
 	return store.FileKindFile
 }

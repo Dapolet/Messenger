@@ -1,7 +1,8 @@
 import Dexie from "dexie"
-import type { File as FileShape, Message, User } from "@morse/shared"
+import type { File as FileShape, Message, Poll, User } from "@morse/shared"
 import type { TextEntityInput } from "./morse"
 import type { ChatItem } from "./stores"
+import { coerceDate } from "./ui/helpers"
 
 // offline.ts — Dexie-backed local cache + persistent outbox.
 //
@@ -31,7 +32,7 @@ const SEQ_WIDTH = 16
 export interface OutboxRow {
   clientMessageId: string
   chatId: string
-  kind: "text" | "media" | "forward"
+  kind: "text" | "media" | "forward" | "voice" | "sticker" | "location" | "contact" | "poll"
   text?: string
   file?: FileShape
   caption?: string
@@ -41,6 +42,18 @@ export interface OutboxRow {
   /** Forward rows: where the copy is taken from. */
   sourceChatId?: string
   sourceMessageId?: string
+  /** Voice rows: recorder-measured duration in milliseconds. */
+  durationMs?: number
+  /** Sticker rows: the emoji depicted by the artwork. */
+  emoji?: string
+  /** Location rows: GPS pin + optional label. */
+  latitude?: number
+  longitude?: number
+  locationName?: string
+  /** Contact rows: the shared Morse user. */
+  userId?: string
+  /** Poll rows: question/options/anonymous as composed — server renumbers ids. */
+  poll?: { question: string; options: { text: string; id: number }[]; anonymous: boolean }
   createdAt: bigint
 }
 
@@ -178,7 +191,14 @@ export async function getCachedChats(): Promise<ChatItem[]> {
   if (!d) return []
   try {
     const rows = await d.table<ChatRow>("chats").toArray()
-    return rows.map((r) => toJsonSafe<ChatItem>(r.data))
+    return rows.map((r) => {
+      const item = toJsonSafe<ChatItem>(r.data)
+      return {
+        ...item,
+        lastMessageAt: coerceDate(item.lastMessageAt),
+        mutedUntil: coerceDate(item.mutedUntil),
+      }
+    })
   } catch {
     return []
   }

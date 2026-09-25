@@ -1,20 +1,20 @@
 import { initials } from "./helpers"
 
 const PALETTE = [
-  "bg-amber-600",
-  "bg-teal-600",
-  "bg-indigo-600",
-  "bg-rose-600",
-  "bg-emerald-600",
-  "bg-sky-600",
-  "bg-fuchsia-600",
-  "bg-orange-600",
+  "bg-accent-strong text-accent-ink",
+  "bg-secondary-strong text-secondary-ink",
+  "bg-accent text-accent-ink",
+  "bg-secondary text-secondary-ink",
+  "bg-elevated text-text",
+  "bg-muted text-text",
+  "bg-accent-soft text-accent",
+  "bg-secondary-soft text-secondary",
 ]
 
 function hue(name: string): string {
   let h = 0
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0
-  return PALETTE[h % PALETTE.length] ?? "bg-amber-600"
+  return PALETTE[h % PALETTE.length] ?? "bg-accent-strong text-accent-ink"
 }
 
 export function Avatar({
@@ -50,7 +50,7 @@ export function Avatar({
       {online !== undefined && (
         <span
           className={`absolute bottom-0 right-0 block h-3 w-3 rounded-full ring-2 ring-bg ${
-            online ? "bg-emerald-500" : "bg-muted"
+            online ? "bg-success" : "bg-muted"
           }`}
           aria-label={online ? "online" : "offline"}
         />

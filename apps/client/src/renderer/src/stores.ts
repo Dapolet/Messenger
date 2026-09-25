@@ -1,19 +1,31 @@
 import { create } from "@bufbuild/protobuf"
 import { useSyncExternalStore } from "react"
 import {
+  ContactContentSchema,
   EntityType,
   File as FileShape,
+  LocationContentSchema,
   MediaContentSchema,
   MediaKind,
+  MessageContent as MessageContentShape,
+  MessageContentSchema,
   MessageKind,
   MessageSchema,
   Message as MessageShape,
+  Poll as PollShape,
+  PollContentSchema,
+  PollOptionSchema,
+  PollSchema,
   ReactionSchema,
+  StickerContentSchema,
   User,
+  VoiceContentSchema,
 } from "@morse/shared"
 import * as api from "./api"
 import * as cache from "./offline"
+import { unsubscribePushLocal } from "./push"
 import type { TextEntityInput } from "./morse"
+import { msgExcerpt, type PollSnapshot } from "./ui/helpers"
 
 // Tiny external-store primitives shared by the whole UI. Stores are plain
 // singletons mutated through actions; components subscribe with useStore().
@@ -79,8 +91,19 @@ export const session = {
     return user
   },
   logout(): void {
+    // Remove this device's session server-side (best effort) so it stops
+    // showing in the device list; local state below is cleared regardless.
+    api.logoutSession()
     api.clearTokens()
+    void unsubscribePushLocal()
     sessionStore.set({ phase: "anon" })
+    // Drop per-account in-memory state so a different user signing in never
+    // sees the previous account's chats, folders, messages, or presence.
+    chatsStore.set({ items: [], loaded: false, loading: false, search: [], searching: false, searchQuery: "" })
+    foldersStore.set({ items: [], activeId: undefined, loaded: false, loading: false, error: undefined, saving: false })
+    conversation.clear()
+    presenceStore.set({ map: {} })
+    typingStore.set({ map: {} })
     void cache.clearCache()
   },
   patch(user: User): void {
@@ -191,6 +214,19 @@ export const chats = {
     chatsStore.set({ ...cur, items: sortChats(items) })
     persistChats()
   },
+  async remove(id: string): Promise<void> {
+    const cur = chatsStore.get()
+    const prev = cur.items
+    chatsStore.set({ ...cur, items: cur.items.filter((i) => i.id !== id) })
+    persistChats()
+    try {
+      await api.deleteChat(id)
+    } catch (err) {
+      chatsStore.set({ ...chatsStore.get(), items: prev })
+      persistChats()
+      throw err
+    }
+  },
   onIncoming(chatId: string, msg: MessageShape, active: boolean): void {
     const cur = chatsStore.get()
     const items = cur.items.map((i) => {
@@ -297,6 +333,128 @@ export const chats = {
 }
 
 // ---------------------------------------------------------------------------
+// folders
+// ---------------------------------------------------------------------------
+
+export type FolderItem = api.FolderDTO
+export type FolderFilter = api.FolderFilterDTO
+
+interface FoldersState {
+  items: FolderItem[]
+  activeId: string | undefined
+  loaded: boolean
+  loading: boolean
+  error?: string
+  saving: boolean
+}
+
+export const foldersStore = createStore<FoldersState>({
+  items: [],
+  activeId: undefined,
+  loaded: false,
+  loading: false,
+  error: undefined,
+  saving: false,
+})
+
+export function emptyFolderFilter(): FolderFilter {
+  return { include_chat_ids: [], exclude_chat_ids: [], unread_only: false }
+}
+
+export const folders = {
+  async load(): Promise<void> {
+    foldersStore.set({ ...foldersStore.get(), loading: true, error: undefined })
+    try {
+      const items = (await api.listFolders()).sort((a, b) => a.position - b.position)
+      const cur = foldersStore.get()
+      // Drop a now-deleted active folder so the tab bar falls back to "All".
+      const activeId = items.some((f) => f.id === cur.activeId) ? cur.activeId : undefined
+      foldersStore.set({ ...cur, items, activeId, loaded: true, loading: false })
+    } catch (err) {
+      foldersStore.set({
+        ...foldersStore.get(),
+        loading: false,
+        error: err instanceof Error ? err.message : "failed to load folders",
+      })
+    }
+  },
+  setActive(id: string | undefined): void {
+    foldersStore.set({ ...foldersStore.get(), activeId: id })
+  },
+  /** Apply a server-confirmed folder (create/update) into the tab-bar order. */
+  apply(folder: FolderItem): void {
+    const cur = foldersStore.get()
+    const items = cur.items.some((f) => f.id === folder.id)
+      ? cur.items.map((f) => (f.id === folder.id ? folder : f))
+      : [...cur.items, folder]
+    items.sort((a, b) => a.position - b.position)
+    foldersStore.set({ ...cur, items })
+  },
+  remove(id: string): void {
+    const cur = foldersStore.get()
+    foldersStore.set({
+      ...cur,
+      items: cur.items.filter((f) => f.id !== id),
+      activeId: cur.activeId === id ? undefined : cur.activeId,
+    })
+  },
+  async create(name: string, filter: FolderFilter): Promise<FolderItem | undefined> {
+    foldersStore.set({ ...foldersStore.get(), saving: true })
+    try {
+      const created = await api.createFolder(name, filter)
+      folders.apply(created)
+      return created
+    } catch {
+      return undefined
+    } finally {
+      foldersStore.set({ ...foldersStore.get(), saving: false })
+    }
+  },
+  async update(id: string, patch: { name?: string; filter?: FolderFilter }): Promise<boolean> {
+    foldersStore.set({ ...foldersStore.get(), saving: true })
+    try {
+      const updated = await api.updateFolder(id, patch)
+      folders.apply(updated)
+      return true
+    } catch {
+      return false
+    } finally {
+      foldersStore.set({ ...foldersStore.get(), saving: false })
+    }
+  },
+  async removeRemote(id: string): Promise<boolean> {
+    try {
+      await api.deleteFolder(id)
+      folders.remove(id)
+      return true
+    } catch {
+      return false
+    }
+  },
+  async reorder(folderIds: string[]): Promise<boolean> {
+    const prev = foldersStore.get().items
+    // Optimistic: mirror the requested order immediately, roll back on failure.
+    const byId = new Map(prev.map((f) => [f.id, f]))
+    const reordered = folderIds
+      .map((id, i) => {
+        const f = byId.get(id)
+        return f ? { ...f, position: i } : undefined
+      })
+      .filter((f): f is FolderItem => Boolean(f))
+    if (reordered.length === prev.length) {
+      foldersStore.set({ ...foldersStore.get(), items: reordered })
+    }
+    try {
+      await api.reorderFolders(folderIds)
+      return true
+    } catch {
+      foldersStore.set({ ...foldersStore.get(), items: prev })
+      return false
+    }
+  },
+}
+
+// ---------------------------------------------------------------------------
 // conversation (active chat message list)
 // ---------------------------------------------------------------------------
 
@@ -345,6 +503,12 @@ export const messagesStore = createStore<MessagesState>({
 // comes from the server on page fetch.
 const myReactions = new Map<string, string>()
 
+// Client-local record of the poll option this user holds per message, used to
+// stamp `mine` back onto mine-cleared broadcasts (mirroring myReactions).
+// 0 means the user has no vote; polls are re-fetch-authoritative on device
+// reload and for anonymous polls mine is never rendered.
+const myPollVotes = new Map<string, number>()
+
 let orderCounter = 0
 
 function sortMessages(items: ViewMessage[]): ViewMessage[] {
@@ -363,10 +527,9 @@ function bigIntMin(a: bigint, b: bigint): bigint {
 }
 
 function forwardedTextOf(m: MessageShape): string {
-  const content = m.content
-  if (content?.type.case === "text") return content.type.value?.text ?? ""
-  if (content?.type.case === "media") return content.type.value?.caption ?? ""
-  return ""
+  // Optimistic forward copies are plain text until the server ack replaces
+  // them with the authoritative content; the excerpt stands in for any kind.
+  return msgExcerpt(m)
 }
 
 export const conversation = {
@@ -676,6 +839,153 @@ export const conversation = {
       createdAt,
     })
   },
+  enqueueVoice(
+    file: FileShape,
+    durationMs: number,
+    clientMessageId: string,
+    selfId: string,
+    replyToSeq?: bigint,
+  ): void {
+    const cur = messagesStore.get()
+    if (!cur.chatId) return
+    const createdAt = BigInt(Date.now())
+    const content: MessageContentShape = create(MessageContentSchema, {
+      type: { case: "voice", value: create(VoiceContentSchema, { file, durationMs }) },
+    })
+    this.enqueueLocalContent(content, MessageKind.VOICE, clientMessageId, selfId, createdAt, replyToSeq, {
+      kind: "voice",
+      file,
+      durationMs,
+    })
+  },
+  enqueueSticker(
+    file: FileShape,
+    emoji: string,
+    clientMessageId: string,
+    selfId: string,
+    replyToSeq?: bigint,
+  ): void {
+    const cur = messagesStore.get()
+    if (!cur.chatId) return
+    const createdAt = BigInt(Date.now())
+    const content: MessageContentShape = create(MessageContentSchema, {
+      type: { case: "sticker", value: create(StickerContentSchema, { file, emoji }) },
+    })
+    this.enqueueLocalContent(content, MessageKind.STICKER, clientMessageId, selfId, createdAt, replyToSeq, {
+      kind: "sticker",
+      file,
+      emoji,
+    })
+  },
+  enqueueLocation(
+    latitude: number,
+    longitude: number,
+    name: string,
+    clientMessageId: string,
+    selfId: string,
+    replyToSeq?: bigint,
+  ): void {
+    const cur = messagesStore.get()
+    if (!cur.chatId) return
+    const createdAt = BigInt(Date.now())
+    const content: MessageContentShape = create(MessageContentSchema, {
+      type: {
+        case: "location",
+        value: create(LocationContentSchema, { latitude, longitude, name }),
+      },
+    })
+    this.enqueueLocalContent(content, MessageKind.LOCATION, clientMessageId, selfId, createdAt, replyToSeq, {
+      kind: "location",
+      latitude,
+      longitude,
+      locationName: name,
+    })
+  },
+  enqueueContact(
+    userId: string,
+    clientMessageId: string,
+    selfId: string,
+    replyToSeq?: bigint,
+  ): void {
+    const cur = messagesStore.get()
+    if (!cur.chatId) return
+    const createdAt = BigInt(Date.now())
+    const content: MessageContentShape = create(MessageContentSchema, {
+      type: { case: "contact", value: create(ContactContentSchema, { userId }) },
+    })
+    this.enqueueLocalContent(content, MessageKind.CONTACT, clientMessageId, selfId, createdAt, replyToSeq, {
+      kind: "contact",
+      userId,
+    })
+  },
+  enqueuePoll(
+    poll: {
+      question: string
+      options: { text: string; id: number }[]
+      anonymous: boolean
+    },
+    clientMessageId: string,
+    selfId: string,
+    replyToSeq?: bigint,
+  ): void {
+    const cur = messagesStore.get()
+    if (!cur.chatId) return
+    const createdAt = BigInt(Date.now())
+    const content: MessageContentShape = create(MessageContentSchema, {
+      type: {
+        case: "poll",
+        value: create(PollContentSchema, {
+          poll: create(PollSchema, {
+            question: poll.question,
+            options: poll.options.map((o) => create(PollOptionSchema, o)),
+            closed: false,
+            anonymous: poll.anonymous,
+            totalVotes: 0n,
+          }),
+        }),
+      },
+    })
+    this.enqueueLocalContent(content, MessageKind.POLL, clientMessageId, selfId, createdAt, replyToSeq, {
+      kind: "poll",
+      poll: { question: poll.question, options: poll.options, anonymous: poll.anonymous },
+    })
+  },
+  enqueueLocalContent(
+    content: MessageShape["content"],
+    kind: MessageKind,
+    clientMessageId: string,
+    selfId: string,
+    createdAt: bigint,
+    replyToSeq?: bigint,
+    outbox?: Omit<cache.OutboxRow, "clientMessageId" | "chatId" | "createdAt">,
+  ): void {
+    const cur = messagesStore.get()
+    if (!cur.chatId) return
+    const msg = create(MessageSchema, {
+      conversationId: cur.chatId,
+      clientMessageId,
+      senderId: selfId,
+      createdAt,
+      kind,
+      replyToSeq,
+      content,
+    })
+    messagesStore.set({
+      ...cur,
+      items: sortMessages([
+        ...cur.items,
+        { msg, optimistic: true, sendStatus: "sending", order: orderCounter++ },
+      ]),
+    })
+    const row: cache.OutboxRow = {
+      clientMessageId,
+      chatId: cur.chatId,
+      createdAt,
+      kind: outbox?.kind ?? "text",
+      ...outbox,
+    }
+    void cache.enqueueOutbox(row)
+  },
   markFailed(clientMessageId: string): void {
     const cur = messagesStore.get()
     messagesStore.set({
@@ -738,6 +1048,66 @@ export const conversation = {
   rememberReaction(messageId: string, emoji: string | undefined): void {
     if (emoji) myReactions.set(messageId, emoji)
     else myReactions.delete(messageId)
+  },
+  /**
+   * Applies a poll snapshot (from a broadcast or an optimistic voter update)
+   * onto the message. Broadcasts clear `mine` per-observer; we restamp it from
+   * myPollVotes so the vote highlight survives. Anonymous polls render without
+   * mine regardless. Accepts either a decoded proto Poll or a plain
+   * PollSnapshot so optimistic helpers don't need the schema.
+   */
+  pollUpdated(conversationId: string, messageId: string, poll: PollShape | PollSnapshot): void {
+    const cur = messagesStore.get()
+    if (cur.chatId !== conversationId) return
+    const mineOption = myPollVotes.get(messageId) ?? 0
+    const mine = Boolean(mineOption)
+    const stamp = poll.options.map((o) =>
+      create(PollOptionSchema, {
+        text: o.text,
+        id: o.id,
+        votes: o.votes,
+        mine: !poll.anonymous && mine && o.id === mineOption,
+        pct: o.pct,
+      }),
+    )
+    const next = create(PollSchema, {
+      question: poll.question,
+      options: stamp,
+      closed: poll.closed,
+      anonymous: poll.anonymous,
+      totalVotes: poll.totalVotes,
+    })
+    messagesStore.set({
+      ...cur,
+      items: cur.items.map((i) =>
+        i.msg.id === messageId
+          ? {
+              ...i,
+              msg: {
+                ...i.msg,
+                content: create(MessageContentSchema, {
+                  type: { case: "poll", value: create(PollContentSchema, { poll: next }) },
+                }),
+              },
+            }
+          : i,
+      ),
+    })
+    const changed = messagesStore
+      .get()
+      .items.filter((i) => i.msg.id === messageId)
+      .map((i) => i.msg)
+    if (changed.length > 0) {
+      void cache.cacheMessages(conversationId, changed)
+    }
+  },
+  rememberPollVote(messageId: string, optionId: number | undefined): void {
+    if (optionId === undefined) myPollVotes.delete(messageId)
+    else myPollVotes.set(messageId, optionId)
+  },
+  /** Whether the observing user has an active vote on the poll message. */
+  myPollOption(messageId: string): number {
+    return myPollVotes.get(messageId) ?? 0
   },
   remove(conversationId: string, messageId: string): void {
     const cur = messagesStore.get()
@@ -817,66 +1187,56 @@ export const conn = {
   },
 }
 
-// ---------------------------------------------------------------------------
-// appearance (light/dark theme + accent color)
-// ---------------------------------------------------------------------------
-
-export type Theme = "dark" | "light"
-
-export type AccentKey = "amber" | "teal" | "violet" | "rose" | "sky" | "green"
-
-export interface Accent {
-  value: string
-  ink: string
-}
-
-export const ACCENTS: Record<AccentKey, Accent> = {
-  amber: { value: "#ffb020", ink: "#1a1300" },
-  teal: { value: "#2dd4bf", ink: "#04211c" },
-  violet: { value: "#a78bfa", ink: "#1b1230" },
-  rose: { value: "#fb7185", ink: "#2c0710" },
-  sky: { value: "#38bdf8", ink: "#062334" },
-  green: { value: "#4ade80", ink: "#07210f" },
-}
+export type Theme = "system" | "dark" | "light"
+export type ResolvedTheme = "dark" | "light"
 
 interface AppearanceState {
   theme: Theme
-  accent: AccentKey
+}
+
+const APPEARANCE_KEY = "bloom.appearance"
+const LEGACY_APPEARANCE_KEY = "morse.appearance"
+const SYSTEM_THEME_QUERY = "(prefers-color-scheme: dark)"
+
+function isTheme(value: unknown): value is Theme {
+  return value === "system" || value === "dark" || value === "light"
+}
+
+function systemTheme(): ResolvedTheme {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return "light"
+  return window.matchMedia(SYSTEM_THEME_QUERY).matches ? "dark" : "light"
+}
+
+export function resolveTheme(theme: Theme): ResolvedTheme {
+  return theme === "system" ? systemTheme() : theme
 }
 
 function readStoredAppearance(): AppearanceState {
-  let theme: Theme = "dark"
-  let accent: AccentKey = "amber"
+  let theme: Theme = "system"
   try {
-    const raw = localStorage.getItem("morse.appearance")
+    const current = localStorage.getItem(APPEARANCE_KEY)
+    const raw = current ?? localStorage.getItem(LEGACY_APPEARANCE_KEY)
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<AppearanceState>
-      if (parsed.theme === "light" || parsed.theme === "dark") theme = parsed.theme
-      if (parsed.accent && parsed.accent in ACCENTS) accent = parsed.accent as AccentKey
+      const parsed = JSON.parse(raw) as { theme?: unknown }
+      if (isTheme(parsed.theme)) theme = parsed.theme
+      if (!current) localStorage.setItem(APPEARANCE_KEY, JSON.stringify({ theme }))
     }
   } catch {
-    /* storage unavailable — fall back to defaults */
+    return { theme }
   }
-  return { theme, accent }
+  return { theme }
 }
 
-// Apply the current appearance to the document once; the UI re-reads the
-// store on change, but the <html data-theme> + accent variables must update
-// outside React.
 function applyAppearance(state: AppearanceState): void {
   if (typeof document === "undefined") return
-  const el = document.documentElement
-  el.setAttribute("data-theme", state.theme)
-  const accent = ACCENTS[state.accent]
-  el.style.setProperty("--color-accent", accent.value)
-  el.style.setProperty("--color-accent-ink", accent.ink)
+  document.documentElement.setAttribute("data-theme", resolveTheme(state.theme))
 }
 
 function persistAppearance(state: AppearanceState): void {
   try {
-    localStorage.setItem("morse.appearance", JSON.stringify(state))
+    localStorage.setItem(APPEARANCE_KEY, JSON.stringify(state))
   } catch {
-    /* storage unavailable */
+    return
   }
 }
 
@@ -884,15 +1244,18 @@ export const appearanceStore = createStore<AppearanceState>(readStoredAppearance
 
 applyAppearance(appearanceStore.get())
 
+if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+  const media = window.matchMedia(SYSTEM_THEME_QUERY)
+  const updateSystemTheme = (): void => {
+    if (appearanceStore.get().theme === "system") applyAppearance(appearanceStore.get())
+  }
+  if (typeof media.addEventListener === "function") media.addEventListener("change", updateSystemTheme)
+  else media.addListener(updateSystemTheme)
+}
+
 export const appearance = {
   setTheme(theme: Theme): void {
     const next = { ...appearanceStore.get(), theme }
-    appearanceStore.set(next)
-    persistAppearance(next)
-    applyAppearance(next)
-  },
-  setAccent(accent: AccentKey): void {
-    const next = { ...appearanceStore.get(), accent }
     appearanceStore.set(next)
     persistAppearance(next)
     applyAppearance(next)

@@ -46,6 +46,10 @@ type Config struct {
 	// MaxImageBytes / upload limits arrive with media in Phase 2.
 	MaxUploadBytes int64
 	S3             S3
+
+	VAPIDPublicKey  string
+	VAPIDPrivateKey string
+	VAPIDSubject    string
 }
 
 func Load() (*Config, error) {
@@ -76,6 +80,9 @@ func Load() (*Config, error) {
 			From:   getenv("MOSSE_SMTP_FROM", "Morse <noreply@morse.local>"),
 			Enable: getenvBool("MOSSE_SMTP_ENABLE", true),
 		},
+		VAPIDPublicKey:  getenv("MOSSE_VAPID_PUBLIC_KEY", ""),
+		VAPIDPrivateKey: getenv("MOSSE_VAPID_PRIVATE_KEY", ""),
+		VAPIDSubject:    getenv("MOSSE_VAPID_SUBJECT", "mailto:admin@morse.local"),
 	}
 
 	if len(c.JWTSecret) < 16 {
@@ -96,6 +103,7 @@ func (c *Config) AfterInit() {
 		"otp_dev_print", c.OTPDevPrint,
 		"s3_endpoint", c.S3.Endpoint, "s3_bucket", c.S3.Bucket,
 		"max_upload_bytes", c.MaxUploadBytes,
+		"push_enabled", c.VAPIDPrivateKey != "",
 	)
 }
 

@@ -29,6 +29,10 @@ func (g *Gateway) dispatch(c *Client, env *rpc.ClientEnvelope) {
 		g.handleForward(c, reqID, m.ForwardMessage)
 	case *rpc.ClientEnvelope_ReactMessage:
 		g.handleReact(c, reqID, m.ReactMessage)
+	case *rpc.ClientEnvelope_VoteMessage:
+		g.handleVote(c, reqID, m.VoteMessage)
+	case *rpc.ClientEnvelope_ClosePoll:
+		g.handleClosePoll(c, reqID, m.ClosePoll)
 	case *rpc.ClientEnvelope_ReadUpTo:
 		g.handleRead(c, m.ReadUpTo)
 	case *rpc.ClientEnvelope_DeliveredUpTo:
@@ -88,6 +92,7 @@ func (g *Gateway) handleSend(c *Client, reqID string, req *rpc.SendMessage) {
 				Messages: []*rpc.Message{msg},
 			}},
 		})
+		g.notifyPush(msg.ConversationId, c.userID, msg)
 	}
 }
 
@@ -170,7 +175,7 @@ func (g *Gateway) handleDelete(c *Client, reqID string, req *rpc.DeleteMessage) 
 		// "delete for me": remove locally on this device and tell the user's
 		// other devices via their user channel; the server keeps the message.
 		c.sendEnvelope(deleted)
-		_ = g.publishUser(c.ctx, c.userID, deleted)
+		_ = g.PublishUser(c.ctx, c.userID, deleted)
 	}
 	c.sendEnvelope(&rpc.ServerEnvelope{
 		RequestId: reqID,
@@ -206,6 +211,78 @@ func summariesWithoutMine(in []*rpc.Reaction) []*rpc.Reaction {
 	out := make([]*rpc.Reaction, 0, len(in))
 	for _, r := range in {
 		out = append(out, &rpc.Reaction{Emoji: r.Emoji, Count: r.Count})
+	}
+	return out
+}
+
+// handleVote casts, moves, or withdraws a poll vote. Membership is checked
+// against the socket's loaded chats; the poll itself must exist, not be
+// deleted and not be closed (all asserted in the messages service). The
+// resulting totals are broadcast as PollUpdated with mine cleared.
+func (g *Gateway) handleVote(c *Client, reqID string, req *rpc.VoteMessage) {
+	if req == nil {
+		return
+	}
+	if _, ok := c.chatIDs[req.GetConversationId()]; !ok {
+		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_FORBIDDEN, "not a member")
+		return
+	}
+	poll, err := g.messages.Vote(c.ctx, c.userID, req.ConversationId, req.MessageId, req.OptionId, req.Remove)
+	if err != nil {
+		g.sendMessageError(c, reqID, err)
+		return
+	}
+	_ = g.PublishChat(c.ctx, req.ConversationId, &rpc.ServerEnvelope{
+		Msg: &rpc.ServerEnvelope_PollUpdated{PollUpdated: &rpc.PollUpdated{
+			ConversationId: req.ConversationId,
+			MessageId:      req.MessageId,
+			Poll:           pollWithoutMine(poll),
+		}},
+	})
+}
+
+// handleClosePoll freezes a poll. Only the poll creator may close it
+// (asserted in the messages service with ErrNotOwned).
+func (g *Gateway) handleClosePoll(c *Client, reqID string, req *rpc.ClosePoll) {
+	if req == nil {
+		return
+	}
+	if _, ok := c.chatIDs[req.GetConversationId()]; !ok {
+		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_FORBIDDEN, "not a member")
+		return
+	}
+	poll, err := g.messages.ClosePollMessage(c.ctx, c.userID, req.ConversationId, req.MessageId)
+	if err != nil {
+		g.sendMessageError(c, reqID, err)
+		return
+	}
+	_ = g.PublishChat(c.ctx, req.ConversationId, &rpc.ServerEnvelope{
+		Msg: &rpc.ServerEnvelope_PollUpdated{PollUpdated: &rpc.PollUpdated{
+			ConversationId: req.ConversationId,
+			MessageId:      req.MessageId,
+			Poll:           pollWithoutMine(poll),
+		}},
+	})
+}
+
+// pollWithoutMine rebuilds a poll snapshot for broadcasts: counts + pct are
+// kept, but the per-observer mine flag is cleared (each client knows its own
+// vote; page fetches recompute mine per-observer).
+func pollWithoutMine(p *rpc.Poll) *rpc.Poll {
+	out := &rpc.Poll{
+		Question:   p.GetQuestion(),
+		Closed:     p.GetClosed(),
+		Anonymous:  p.GetAnonymous(),
+		TotalVotes: p.GetTotalVotes(),
+	}
+	for _, o := range p.GetOptions() {
+		out.Options = append(out.Options, &rpc.PollOption{
+			Text:  o.GetText(),
+			Id:    o.GetId(),
+			Votes: o.GetVotes(),
+			Mine:  false,
+			Pct:   o.Pct,
+		})
 	}
 	return out
 }

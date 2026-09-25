@@ -101,6 +101,98 @@ describe("offline outbox", () => {
     expect((row!.file as any).id).toBe("f1")
     expect((row!.file as any).size).toBe(5n)
   })
+
+  it("round-trips voice, sticker, location, and contact rows for replay", async () => {
+    const file = { id: "f2", name: "clip.webm", mime: "audio/webm" } as any
+    await cache.enqueueOutbox({
+      clientMessageId: "cmid-voice",
+      chatId: "chat-a",
+      kind: "voice",
+      file,
+      durationMs: 3500,
+      createdAt: 10n,
+    })
+    await cache.enqueueOutbox({
+      clientMessageId: "cmid-sticker",
+      chatId: "chat-a",
+      kind: "sticker",
+      file: { id: "f3", name: "heart.png" } as any,
+      emoji: "❤️",
+      createdAt: 11n,
+    })
+    await cache.enqueueOutbox({
+      clientMessageId: "cmid-loc",
+      chatId: "chat-a",
+      kind: "location",
+      latitude: 51.5072,
+      longitude: -0.1276,
+      locationName: "London",
+      createdAt: 12n,
+    })
+    await cache.enqueueOutbox({
+      clientMessageId: "cmid-contact",
+      chatId: "chat-a",
+      kind: "contact",
+      userId: "user-9",
+      createdAt: 13n,
+    })
+
+    const rows = await cache.listOutbox()
+    const byID = Object.fromEntries(rows.map((r) => [r.clientMessageId, r]))
+
+    const voice = byID["cmid-voice"]!
+    expect(voice.kind).toBe("voice")
+    expect(voice.durationMs).toBe(3500)
+    expect((voice.file as any).id).toBe("f2")
+    expect(voice.createdAt).toBe(10n)
+
+    const sticker = byID["cmid-sticker"]!
+    expect(sticker.kind).toBe("sticker")
+    expect(sticker.emoji).toBe("❤️")
+    expect((sticker.file as any).id).toBe("f3")
+
+    const loc = byID["cmid-loc"]!
+    expect(loc.kind).toBe("location")
+    expect(loc.latitude).toBe(51.5072)
+    expect(loc.longitude).toBe(-0.1276)
+    expect(loc.locationName).toBe("London")
+    expect(loc.createdAt).toBe(12n)
+
+    const contact = byID["cmid-contact"]!
+    expect(contact.kind).toBe("contact")
+    expect(contact.userId).toBe("user-9")
+  })
+
+  it("round-trips a poll row with its full shape", async () => {
+    const poll = {
+      question: "lunch?",
+      options: [
+        { text: "pizza", id: 1 },
+        { text: "sushi", id: 2 },
+      ],
+      anonymous: true,
+    }
+    await cache.enqueueOutbox({
+      clientMessageId: "cmid-poll",
+      chatId: "chat-a",
+      kind: "poll",
+      poll,
+      createdAt: 14n,
+    })
+    const [row] = await cache.listOutbox()
+    expect(row!.kind).toBe("poll")
+    expect(row!.poll).toEqual(poll)
+    expect(row!.createdAt).toBe(14n)
+  })
+
+  it("removes one outbox row without disturbing its siblings", async () => {
+    await cache.enqueueOutbox({ clientMessageId: "cmid-a", chatId: "chat-a", kind: "text", text: "x", createdAt: 1n })
+    await cache.enqueueOutbox({ clientMessageId: "cmid-b", chatId: "chat-a", kind: "voice", durationMs: 5, createdAt: 2n })
+    await cache.removeOutbox("cmid-a")
+    const rows = await cache.listOutbox()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.clientMessageId).toBe("cmid-b")
+  })
 })
 
 describe("offline chats/users/drafts", () => {
@@ -118,6 +210,28 @@ describe("offline chats/users/drafts", () => {
     await cache.flush()
     const rows = await cache.getCachedChats()
     expect(rows).toEqual([item])
+  })
+
+  it("normalizes legacy string date fields on chat rows to Date instances", async () => {
+    const iso = "2020-05-04T10:00:00.000Z"
+    const legacy: any = {
+      id: "chat-legacy",
+      kind: "direct",
+      lastSeq: 1n,
+      unreadCount: 0n,
+      isPinned: false,
+      isArchived: false,
+      // Pre-tagging builds persisted Date fields as plain strings.
+      lastMessageAt: iso,
+      mutedUntil: iso,
+    }
+    await cache.cacheChats([legacy])
+    await cache.flush()
+    const [row] = await cache.getCachedChats()
+    expect(row!.lastMessageAt).toBeInstanceOf(Date)
+    expect(row!.lastMessageAt?.toISOString()).toBe(iso)
+    expect(row!.mutedUntil).toBeInstanceOf(Date)
+    expect(row!.mutedUntil?.toISOString()).toBe(iso)
   })
 
   it("round-trips users", async () => {

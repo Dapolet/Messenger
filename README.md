@@ -4,9 +4,9 @@ Realtime end-to-end messenger for desktop and web.
 
 A Go gateway (`apps/server`, module `morse/server`) serves a REST API, a
 protobuf WebSocket endpoint, and attachment storage (MinIO/S3), fanning message
-delivery out over Redis pub/sub. A pnpm workspace hosts the React client
-(`apps/client`) and the shared generated protobuf code (`packages/shared`,
-`@morse/shared`).
+delivery out over Redis pub/sub. A pnpm workspace hosts the Electron/React
+client (`apps/client`) and the shared generated protobuf code
+(`packages/shared`, `@morse/shared`).
 
 ## Feature set
 
@@ -15,26 +15,52 @@ delivery out over Redis pub/sub. A pnpm workspace hosts the React client
   chats, messages, presence, settings/privacy, sessions, attachments.
 - WebSocket gateway (`/v1/ws`): typed `ClientEnvelope`/`ServerEnvelope` oneofs,
   per-chat Redis fan-out, heartbeats, presence, typing, read/delivered
-  receipts, sync-gap detection.
-- Attachments: multipart upload → MinIO, sha256 + image dimensions, authed
-  on-demand download (owner / conversation participant), media message type.
+  receipts, sync-gap detection, reactions, and poll sync (`PollUpdated`).
+- Rich message kinds over a single `MessageContent` oneof: text/media/photo,
+  **voice**, **sticker**, **location**, **contact share**, and interactive
+  **polls** (2–10 options, anonymous mode, per-user single vote,
+  change-your-vote, creator-only close).
+- Poll subsystem: `poll_votes` table (one vote per user enforced by PK), bulk
+  per-observer `mine` projection on every read/send path, broadcast on vote.
+- **Chat folders**: user-defined named folders that filter the chat list
+  (unread-only and/or include/exclude specific chats, archived chats never
+  shown). Filter lives as JSONB on the folder; membership is derived. Tab order
+  via `position`; cross-device sync via the `FoldersUpdated` WS envelope
+  (clients refetch `GET /v1/folders`). REST CRUD + reorder.
+- Attachments: multipart upload → MinIO (images + audio/WebM), sha256 + image
+  dimensions, authed on-demand download gated to owner / conversation
+  participants.
 - Observability: Prometheus `/metrics`, `/healthz`, `/readyz`. Embedded SQL
   migrations (run automatically at boot).
-- Tested state: unit + integration + e2e suites all green (run `-race`).
+- Tested state: unit + integration + e2e suites all green (run with `-race`).
 
 **Client**
-- React 18 + Tailwind v4 renderer (Electron desktop via electron-vite, plus a
-  plain browser dev mode), typed protobuf-es transport, optimistic sends,
-  attach/photos/files with per-byte upload progress, dark theme.
+- Electron desktop app (electron-vite) + plain browser dev mode, React 19 +
+  Tailwind v4, typed protobuf-es transport, dark theme.
+- Optimistic sends with an IndexedDB-backed outbox (`Dexie`) that replays
+  pending messages on reconnect — every rich kind included.
+- Paperclip attachment menu: media / file / **location** (GPS share +
+  Open-in-Maps) / **contact** (share a Morse user) / **poll composer**.
+- Voice messages: press-and-hold microphone → `MediaRecorder` → upload →
+  bubble with tap-to-play, seek, and duration.
+- Sticker pack (bundled PNGs) + Unicode emoji picker with cursor insertion.
+- Interactive poll bubbles with live results, per-observer highlights, and
+  creator "close poll".
+- Folder tab bar over the chat list: filter by a saved folder, manage folders
+  (create/rename, unread-only toggle, pick chats, reorder, delete) from settings;
+  live membership recomputed locally and refreshed on `FoldersUpdated`.
+- Electron permission handling: minimal grant set for mic/geolocation plus the
+  packaged-app `NSMicrophoneUsageDescription` usage string.
 
 ## Repository layout
 
 ```
 apps/server      Go gateway — REST + WebSocket + Redis pub/sub + MinIO
-apps/client      Electron/Vite desktop client (React + Tailwind v4)
+apps/server/e2e  end-to-end WS tests (run against the live compose stack)
+apps/client      Electron/Vite desktop client (React 19 + Tailwind v4)
 packages/shared  morse.v1 protobuf — Go (buf) + TS (protobuf-es v2) via @morse/shared
 docker-compose.yml  PostgreSQL + Redis + MinIO + Mailpit dev stack
-docs/            PLAN / PLANV2 / PROGRESS (session notes, gitignored)
+docs/            plan / progress session notes (gitignored)
 ```
 
 ## Prerequisites
@@ -184,7 +210,10 @@ pnpm dev:desktop    # Electron desktop app (electron-vite)
 Sign up with any email address (e.g. `you@example.com`): the code appears in
 the **server log** (`auth: otp code code=…`) or the **Mailpit inbox** at
 `http://localhost:8025`. Use two accounts in two windows to watch realtime
-messages, typing, presence, and attachments.
+messages, typing, presence, attachments, reactions, and polls.
+
+The packaged desktop build needs electron-builder ≥ 26 under pnpm 12 (see the
+packaging note in `docs/PROGRESS.md`).
 
 ## Testing
 
@@ -206,9 +235,13 @@ pnpm test:e2e                     # = go test -tags e2e -count=1 ./e2e/...
 cd apps/server && go test -race -tags e2e ./e2e/...
 
 # Client tests + build
-pnpm test:client                  # vitest (helpers + morse wire transport)
+pnpm test:client                  # vitest (helpers + offline outbox + morse wire transport)
 pnpm --filter @morse/client build
 ```
+
+The e2e suite covers the rich kinds end to end: poll vote/move/withdraw with
+live `PollUpdated` broadcasts and close guards, and voice/sticker send-ack plus
+auth-gated file downloads (`apps/server/e2e/rich_test.go`).
 
 ## API & realtime wire
 
@@ -226,7 +259,12 @@ POST  /v1/chats/direct               {user_id}                      → 1:1 chat
 GET   /v1/chats                      GET /v1/chats/{id}/messages?before_seq&limit
 GET   /v1/chats/{id}/difference?after_seq
 POST  /v1/chats/{id}/pin|archive|mute
-POST  /v1/files                      multipart (file + kind)        → {file}
+GET   /v1/folders                     → {folders:[…]} (tab order, resolved chat_ids)
+POST  /v1/folders                     {name, filter}                 → created folder
+PATCH /v1/folders/{id}                {name?, filter?}               → partial update
+PUT   /v1/folders/order               {folder_ids}                   → reorder tabs
+DELETE /v1/folders/{id}               → 204
+POST  /v1/files                      multipart (file + kind: file|photo|audio|video)
 GET   /v1/files/{id}                 authed download stream (owner/participant)
 GET   /healthz  /readyz  /metrics
 ```
@@ -236,7 +274,16 @@ Frames are binary `morse.v1.ClientEnvelope` / `ServerEnvelope` protobuf
 oneofs (request ids correlate acks). `hello` → `syncQuery` → `syncGap` fills
 missed messages; `heartbeat` keeps the presence lease; `sendMessage`
 (fan-out via Redis pub/sub), `editMessage`/`deleteMessage`, read/delivered
-receipts, typing, presence, and `error` frames complete the surface.
+receipts, typing, presence, reactions (`messageReacted`), polls
+(`voteMessage`, `closePoll`, `pollUpdated`), folders
+(`foldersUpdated` — payload-less; clients refetch `GET /v1/folders`), and
+`error` frames complete the surface.
+
+Rich content travels inside `MessageContent` as a oneof: `voice` (file +
+duration), `sticker` (image file + emoji), `location` (coords + label),
+`contact` (user id), and `poll` (question + 2–10 options, anonymous flag).
+Polls are counted server-side in a `poll_votes` table; `pollUpdated`
+broadcasts always carry correct per-observer `mine` in `poll` payloads.
 
 ## Docs
 

@@ -148,9 +148,52 @@ export async function uploadAttachment(
   return photo
 }
 
+/**
+ * Uploads a recorded voice clip (WebM/Opus) under the audio kind. The server
+ * widens to MEDIA_KIND_AUDIO from the MIME signal; a plain progress push keeps
+ * the composer's existing overlay honest.
+ */
+export async function uploadVoice(
+  file: File,
+  onProgress: (p: UploadProgress) => void,
+  signal?: AbortSignal,
+): Promise<FileShape> {
+  const push = (sent: number, total: number, stage: UploadStage) =>
+    onProgress({ sent, total, percent: total ? Math.round((sent / total) * 100) : 0, stage })
+  return uploadAny(file, "audio", push, signal, "upload")
+}
+
+/**
+ * Uploads a sticker artwork through the photo pipeline (recompress + preview
+ * link) so the server stores it as a photo kind image the bubble can render
+ * full-size via fileBlobUrl.
+ */
+export async function uploadStickerImage(
+  file: File,
+  onProgress: (p: UploadProgress) => void,
+  signal?: AbortSignal,
+): Promise<FileShape> {
+  const push = (sent: number, total: number, stage: UploadStage) =>
+    onProgress({ sent, total, percent: total ? Math.round((sent / total) * 100) : 0, stage })
+  const prepared = await preparePhoto(file)
+  const full = prepared.processed ? prepared.full : file
+  const photo = await uploadAny(full, "photo", push, signal, "upload")
+  if (prepared.thumb && prepared.processed) {
+    push(0, 1, "thumbnail")
+    const thumb = await api.uploadFile(prepared.thumb, "thumb", undefined, false, signal)
+    push(1, 1, "thumbnail")
+    try {
+      return await api.linkThumbnail(photo.id, thumb.id)
+    } catch {
+      return photo
+    }
+  }
+  return photo
+}
+
 function uploadAny(
   file: File,
-  kind: "photo" | "file",
+  kind: "photo" | "file" | "audio" | "video",
   push: (sent: number, total: number, stage: UploadStage) => void,
   signal: AbortSignal | undefined,
   stage: UploadStage,

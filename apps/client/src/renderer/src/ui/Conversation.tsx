@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPortal } from "react-dom"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslation } from "react-i18next"
+import { create } from "@bufbuild/protobuf"
 import type { User, File as FileShape } from "@morse/shared"
-import { MediaKind } from "@morse/shared"
+import { MediaKind, PollOptionSchema, PollSchema } from "@morse/shared"
 import * as realtime from "../realtime"
 import {
   chats,
@@ -26,16 +27,54 @@ import {
   msgExcerpt,
   msgMedia,
   msgText,
+  pollOf,
   QUICK_REACTIONS,
+  recomputePoll,
   recomputeReactions,
   uuid,
+  insertEmojiAtCursor,
+  type PollOptionRow,
+  type PollSnapshot,
 } from "./helpers"
 import * as api from "../api"
 import * as cache from "../offline"
 import { parseMarkdown, segmentize, TextSegment } from "./markdown"
 import type { TextEntityInput } from "../morse"
-import { uploadAttachment } from "./media"
+import { uploadAttachment, uploadStickerImage, uploadVoice } from "./media"
 import * as I from "./icons"
+
+// Curated emoji grid for the picker. The set is intentionally small — every
+// entry is also a valid Unicode emoji reaction.
+const PICKER_EMOJI = [
+  "😀", "😁", "😂", "🤣", "😊", "😍", "🥰", "😘",
+  "😎", "🤩", "🥳", "😇", "🙃", "😴", "🤔", "🤯",
+  "🙂", "🤗", "🤫", "🤥", "😢", "😭", "😤", "😡",
+  "🫡", "🤝", "🙌", "👏", "👍", "👎", "👊", "✌️",
+  "🤞", "🖤", "❤️", "💙", "💚", "💛", "🧡", "💜",
+  "🎉", "🎊", "🔥", "✨", "💯", "⭐", "🌈", "🚀",
+]
+
+// Bundled client-side sticker artworks (simple PNGs; served via the upload
+// pipeline so they behave like any photo attachment). Emoji is the sticker the
+// artwork depicts.
+const STICKERS: { src: string; emoji: string }[] = [
+  { src: new URL("../assets/stickers/heart.png", import.meta.url).toString(), emoji: "❤️" },
+  { src: new URL("../assets/stickers/star.png", import.meta.url).toString(), emoji: "⭐" },
+  { src: new URL("../assets/stickers/bolt.png", import.meta.url).toString(), emoji: "⚡" },
+  { src: new URL("../assets/stickers/smile.png", import.meta.url).toString(), emoji: "😀" },
+]
+
+function fmtCoordinate(v: number): string {
+  return v.toFixed(6)
+}
+
+/** HH:MM:SS-friendly elapsed for voice bubbles. */
+function fmtDuration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${m}:${r.toString().padStart(2, "0")}`
+}
 
 export function Conversation({
   chat,
@@ -61,6 +100,8 @@ export function Conversation({
   const stickRef = useRef(true)
   const itemEls = useRef(new Map<string, HTMLDivElement>())
   const fileRef = useRef<HTMLInputElement>(null)
+  const mediaRef = useRef<HTMLInputElement>(null)
+  const taRef = useRef<HTMLTextAreaElement>(null)
   const [draft, setDraft] = useState(() => chat.draft ?? "")
   const [uploading, setUploading] = useState<{
     name: string
@@ -80,6 +121,25 @@ export function Conversation({
   const [draftBeforeEdit, setDraftBeforeEdit] = useState("")
   const [fwdSource, setFwdSource] = useState<ViewMessage>()
   const [highlightId, setHighlightId] = useState<string>()
+  // Rich-send popovers/composers.
+  const [attachOpen, setAttachOpen] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerTab, setPickerTab] = useState<"emoji" | "sticker">("emoji")
+  const [contactShareOpen, setContactShareOpen] = useState(false)
+  const [pollComposerOpen, setPollComposerOpen] = useState(false)
+  // Press-and-hold voice recording.
+  const [recording, setRecording] = useState(false)
+  const [recordPhase, setRecordPhase] = useState<"recording" | "cancel">("recording")
+  const [recordElapsed, setRecordElapsed] = useState(0)
+  const recorderRef = useRef<MediaRecorder | undefined>(undefined)
+  const recStreamRef = useRef<MediaStream | undefined>(undefined)
+  const recChunksRef = useRef<Blob[]>([])
+  const recStartRef = useRef(0)
+  const recTimerRef = useRef<number | undefined>(undefined)
+  const recCancelRef = useRef(false)
+  const recDragStartRef = useRef(0)
+  const recActiveRef = useRef(false)
+  const recAttemptRef = useRef(0)
   // How far into the history the user had read when this conversation opened.
   // Frozen per-open so the unread divider marks the pre-open boundary, not the
   // live read cursor.
@@ -351,13 +411,81 @@ export function Conversation({
     const replyToSeq =
       view.msg.replyToSeq && view.msg.replyToSeq > 0n ? view.msg.replyToSeq : undefined
     if (view.sendStatus === "failed") {
-      const media = msgMedia(view.msg)
-      if (media?.file) {
-        conversation.enqueueMedia(media.file, media.caption, fresh, user.id, replyToSeq)
-        if (!realtime.sendMedia(chat.id, fresh, media.file, media.caption, replyToSeq)) {
-          conversation.markFailed(fresh)
+      const content = view.msg.content
+      switch (content?.type.case) {
+        case "text": {
+          const text = content.type.value?.text ?? ""
+          conversation.enqueueLocal(text, fresh, user.id, replyToSeq)
+          if (text) {
+            if (!realtime.sendText(chat.id, text, fresh, replyToSeq)) conversation.markFailed(fresh)
+          }
+          return
         }
-        return
+        case "media": {
+          const media = msgMedia(view.msg)
+          if (media?.file) {
+            conversation.enqueueMedia(media.file, media.caption, fresh, user.id, replyToSeq)
+            if (!realtime.sendMedia(chat.id, fresh, media.file, media.caption, replyToSeq)) {
+              conversation.markFailed(fresh)
+            }
+          }
+          return
+        }
+        case "voice": {
+          const v = content.type.value
+          const file = v.file
+          if (file) {
+            conversation.enqueueVoice(file, v.durationMs, fresh, user.id, replyToSeq)
+            if (!realtime.sendVoice(chat.id, fresh, file, v.durationMs, replyToSeq)) {
+              conversation.markFailed(fresh)
+            }
+          }
+          return
+        }
+        case "sticker": {
+          const s = content.type.value
+          if (s.file) {
+            conversation.enqueueSticker(s.file, s.emoji, fresh, user.id, replyToSeq)
+            if (!realtime.sendSticker(chat.id, fresh, s.file, s.emoji, replyToSeq)) {
+              conversation.markFailed(fresh)
+            }
+          }
+          return
+        }
+        case "location": {
+          const loc = content.type.value
+          const name = loc.name ?? ""
+          conversation.enqueueLocation(loc.latitude, loc.longitude, name, fresh, user.id, replyToSeq)
+          if (!realtime.sendLocation(chat.id, fresh, loc.latitude, loc.longitude, name, replyToSeq)) {
+            conversation.markFailed(fresh)
+          }
+          return
+        }
+        case "contact": {
+          const userId = content.type.value.userId
+          if (userId) {
+            conversation.enqueueContact(userId, fresh, user.id, replyToSeq)
+            if (!realtime.sendContact(chat.id, fresh, userId, replyToSeq)) {
+              conversation.markFailed(fresh)
+            }
+          }
+          return
+        }
+        case "poll": {
+          const poll = content.type.value.poll
+          if (poll) {
+            conversation.enqueuePoll(
+              { question: poll.question, options: poll.options, anonymous: poll.anonymous },
+              fresh,
+              user.id,
+              replyToSeq,
+            )
+            if (!realtime.sendPoll(chat.id, fresh, poll, replyToSeq)) {
+              conversation.markFailed(fresh)
+            }
+          }
+          return
+        }
       }
     }
     const text = msgText(view.msg)
@@ -370,6 +498,28 @@ export function Conversation({
     const controller = new AbortController()
     setUploading({ name: file.name, percent: 0, stage: "upload", cancel: () => controller.abort() })
     setUploadError(undefined)
+    // The microphone path records/upload via uploadVoice; everything else from
+    // the paperclip Media/File entry goes through the photo-or-file pipeline.
+    if (file.type.startsWith("audio/")) {
+      try {
+        const f = await uploadVoice(file, (p) =>
+          setUploading({ name: file.name, percent: p.percent, stage: p.stage, cancel: () => controller.abort() }),
+          controller.signal,
+        )
+        const clientMessageId = uuid()
+        conversation.enqueueVoice(f, 0, clientMessageId, user.id)
+        if (!realtime.sendVoice(chat.id, clientMessageId, f, 0)) {
+          conversation.markFailed(clientMessageId)
+        }
+        stickRef.current = true
+      } catch (err) {
+        if (err instanceof Error && err.message === "cancelled") return
+        setUploadError(err instanceof Error ? err.message : "upload failed")
+      } finally {
+        setUploading(undefined)
+      }
+      return
+    }
     try {
       const f = await uploadAttachment(file, (p) =>
         setUploading({ name: file.name, percent: p.percent, stage: p.stage, cancel: () => controller.abort() }),
@@ -394,6 +544,213 @@ export function Conversation({
     e.target.value = ""
     if (!file) return
     await uploadAndSend(file)
+  }
+
+  function shareLocation(): void {
+    setAttachOpen(false)
+    if (!("geolocation" in navigator)) {
+      setUploadError(t("conv.locationUnavailable"))
+      return
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const clientMessageId = uuid()
+        conversation.enqueueLocation(pos.coords.latitude, pos.coords.longitude, "", clientMessageId, user.id)
+        if (!realtime.sendLocation(chat.id, clientMessageId, pos.coords.latitude, pos.coords.longitude, "")) {
+          conversation.markFailed(clientMessageId)
+        }
+        stickRef.current = true
+      },
+      () => setUploadError(t("conv.locationUnavailable")),
+      { enableHighAccuracy: true, timeout: 10_000 },
+    )
+  }
+
+  function shareContact(userId: string): void {
+    setContactShareOpen(false)
+    const clientMessageId = uuid()
+    conversation.enqueueContact(userId, clientMessageId, user.id)
+    if (!realtime.sendContact(chat.id, clientMessageId, userId)) {
+      conversation.markFailed(clientMessageId)
+    }
+    stickRef.current = true
+  }
+
+  function createPoll(poll: { question: string; options: string[]; anonymous: boolean }): void {
+    setPollComposerOpen(false)
+    const options = poll.options
+      .map((text) => text.trim())
+      .filter(Boolean)
+      .map((text, i) => ({ text, id: i + 1 }))
+    if (options.length < 2) return
+    const question = poll.question.trim()
+    const clientMessageId = uuid()
+    const protoPoll = create(PollSchema, {
+      question,
+      options: options.map((o) => create(PollOptionSchema, o)),
+      closed: false,
+      anonymous: poll.anonymous,
+      totalVotes: 0n,
+    })
+    conversation.enqueuePoll({ question, options, anonymous: poll.anonymous }, clientMessageId, user.id)
+    if (!realtime.sendPoll(chat.id, clientMessageId, protoPoll)) {
+      conversation.markFailed(clientMessageId)
+    }
+    stickRef.current = true
+  }
+
+  function insertEmoji(emoji: string): void {
+    const el = taRef.current
+    const start = el?.selectionStart ?? draft.length
+    const end = el?.selectionEnd ?? draft.length
+    const { text: next, caret } = insertEmojiAtCursor(draft, start, end, emoji)
+    setDraft(next)
+    if (!editing) scheduleDraftSave(next)
+    window.requestAnimationFrame(() => {
+      el?.focus()
+      el?.setSelectionRange(caret, caret)
+    })
+  }
+
+  async function sendSticker(sticker: { src: string; emoji: string }): Promise<void> {
+    setPickerOpen(false)
+    const controller = new AbortController()
+    setUploading({ name: "sticker.png", percent: 0, stage: "upload", cancel: () => controller.abort() })
+    try {
+      const blob = await (await fetch(sticker.src)).blob()
+      const file = new File([blob], "sticker.png", { type: "image/png" })
+      const f = await uploadStickerImage(file, (p) =>
+        setUploading({ name: "sticker.png", percent: p.percent, stage: p.stage, cancel: () => controller.abort() }),
+        controller.signal,
+      )
+      const clientMessageId = uuid()
+      conversation.enqueueSticker(f, sticker.emoji, clientMessageId, user.id)
+      if (!realtime.sendSticker(chat.id, clientMessageId, f, sticker.emoji)) {
+        conversation.markFailed(clientMessageId)
+      }
+      stickRef.current = true
+    } catch (err) {
+      if (err instanceof Error && err.message === "cancelled") return
+      setUploadError(err instanceof Error ? err.message : "sticker failed")
+    } finally {
+      setUploading(undefined)
+    }
+  }
+
+  // ---- press-and-hold voice recording -------------------------------------------------
+
+  async function beginRecording(): Promise<void> {
+    const attempt = ++recAttemptRef.current
+    recCancelRef.current = false
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (recAttemptRef.current !== attempt) {
+        stream.getTracks().forEach((tr) => tr.stop())
+        return
+      }
+      const rec = new MediaRecorder(stream)
+      recChunksRef.current = []
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) recChunksRef.current.push(e.data)
+      }
+      recStreamRef.current = stream
+      recorderRef.current = rec
+      rec.start(250)
+      recStartRef.current = Date.now()
+      setRecording(true)
+      setRecordPhase("recording")
+      recTimerRef.current = window.setInterval(() => {
+        setRecordElapsed(Date.now() - recStartRef.current)
+      }, 200)
+    } catch {
+      if (recAttemptRef.current === attempt) {
+        recActiveRef.current = false
+        setUploadError(t("conv.voiceFailed"))
+      }
+    }
+  }
+
+  async function finishRecording(shouldSend: boolean): Promise<void> {
+    recActiveRef.current = false
+    recAttemptRef.current++
+    const rec = recorderRef.current
+    const stream = recStreamRef.current
+    if (recTimerRef.current !== undefined) window.clearInterval(recTimerRef.current)
+    recTimerRef.current = undefined
+    setRecordElapsed(0)
+    setRecording(false)
+    recorderRef.current = undefined
+    recStreamRef.current = undefined
+    if (!rec) {
+      stream?.getTracks().forEach((tr) => tr.stop())
+      return
+    }
+    const done = new Promise<Blob>((resolve) => {
+      rec.onstop = () => resolve(new Blob(recChunksRef.current, { type: rec.mimeType || "audio/webm" }))
+    })
+    rec.stop()
+    stream?.getTracks().forEach((tr) => tr.stop())
+    const blob = await done
+    const durationMs = Date.now() - recStartRef.current
+    if (!shouldSend || recCancelRef.current || blob.size === 0 || durationMs < 300) return
+    // The server refuses clips longer than 15 minutes; fail fast rather than
+    // let the message sit in "sending".
+    if (durationMs > 15 * 60 * 1000) {
+      setUploadError(t("conv.voiceFailed"))
+      return
+    }
+    const audio = new File([blob], `voice-${Date.now()}.webm`, { type: blob.type || "audio/webm" })
+    const controller = new AbortController()
+    setUploading({ name: "voice.webm", percent: 0, stage: "upload", cancel: () => controller.abort() })
+    try {
+      const f = await uploadVoice(audio, (p) =>
+        setUploading({ name: "voice.webm", percent: p.percent, stage: p.stage, cancel: () => controller.abort() }),
+        controller.signal,
+      )
+      const clientMessageId = uuid()
+      conversation.enqueueVoice(f, durationMs, clientMessageId, user.id)
+      if (!realtime.sendVoice(chat.id, clientMessageId, f, durationMs)) {
+        conversation.markFailed(clientMessageId)
+      }
+      stickRef.current = true
+    } catch (err) {
+      if (err instanceof Error && err.message === "cancelled") return
+      setUploadError(err instanceof Error ? err.message : t("conv.voiceFailed"))
+    } finally {
+      setUploading(undefined)
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      recAttemptRef.current++
+      recActiveRef.current = false
+      if (recTimerRef.current !== undefined) window.clearInterval(recTimerRef.current)
+      recStreamRef.current?.getTracks().forEach((tr) => tr.stop())
+      const rec = recorderRef.current
+      if (rec && rec.state !== "inactive") {
+        try {
+          rec.stop()
+        } catch {}
+      }
+    }
+  }, [])
+
+  // ---- polls -------------------------------------------------------------------------
+
+  function onVotePoll(view: ViewMessage, optionId: number): void {
+    const poll = pollOf(view.msg)
+    if (!poll || poll.closed) return
+    const held = conversation.myPollOption(view.msg.id)
+    const target = held === optionId ? undefined : optionId
+    const next = recomputePoll(poll, held || undefined, target)
+    conversation.rememberPollVote(view.msg.id, target)
+    conversation.pollUpdated(view.msg.conversationId, view.msg.id, next)
+    realtime.sendVote(view.msg.conversationId, view.msg.id, optionId, target === undefined)
+  }
+
+  function onClosePoll(view: ViewMessage): void {
+    realtime.sendClosePoll(view.msg.conversationId, view.msg.id)
   }
 
   const headerPresence = peerTyping
@@ -585,6 +942,9 @@ export function Conversation({
                   onForward={startForward}
                   onTogglePin={onTogglePin}
                   onOpenPhoto={openGalleryFor}
+                  onOpenProfile={onOpenProfile}
+                  onVotePoll={onVotePoll}
+                  onClosePoll={onClosePoll}
                 />
               </li>
             )
@@ -667,15 +1027,143 @@ export function Conversation({
             className="hidden"
             onChange={(e) => void onFilePicked(e)}
           />
-          <button
-            onClick={() => fileRef.current?.click()}
-            disabled={!!uploading}
-            className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
-            aria-label={t("conv.attach")}
-          >
-            <I.PaperclipIcon className="h-4.5 w-4.5" />
-          </button>
+          <input
+            ref={mediaRef}
+            type="file"
+            accept="image/*,video/*,audio/*"
+            className="hidden"
+            onChange={(e) => void onFilePicked(e)}
+          />
+          <div className="relative">
+            <button
+              onClick={() => setAttachOpen((o) => !o)}
+              disabled={!!uploading}
+              className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
+              aria-label={t("conv.attach")}
+              aria-expanded={attachOpen}
+            >
+              <I.PaperclipIcon className="h-4.5 w-4.5" />
+            </button>
+            {attachOpen && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setAttachOpen(false)} />
+                <div className="absolute bottom-full left-0 z-40 mb-2 w-44 overflow-hidden rounded-xl border border-border bg-panel p-1 shadow-2xl">
+                  <button
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-text transition hover:bg-elevated"
+                    onClick={() => {
+                      setAttachOpen(false)
+                      mediaRef.current?.click()
+                    }}
+                  >
+                    <I.ImageIcon className="h-4 w-4 text-accent" />
+                    {t("conv.attachMedia")}
+                  </button>
+                  <button
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-text transition hover:bg-elevated"
+                    onClick={() => {
+                      setAttachOpen(false)
+                      fileRef.current?.click()
+                    }}
+                  >
+                    <I.FileIcon className="h-4 w-4 text-accent" />
+                    {t("conv.attachFile")}
+                  </button>
+                  <button
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-text transition hover:bg-elevated"
+                    onClick={shareLocation}
+                  >
+                    <I.MapPinIcon className="h-4 w-4 text-accent" />
+                    {t("conv.shareLocation")}
+                  </button>
+                  <button
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-text transition hover:bg-elevated"
+                    onClick={() => {
+                      setAttachOpen(false)
+                      setContactShareOpen(true)
+                    }}
+                  >
+                    <I.PersonIcon className="h-4 w-4 text-accent" />
+                    {t("conv.shareContact")}
+                  </button>
+                  <button
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-text transition hover:bg-elevated"
+                    onClick={() => {
+                      setAttachOpen(false)
+                      setPollComposerOpen(true)
+                    }}
+                  >
+                    <I.PollIcon className="h-4 w-4 text-accent" />
+                    {t("conv.attachPoll")}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+          <div className="relative">
+            <button
+              onClick={() => setPickerOpen((o) => !o)}
+              disabled={!!uploading}
+              className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
+              aria-label={t("conv.emojiTab")}
+              aria-expanded={pickerOpen}
+            >
+              <I.SmileIcon className="h-4.5 w-4.5" />
+            </button>
+            {pickerOpen && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setPickerOpen(false)} />
+                <div className="absolute bottom-full left-0 z-40 mb-2 w-80 overflow-hidden rounded-xl border border-border bg-panel shadow-2xl">
+                  <div className="flex border-b border-border text-xs font-medium">
+                    <button
+                      className={`flex-1 px-3 py-2 transition ${pickerTab === "emoji" ? "text-accent" : "text-muted hover:text-text"}`}
+                      onClick={() => setPickerTab("emoji")}
+                    >
+                      {t("conv.emojiTab")}
+                    </button>
+                    <button
+                      className={`flex-1 px-3 py-2 transition ${pickerTab === "sticker" ? "text-accent" : "text-muted hover:text-text"}`}
+                      onClick={() => setPickerTab("sticker")}
+                    >
+                      {t("conv.stickerTab")}
+                    </button>
+                  </div>
+                  {pickerTab === "emoji" ? (
+                    <div className="grid max-h-64 grid-cols-8 overflow-y-auto p-2">
+                      {PICKER_EMOJI.map((em) => (
+                        <button
+                          key={em}
+                          onClick={() => insertEmoji(em)}
+                          className="rounded-lg p-1 text-xl transition hover:bg-elevated"
+                          aria-label={t("conv.insertEmoji")}
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="grid max-h-64 grid-cols-4 overflow-y-auto p-2">
+                      {STICKERS.map((st) => (
+                        <button
+                          key={st.src}
+                          onClick={() => void sendSticker(st)}
+                          className="rounded-lg p-1.5 transition hover:bg-elevated"
+                          aria-label={t("conv.sendSticker")}
+                        >
+                          <img
+                            src={st.src}
+                            alt={st.emoji}
+                            className="h-16 w-16 rounded-lg object-contain"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
           <textarea
+            ref={taRef}
             rows={1}
             value={draft}
             onChange={(e) => {
@@ -710,6 +1198,55 @@ export function Conversation({
             placeholder={editing ? t("conv.editPlaceholder") : t("conv.messagePlaceholder", { name: peerName })}
             className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-sm text-text outline-none placeholder:text-muted/70"
           />
+          <div
+            className="flex shrink-0 touch-none items-center"
+            style={{ touchAction: "none" }}
+            onPointerDown={(e) => {
+              if (uploading) return
+              e.preventDefault()
+              e.currentTarget.setPointerCapture(e.pointerId)
+              recActiveRef.current = true
+              recCancelRef.current = false
+              recDragStartRef.current = e.clientX
+              void beginRecording()
+            }}
+            onPointerMove={(e) => {
+              if (!recActiveRef.current) return
+              const cancel = e.clientX - recDragStartRef.current < -56
+              recCancelRef.current = cancel
+              if (recording) setRecordPhase(cancel ? "cancel" : "recording")
+            }}
+            onPointerUp={(e) => {
+              if (!recActiveRef.current) return
+              e.currentTarget.releasePointerCapture?.(e.pointerId)
+              void finishRecording(true)
+            }}
+            onPointerCancel={() => {
+              if (!recActiveRef.current) return
+              void finishRecording(false)
+            }}
+          >
+            {recording ? (
+              <div
+                className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-white transition-colors ${
+                  recordPhase === "cancel" ? "bg-danger" : "bg-accent"
+                }`}
+              >
+                <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                {t(recordPhase === "cancel" ? "conv.releaseToCancel" : "conv.recording")}
+                <span className="tabular-nums">{fmtDuration(recordElapsed)}</span>
+              </div>
+            ) : (
+              <button
+                disabled={!!uploading}
+                className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
+                aria-label={t("conv.holdToRecord")}
+                tabIndex={-1}
+              >
+                <I.MicIcon className="h-4.5 w-4.5" />
+              </button>
+            )}
+          </div>
           <button
             onClick={send}
             disabled={!draft.trim()}
@@ -720,6 +1257,31 @@ export function Conversation({
           </button>
         </div>
       </footer>
+
+      {contactShareOpen && (
+        <ContactShareModal
+          title={t("conv.shareContact")}
+          empty={t("conv.contactPickerEmpty")}
+          all={t("conv.contactPickerTitle")}
+          busyFromPicker={!!uploading}
+          onDismiss={() => setContactShareOpen(false)}
+          onPick={(userId) => shareContact(userId)}
+        />
+      )}
+
+      {pollComposerOpen && (
+        <PollComposerModal
+          title={t("conv.pollTitle")}
+          questionPlaceholder={t("conv.pollQuestionPlaceholder")}
+          optionPlaceholder={t("conv.pollOptionPlaceholder")}
+          addOption={t("conv.addOption")}
+          anonymous={t("conv.anonymous")}
+          voteBtn={t("conv.voteBtn")}
+          busy={!!uploading}
+          onDismiss={() => setPollComposerOpen(false)}
+          onSubmit={(poll) => createPoll(poll)}
+        />
+      )}
 
       {galleryIndex !== undefined && (
         <PhotoGallery
@@ -801,6 +1363,9 @@ function Bubble({
   onForward,
   onTogglePin,
   onOpenPhoto,
+  onOpenProfile,
+  onVotePoll,
+  onClosePoll,
 }: {
   view: ViewMessage
   user: User
@@ -819,6 +1384,9 @@ function Bubble({
   onForward: (view: ViewMessage) => void
   onTogglePin: (view: ViewMessage) => void
   onOpenPhoto: (fileId: string) => void
+  onOpenProfile: (peer: User) => void
+  onVotePoll: (view: ViewMessage, optionId: number) => void
+  onClosePoll: (view: ViewMessage) => void
 }) {
   const { msg, optimistic, sendStatus } = view
   const { t } = useTranslation()
@@ -918,7 +1486,7 @@ function Bubble({
       { label: t("conv.replyBtn"), icon: <I.ReplyIcon className="h-4 w-4" />, onClick: () => onReply(view) },
       { label: t("conv.forwardBtn"), icon: <I.ForwardIcon className="h-4 w-4" />, onClick: () => onForward(view) },
     )
-    if (mine) rows.push({ label: t("conv.editBtn"), icon: <I.EditIcon className="h-4 w-4" />, onClick: () => onEdit(view) })
+    if (mine && (text || media?.file)) rows.push({ label: t("conv.editBtn"), icon: <I.EditIcon className="h-4 w-4" />, onClick: () => onEdit(view) })
     rows.push({
       label: isPinned ? t("conv.unpinBtn") : t("conv.pinBtn"),
       icon: <I.PinIcon className="h-4 w-4" />,
@@ -1006,7 +1574,17 @@ function Bubble({
               {t("conv.forwarded")}
             </div>
           )}
-          <BubbleContent msg={msg} text={text} media={media} mine={mine} onOpenPhoto={onOpenPhoto} />
+          <BubbleContent
+            msg={msg}
+            text={text}
+            media={media}
+            mine={mine}
+            user={user}
+            onOpenPhoto={onOpenPhoto}
+            onOpenProfile={onOpenProfile}
+            onVotePoll={(optionId) => onVotePoll(view, optionId)}
+            onClosePoll={() => onClosePoll(view)}
+          />
           <div
             className={`mt-1 flex items-center justify-end gap-1 text-[11px] ${
               mine ? "text-accent-ink/70" : "text-muted"
@@ -1157,17 +1735,73 @@ function BubbleContent({
   text,
   media,
   mine,
+  user,
   onOpenPhoto,
+  onOpenProfile,
+  onVotePoll,
+  onClosePoll,
 }: {
   msg: ViewMessage["msg"]
   text: string
   media: ReturnType<typeof msgMedia>
   mine: boolean
+  user: User
   onOpenPhoto: (fileId: string) => void
+  onOpenProfile: (peer: User) => void
+  onVotePoll: (optionId: number) => void
+  onClosePoll: () => void
 }) {
   const { t } = useTranslation()
   const deleted = msg.deletedAt !== undefined && msg.deletedAt > 0n
   const entities = contentEntities(msg)
+  const content = msg.content?.type
+  if (!deleted) {
+    if (content?.case === "voice") {
+      const voice = content.value
+      return <VoiceBubble file={voice.file as FileShape} durationMs={voice.durationMs} mine={mine} />
+    }
+    if (content?.case === "sticker") {
+      const sticker = content.value
+      return <StickerBubble file={sticker.file as FileShape} alt={sticker.emoji || t("helper.sticker")} />
+    }
+    if (content?.case === "location") {
+      const loc = content.value
+      return (
+        <LocationBubble
+          lat={loc.latitude}
+          lng={loc.longitude}
+          name={loc.name ?? ""}
+          mine={mine}
+        />
+      )
+    }
+    if (content?.case === "contact") {
+      const userId = content.value.userId
+      if (userId) {
+        return (
+          <ContactBubble
+            userId={userId}
+            mine={mine}
+            onOpenProfile={onOpenProfile}
+          />
+        )
+      }
+    }
+    if (content?.case === "poll") {
+      const poll = content.value.poll
+      if (poll) {
+        return (
+          <PollBubble
+            poll={poll}
+            mine={mine}
+            ownerIsYou={msg.senderId === user.id}
+            onVote={onVotePoll}
+            onClose={onClosePoll}
+          />
+        )
+      }
+    }
+  }
   if (media && !deleted) {
     const photo = media.file?.kind === MediaKind.PHOTO
     return (
@@ -1316,6 +1950,522 @@ function MediaImage({
         loading="lazy"
       />
     </button>
+  )
+}
+
+/** Resolves a file id to an object URL once, handling the blob cache. */
+function useFileUrl(fileId: string): string | undefined {
+  const [url, setUrl] = useState<string>()
+  useEffect(() => {
+    let alive = true
+    setUrl(undefined)
+    api
+      .fileBlobUrl(fileId)
+      .then((u) => alive && setUrl(u))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [fileId])
+  return url
+}
+
+function VoiceBubble({
+  file,
+  durationMs,
+  mine,
+}: {
+  file: FileShape
+  durationMs: number
+  mine: boolean
+}) {
+  const { t } = useTranslation()
+  const url = useFileUrl(file.id)
+  const audioRef = useRef<HTMLAudioElement>(null)
+  const [playing, setPlaying] = useState(false)
+  const [elapsed, setElapsed] = useState(0)
+  const [mediaDuration, setMediaDuration] = useState<number>(durationMs || 0)
+  const shown = mediaDuration > 0 ? mediaDuration : durationMs
+  const pct = shown > 0 ? Math.min(100, (elapsed * 1000) / shown) : 0
+
+  function toggle(): void {
+    const audio = audioRef.current
+    if (!audio || !url) return
+    if (playing) {
+      audio.pause()
+    } else {
+      void audio.play()
+    }
+  }
+
+  function seek(e: React.MouseEvent<HTMLDivElement>): void {
+    e.stopPropagation()
+    const audio = audioRef.current
+    if (!audio || !url || shown <= 0) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+    audio.currentTime = (ratio * shown) / 1000
+    setElapsed(audio.currentTime)
+  }
+
+  function onKey(e: React.KeyboardEvent<HTMLDivElement>): void {
+    if (e.key === " " || e.key === "Enter") {
+      e.preventDefault()
+      toggle()
+    }
+  }
+
+  return (
+    <div
+      onClick={toggle}
+      onKeyDown={onKey}
+      role="button"
+      tabIndex={0}
+      aria-label={t("helper.voiceMessage")}
+      className={`flex w-56 max-w-full cursor-pointer select-none items-center gap-2 py-0.5 ${mine ? "text-accent-ink" : "text-text"}`}
+    >
+      <audio
+        ref={audioRef}
+        preload="metadata"
+        src={url}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration
+          if (d && Number.isFinite(d) && d > 0) setMediaDuration(Math.round(d * 1000))
+        }}
+        onTimeUpdate={(e) => setElapsed(e.currentTarget.currentTime)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false)
+          setElapsed(0)
+        }}
+      />
+      <button
+        onClick={(e) => {
+          e.stopPropagation()
+          toggle()
+        }}
+        disabled={!url}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/20 text-white transition hover:brightness-110 disabled:opacity-40"
+        aria-label={t("helper.voiceMessage")}
+      >
+        {playing ? <I.PauseIcon className="h-3.5 w-3.5" /> : <I.PlayIcon className="h-3.5 w-3.5" />}
+      </button>
+      <div
+        onClick={seek}
+        className={`relative h-1.5 min-w-16 flex-1 cursor-pointer overflow-hidden rounded-full ${mine ? "bg-white/25" : "bg-elevated"}`}
+      >
+        <div
+          className={`absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/80" : "bg-accent"}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <span className={`shrink-0 text-[11px] tabular-nums ${mine ? "text-accent-ink/70" : "text-muted"}`}>
+        {fmtDuration(shown - elapsed * 1000)}
+      </span>
+    </div>
+  )
+}
+
+function StickerBubble({ file, alt }: { file: FileShape; alt: string }) {
+  const url = useFileUrl(file.id)
+  if (!url) return <div className="h-16 w-16 animate-pulse rounded-xl bg-elevated" />
+  return (
+    <img
+      src={url}
+      alt={alt}
+      className="h-36 w-36 rounded-xl object-contain"
+      draggable={false}
+      loading="lazy"
+    />
+  )
+}
+
+function LocationBubble({
+  lat,
+  lng,
+  name,
+  mine,
+}: {
+  lat: number
+  lng: number
+  name: string
+  mine: boolean
+}) {
+  const { t } = useTranslation()
+  const dim = mine ? "text-accent-ink/70" : "text-muted"
+  return (
+    <div className={`flex min-w-44 max-w-full items-start gap-2.5 ${mine ? "text-accent-ink" : "text-text"}`}>
+      <I.MapPinIcon
+        className={`mt-0.5 h-5 w-5 shrink-0 ${mine ? "text-accent-ink/80" : "text-accent"}`}
+      />
+      <div className="min-w-0">
+        <div className="truncate text-sm font-medium">{name || t("helper.location")}</div>
+        <div className={`text-xs tabular-nums ${dim}`}>
+          {fmtCoordinate(lat)}, {fmtCoordinate(lng)}
+        </div>
+        <a
+          href={`https://maps.google.com/?q=${lat},${lng}`}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="mt-0.5 inline-block text-xs underline underline-offset-2 hover:opacity-80"
+        >
+          {t("conv.openInMaps")}
+        </a>
+      </div>
+    </div>
+  )
+}
+
+function ContactBubble({
+  userId,
+  mine,
+  onOpenProfile,
+}: {
+  userId: string
+  mine: boolean
+  onOpenProfile: (peer: User) => void
+}) {
+  const { t } = useTranslation()
+  const [contact, setContact] = useState<User>()
+  useEffect(() => {
+    let alive = true
+    api
+      .userGet(userId)
+      .then((u) => alive && setContact(u))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [userId])
+  const name = contact ? displayName(contact) : t("helper.contact")
+  return (
+    <button
+      onClick={() => contact && onOpenProfile(contact)}
+      disabled={!contact}
+      className={`flex min-w-44 max-w-full items-center gap-2.5 rounded-lg p-1 pr-3 text-left transition ${
+        mine ? "hover:bg-white/10" : "hover:bg-elevated"
+      } disabled:cursor-default`}
+      aria-label={t("conv.viewProfile", { name })}
+    >
+      <Avatar name={name} size="md" />
+      <span className="min-w-0">
+        <span className="block truncate text-sm font-medium">{name}</span>
+        <span className={`block truncate text-xs ${mine ? "text-accent-ink/70" : "text-muted"}`}>
+          {contact ? `@${contact.username}` : t("helper.contact")}
+        </span>
+      </span>
+    </button>
+  )
+}
+
+function PollBubble({
+  poll,
+  mine,
+  ownerIsYou,
+  onVote,
+  onClose,
+}: {
+  poll: PollSnapshot
+  mine: boolean
+  ownerIsYou: boolean
+  onVote: (optionId: number) => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const dim = mine ? "text-accent-ink/70" : "text-muted"
+  const total = Number(poll.totalVotes ?? 0n)
+  const cast = poll.options.some((o) => o.mine)
+  return (
+    <div className={`min-w-56 max-w-xs ${mine ? "text-accent-ink" : "text-text"}`}>
+      <div className="flex items-start gap-2">
+        <I.PollIcon className="mt-0.5 h-4 w-4 shrink-0" />
+        <div className="min-w-0">
+          <div className="break-words text-sm font-semibold leading-snug">{poll.question}</div>
+          <div className={`text-[11px] ${dim}`}>
+            {t("conv.voteCount", { count: total })}
+            {poll.anonymous ? ` · ${t("conv.anonymous")}` : ""}
+          </div>
+        </div>
+      </div>
+      <div className="mt-2 flex flex-col gap-1.5">
+        {poll.options.map((opt) => {
+          const pct = opt.pct ?? 0
+          return (
+            <button
+              key={opt.id}
+              disabled={poll.closed}
+              onClick={() => onVote(opt.id)}
+              className={`relative overflow-hidden rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
+                opt.mine
+                  ? "border-accent font-semibold"
+                  : mine
+                    ? "border-white/25 hover:bg-white/10"
+                    : "border-border hover:bg-elevated"
+              } disabled:opacity-80`}
+              aria-label={opt.text}
+            >
+              <span
+                className={`absolute inset-y-0 left-0 ${
+                  opt.mine ? "bg-white/25" : mine ? "bg-white/10" : "bg-accent/15"
+                }`}
+                style={{ width: `${Math.min(100, pct)}%` }}
+              />
+              <span className="relative flex items-center justify-between gap-2">
+                <span>{opt.text}</span>
+                <span className={`shrink-0 tabular-nums ${opt.mine ? "font-semibold" : dim}`}>
+                  {poll.closed || cast ? `${pct}% · ${opt.votes}` : t("conv.voteBtn")}
+                </span>
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      {poll.closed ? (
+        <div className={`mt-2 flex items-center gap-1 text-xs ${dim}`}>
+          <I.CloseIcon className="h-3 w-3" /> {t("conv.closed")}
+        </div>
+      ) : (
+        <div className={`mt-2 flex items-center justify-between text-xs ${dim}`}>
+          <span>{cast ? t("conv.removeVote") : t("conv.voteOne")}</span>
+          {ownerIsYou && (
+            <button
+              onClick={onClose}
+              className="rounded p-0.5 underline underline-offset-2 transition hover:opacity-80"
+              aria-label={t("conv.closePoll")}
+            >
+              {t("conv.closePoll")}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Contact picker for the share-a-contact composer flow. */
+function ContactShareModal({
+  title,
+  empty,
+  all,
+  busyFromPicker,
+  onDismiss,
+  onPick,
+}: {
+  title: string
+  empty: string
+  all: string
+  busyFromPicker: boolean
+  onDismiss: () => void
+  onPick: (userId: string) => void
+}) {
+  const { t } = useTranslation()
+  const [contacts, setContacts] = useState<User[]>([])
+  const [q, setQ] = useState("")
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string>()
+  useEffect(() => {
+    let alive = true
+    api
+      .listContacts()
+      .then((list) => {
+        if (alive) setContacts(list)
+      })
+      .catch(() => {
+        if (alive) setError(empty)
+      })
+      .finally(() => {
+        if (alive) setLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [empty])
+  const needle = q.trim().toLowerCase()
+  const filtered = needle
+    ? contacts.filter((c) => displayName(c).toLowerCase().includes(needle))
+    : contacts
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
+      onClick={onDismiss}
+      data-contact-picker
+    >
+      <div
+        className="flex max-h-[70vh] w-full max-w-sm flex-col overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <h2 className="text-sm font-semibold">{title}</h2>
+          <button
+            onClick={onDismiss}
+            aria-label={title}
+            className="rounded p-1 text-muted transition hover:bg-elevated hover:text-text"
+          >
+            <I.CloseIcon className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="border-b border-border p-3">
+          <input
+            autoFocus
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder={all}
+            className="w-full rounded-lg border border-border bg-elevated px-3 py-1.5 text-sm text-text outline-none placeholder:text-muted/70"
+          />
+        </div>
+        <div className="flex-1 overflow-y-auto p-2">
+          {loading && <p className="p-3 text-center text-sm text-muted">{t("conv.loading")}</p>}
+          {error && !loading && <p className="p-3 text-center text-sm text-danger">{error}</p>}
+          {!loading && !error && filtered.length === 0 && (
+            <p className="p-3 text-center text-sm text-muted">{empty}</p>
+          )}
+          {filtered.map((c) => (
+            <button
+              key={c.id}
+              disabled={busyFromPicker}
+              onClick={() => onPick(c.id)}
+              className="flex w-full items-center gap-2.5 rounded-lg p-2 text-left transition hover:bg-elevated disabled:opacity-40"
+            >
+              <Avatar name={displayName(c)} size="sm" />
+              <span className="min-w-0">
+                <span className="block truncate text-sm text-text">{displayName(c)}</span>
+                <span className="block truncate text-xs text-muted">@{c.username}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Composer for sending a poll: question, options, anonymity toggle. */
+function PollComposerModal({
+  title,
+  questionPlaceholder,
+  optionPlaceholder,
+  addOption,
+  anonymous,
+  voteBtn,
+  busy,
+  onDismiss,
+  onSubmit,
+}: {
+  title: string
+  questionPlaceholder: string
+  optionPlaceholder: string
+  addOption: string
+  anonymous: string
+  voteBtn: string
+  busy: boolean
+  onDismiss: () => void
+  onSubmit: (poll: { question: string; options: string[]; anonymous: boolean }) => void
+}) {
+  const { t } = useTranslation()
+  const [question, setQuestion] = useState("")
+  const [options, setOptions] = useState(["", ""])
+  const [isAnonymous, setIsAnonymous] = useState(false)
+  const valid = question.trim().length > 0 && options.filter((o) => o.trim()).length >= 2
+  function submit(): void {
+    onSubmit({
+      question: question.trim(),
+      options: options.map((o) => o.trim()).filter(Boolean),
+      anonymous: isAnonymous,
+    })
+  }
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
+      onClick={onDismiss}
+      data-poll-picker
+    >
+      <div
+        className="flex max-h-[80vh] w-full max-w-sm flex-col overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <h2 className="text-sm font-semibold">{title}</h2>
+          <button
+            onClick={onDismiss}
+            aria-label={title}
+            className="rounded p-1 text-muted transition hover:bg-elevated hover:text-text"
+          >
+            <I.CloseIcon className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-4">
+          <input
+            autoFocus
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            maxLength={200}
+            placeholder={questionPlaceholder}
+            className="w-full rounded-lg border border-border bg-elevated px-3 py-2 text-sm text-text outline-none placeholder:text-muted/70"
+          />
+          <div className="mt-3 flex flex-col gap-2">
+            {options.map((opt, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <input
+                  value={opt}
+                  onChange={(e) =>
+                    setOptions((opts) => opts.map((o, j) => (j === i ? e.target.value : o)))
+                  }
+                  maxLength={80}
+                  placeholder={optionPlaceholder}
+                  className="flex-1 rounded-lg border border-border bg-elevated px-3 py-2 text-sm text-text outline-none placeholder:text-muted/70"
+                />
+                {options.length > 2 && (
+                  <button
+                    onClick={() => setOptions((opts) => opts.filter((_, j) => j !== i))}
+                    disabled={busy}
+                    aria-label={title}
+                    className="rounded p-1 text-muted transition hover:bg-elevated hover:text-danger disabled:opacity-40"
+                  >
+                    <I.CloseIcon className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          {options.length < 10 && (
+            <button
+              onClick={() => setOptions((opts) => [...opts, ""])}
+              disabled={busy}
+              className="mt-2 flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-accent transition hover:bg-elevated disabled:opacity-40"
+            >
+              <I.PlusIcon className="h-3.5 w-3.5" /> {addOption}
+            </button>
+          )}
+          <label className="mt-3 flex items-center gap-2 text-sm text-text">
+            <input
+              type="checkbox"
+              checked={isAnonymous}
+              onChange={(e) => setIsAnonymous(e.target.checked)}
+              disabled={busy}
+              className="h-4 w-4 accent-[var(--color-accent)]"
+            />
+            {anonymous}
+          </label>
+        </div>
+        <div className="flex gap-2 border-t border-border p-3">
+          <button
+            onClick={onDismiss}
+            className="flex-1 rounded-lg py-2 text-sm font-medium text-muted transition hover:bg-elevated hover:text-text"
+          >
+            {t("conv.cancelEdit")}
+          </button>
+          <button
+            onClick={submit}
+            disabled={!valid || busy}
+            className="flex-1 rounded-lg bg-accent py-2 text-sm font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-40"
+          >
+            {voteBtn}
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
 

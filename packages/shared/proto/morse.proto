@@ -39,6 +39,11 @@ message ClientEnvelope {
     // resolved server-side so the copy is authoritative and gets a
     // forwarded_from marker.
     ForwardMessage forward_message = 13;
+    // Casts a poll vote. A user holds at most one vote per poll option; voting
+    // on another option moves the vote, and remove=true withdraws it.
+    VoteMessage vote_message = 14;
+    // Closes a poll, freezing further voting. Only the poll creator may send it.
+    ClosePoll close_poll = 15;
   }
 }
 
@@ -64,6 +69,13 @@ message ServerEnvelope {
     MessageReacted message_reacted = 15;
     // Broad or withdrawn (message_id cleared) pin event for a conversation.
     MessagePinned message_pinned = 16;
+    // A message's poll state changed (vote cast/moved/withdrawn or poll
+    // closed). Broadcasts carry counts with mine cleared (per-observer).
+    PollUpdated poll_updated = 17;
+    // The user's chat folders changed on another device (created/updated/deleted
+    // or reordered). Payload is intentionally empty: clients refetch
+    // GET /v1/folders for the authoritative state.
+    FoldersUpdated folders_updated = 18;
   }
 }
 
@@ -138,6 +150,21 @@ message ReadUpTo {
   uint64 seq = 2;
 }
 
+// Casts, moves, or withdraws a vote on a polling message. option_id is
+// 1-based; set remove=true to clear the sender's vote entirely.
+message VoteMessage {
+  string conversation_id = 1;
+  string message_id = 2;
+  uint32 option_id = 3;
+  bool remove = 4;
+}
+
+// Closes a poll, freezing further voting. Must come from the poll creator.
+message ClosePoll {
+  string conversation_id = 1;
+  string message_id = 2;
+}
+
 // The peer's device has ingested everything up to seq (auto-sent by the
 // client as soon as it processes incoming messages).
 message DeliveredUpTo {
@@ -205,6 +232,15 @@ message MessageReacted {
   repeated Reaction reactions = 3;
 }
 
+// A message's poll state changed: a vote was cast/moved/withdrawn or the poll
+// was closed. Broadcasts carry counts with mine cleared (per-observer).
+// Page-fetched Message.poll carries an accurate mine for the requesting user.
+message PollUpdated {
+  string conversation_id = 1;
+  string message_id = 2;
+  Poll poll = 3;
+}
+
 // A conversation's pinned message changed. Broadcast to all channel members
 // when a message is pinned or unpinned. message_id is empty on unpin; message
 // is populated (for the pinned message) when pinning.
@@ -215,6 +251,11 @@ message MessagePinned {
   uint64 at = 4;
   Message message = 5;
 }
+
+// Server → client notice that the user's chat folders changed (created,
+// updated, deleted, or reordered) on another device or via REST. Carry no
+// payload: the client refetches GET /v1/folders to rebuild its list.
+message FoldersUpdated {}
 
 // One emoji summary on a message: how many users reacted and — where the
 // server knows the observer — whether that observer is one of them.
@@ -324,6 +365,8 @@ enum MessageKind {
 enum MediaKind {
   MEDIA_KIND_FILE = 0;
   MEDIA_KIND_PHOTO = 1;
+  MEDIA_KIND_AUDIO = 2;
+  MEDIA_KIND_VIDEO = 3;
 }
 
 // Attachment metadata carried by media messages. Rendered inline for photos,
@@ -352,7 +395,70 @@ message MessageContent {
   oneof type {
     TextContent text = 1;
     MediaContent media = 2;
+    VoiceContent voice = 3;
+    StickerContent sticker = 4;
+    LocationContent location = 5;
+    ContactContent contact = 6;
+    PollContent poll = 7;
   }
+}
+
+// A voice message: an audio recording sent via the composer's mic. Rendered
+// as a playable clip with the sender-recorded duration.
+message VoiceContent {
+  File file = 1;
+  uint32 duration_ms = 2;
+}
+
+// A pre-made graphic sent from the sticker picker. Clients render the file
+// full-size; emoji is informational (the sticker it depicts).
+message StickerContent {
+  File file = 1;
+  string emoji = 2;
+}
+
+// A shared GPS position rendered as a coordinates card with an open-in-maps
+// action.
+message LocationContent {
+  double latitude = 1;
+  double longitude = 2;
+  string name = 3;
+}
+
+// Shares a Morse user as a contact card. user_id references a registered
+// username; clients render the user's avatar/name and can jump to their
+// profile or start a chat.
+message ContactContent {
+  string user_id = 1;
+}
+
+// An interactive multiple-option poll. Question + options are immutable after
+// creation; vote totals are derived server-side and attached per-read.
+message PollContent {
+  Poll poll = 1;
+}
+
+// A poll embedded in a poll message. counts (`votes`) are always authoritative
+// snapshots: exact totals known to the server at read/broadcast time.
+message Poll {
+  string question = 1;
+  repeated PollOption options = 2;
+  bool closed = 3;
+  // When true the server does not identify voters; mine is never set.
+  bool anonymous = 4;
+  uint64 total_votes = 5;
+}
+
+message PollOption {
+  string text = 1;
+  // 1-based, stable for the life of the poll. Used by VoteMessage.
+  uint32 id = 2;
+  uint32 votes = 3;
+  // Whether the observing user voted for this option (per-observer; unset on
+  // broadcasts and for anonymous polls).
+  bool mine = 4;
+  // votes as a percentage of total_votes (0-100), for progress bars.
+  optional uint32 pct = 5;
 }
 
 message TextContent {

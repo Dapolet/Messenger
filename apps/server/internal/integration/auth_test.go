@@ -80,6 +80,59 @@ func TestSameDeviceReusesSession(t *testing.T) {
 	}
 }
 
+// TestLogoutRemovesSessionAndAvoidsDuplicates covers sign-out cleanup: logout
+// removes the current session row (so it disappears from the device list), the
+// old access/refresh tokens stop working, and a re-login from the same device
+// yields exactly one fresh session instead of stacking duplicates.
+func TestLogoutRemovesSessionAndAvoidsDuplicates(t *testing.T) {
+	ctx := t.Context()
+	env := infra(t)
+
+	dest := "logout-" + uuid.NewString()[:8] + "@morse.test"
+	ip := "203.0.113.50"
+
+	env.issueCode(t, dest)
+	first, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, deviceID("d1", "primary", ip))
+	if err != nil {
+		t.Fatalf("VerifyCode (first login): %v", err)
+	}
+	sid1 := env.sessionOf(t, first)
+
+	// Sign out removes the row outright.
+	ok, err := env.auth.Logout(ctx, first.User.Id, sid1)
+	if err != nil || !ok {
+		t.Fatalf("Logout = %v, %v", ok, err)
+	}
+	if _, err := env.auth.ResolveSession(ctx, sid1); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Fatalf("ResolveSession after logout = %v, want ErrInvalidToken (row removed)", err)
+	}
+	sessions, err := env.auth.ListSessions(ctx, first.User.Id, sid1)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 0 {
+		t.Fatalf("ListSessions len = %d, want 0 after logout", len(sessions))
+	}
+	if _, err := env.auth.Refresh(ctx, first.RefreshToken, ip, device("primary", ip)); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Fatalf("old refresh after logout: err = %v, want ErrInvalidToken", err)
+	}
+
+	// Re-login on the same device: exactly one fresh session, no duplicates.
+	env.issueCode(t, dest)
+	second, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, deviceID("d1", "primary", ip))
+	if err != nil {
+		t.Fatalf("VerifyCode (re-login): %v", err)
+	}
+	sid2 := env.sessionOf(t, second)
+	sessions, err = env.auth.ListSessions(ctx, first.User.Id, sid2)
+	if err != nil {
+		t.Fatalf("ListSessions (re-login): %v", err)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("ListSessions len = %d, want 1 after re-login (no duplicates)", len(sessions))
+	}
+}
+
 func (e *testEnv) sessionOf(t *testing.T, res *auth.AuthResult) string {
 	t.Helper()
 	claims, err := e.auth.ParseAccessToken(res.AccessToken)
@@ -98,6 +151,14 @@ func TestVerifyCodeLifecycleAndSessions(t *testing.T) {
 	res, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, device("primary", ip))
 	if err != nil {
 		t.Fatalf("VerifyCode: %v", err)
+	}
+	var remainingCodes int
+	if err := env.db.Pool.QueryRow(ctx,
+		`select count(*) from login_codes where destination = $1`, dest).Scan(&remainingCodes); err != nil {
+		t.Fatalf("count login codes: %v", err)
+	}
+	if remainingCodes != 0 {
+		t.Fatalf("remaining login codes = %d, want 0 after verification", remainingCodes)
 	}
 	if res.User.Id == "" || res.AccessToken == "" || res.RefreshToken == "" {
 		t.Fatal("VerifyCode returned empty identity/tokens")
@@ -233,6 +294,23 @@ func TestRequestCodeRateLimitAndTooMany(t *testing.T) {
 	}
 	if err := env.auth.RequestCode(ctx, dest2, "email", ip2); !errors.Is(err, auth.ErrTooManyCodes) {
 		t.Fatalf("RequestCode with 3 live codes: err = %v, want ErrTooManyCodes", err)
+	}
+
+	dest3 := "cleanup-" + uuid.NewString()[:8] + "@morse.test"
+	ip3 := "203.0.113.33"
+	if err := env.db.InsertLoginCode(ctx, dest3, "email", code, 10*time.Minute); err != nil {
+		t.Fatalf("InsertLoginCode cleanup case: %v", err)
+	}
+	var id string
+	if err := env.db.Pool.QueryRow(ctx,
+		`select id::text from login_codes where destination = $1`, dest3).Scan(&id); err != nil {
+		t.Fatalf("find cleanup code: %v", err)
+	}
+	if err := env.db.ConsumeLoginCode(ctx, id); err != nil {
+		t.Fatalf("consume cleanup code: %v", err)
+	}
+	if err := env.auth.RequestCode(ctx, dest3, "email", ip3); err != nil {
+		t.Fatalf("RequestCode after consumed code cleanup: %v", err)
 	}
 
 	// Garbage destinations never mint anything.

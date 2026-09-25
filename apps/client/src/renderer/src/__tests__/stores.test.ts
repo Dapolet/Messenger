@@ -25,6 +25,7 @@ import {
   messagesStore,
   presence,
   presenceStore,
+  resolveTheme,
   typing,
   typingStore,
 } from "../stores"
@@ -549,7 +550,7 @@ describe("presence, typing, and connection stores", () => {
 })
 
 describe("appearance store", () => {
-  it("persists theme and accent changes to localStorage", () => {
+  it("persists theme preferences to localStorage", () => {
     const store = new Map<string, string>()
     vi.stubGlobal("localStorage", {
       getItem: (k: string) => store.get(k) ?? null,
@@ -558,13 +559,12 @@ describe("appearance store", () => {
     })
 
     appearance.setTheme("light")
-    appearance.setAccent("teal")
 
-    expect(appearanceStore.get()).toEqual({ theme: "light", accent: "teal" })
-    expect(store.get("morse.appearance")).toBe(JSON.stringify({ theme: "light", accent: "teal" }))
+    expect(appearanceStore.get()).toEqual({ theme: "light" })
+    expect(store.get("bloom.appearance")).toBe(JSON.stringify({ theme: "light" }))
   })
 
-  it("reads a previously persisted appearance on module load", async () => {
+  it("migrates the legacy appearance preference without keeping its accent", async () => {
     const store = new Map<string, string>([
       ["morse.appearance", JSON.stringify({ theme: "light", accent: "sky" })],
     ])
@@ -576,11 +576,21 @@ describe("appearance store", () => {
 
     vi.resetModules()
     const mod = await import("../stores")
-    expect(mod.appearanceStore.get()).toEqual({ theme: "light", accent: "sky" })
+    expect(mod.appearanceStore.get()).toEqual({ theme: "light" })
+    expect(store.get("bloom.appearance")).toBe(JSON.stringify({ theme: "light" }))
   })
 
-  it("falls back to defaults when the stored payload is malformed", async () => {
-    const store = new Map<string, string>([["morse.appearance", "{not json"]])
+  it("uses the system preference for the system theme", () => {
+    const matchMedia = vi.fn().mockReturnValue({ matches: true })
+    vi.stubGlobal("window", { matchMedia })
+
+    expect(resolveTheme("system")).toBe("dark")
+    expect(resolveTheme("light")).toBe("light")
+    expect(matchMedia).toHaveBeenCalledWith("(prefers-color-scheme: dark)")
+  })
+
+  it("falls back to system when the stored payload is malformed", async () => {
+    const store = new Map<string, string>([["bloom.appearance", "{not json"]])
     vi.stubGlobal("localStorage", {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => void store.set(k, v),
@@ -589,6 +599,6 @@ describe("appearance store", () => {
 
     vi.resetModules()
     const mod = await import("../stores")
-    expect(mod.appearanceStore.get()).toEqual({ theme: "dark", accent: "amber" })
+    expect(mod.appearanceStore.get()).toEqual({ theme: "system" })
   })
 })

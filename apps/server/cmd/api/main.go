@@ -15,16 +15,19 @@ import (
 	"syscall"
 	"time"
 
+	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/redis/go-redis/v9"
 
 	"morse/server/internal/auth"
 	"morse/server/internal/chats"
 	"morse/server/internal/config"
 	"morse/server/internal/files"
+	"morse/server/internal/folders"
 	"morse/server/internal/httpserver"
 	"morse/server/internal/messages"
 	"morse/server/internal/observability"
 	"morse/server/internal/presence"
+	"morse/server/internal/push"
 	"morse/server/internal/storage"
 	"morse/server/internal/store"
 	"morse/server/internal/sync"
@@ -44,6 +47,13 @@ func run() error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+	if cfg.VAPIDPrivateKey == "" && cfg.AppEnv != "production" {
+		pub, priv, kerr := webpush.GenerateVAPIDKeys()
+		if kerr != nil {
+			return kerr
+		}
+		cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey = pub, priv
 	}
 	logger := setupLogger(cfg)
 	slog.SetDefault(logger)
@@ -89,10 +99,13 @@ func run() error {
 	filesSvc := files.New(db, bucket, cfg.MaxUploadBytes)
 	msgSvc := messages.New(db, metrics, filesSvc)
 	chatsSvc := chats.New(db, usersSvc, presenceSvc)
+	foldersSvc := folders.New(db)
+	pushSvc := push.New(db, presenceSvc, cfg, logger)
 
 	authSvc := auth.New(db, rdb, cfg, metrics, usersSvc)
 
 	gateway := wsgateway.New(logger, rdb, db, metrics, authSvc, chatsSvc, msgSvc, presenceSvc, typingSvc, syncSvc, usersSvc)
+	gateway.SetPush(pushSvc)
 	gateway.Start()
 	defer gateway.Stop()
 
@@ -106,7 +119,9 @@ func run() error {
 		Chats:    chatsSvc,
 		Messages: msgSvc,
 		Files:    filesSvc,
+		Folders:  foldersSvc,
 		Gateway:  gateway,
+		Push:     pushSvc,
 	})
 
 	server := &http.Server{

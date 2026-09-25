@@ -99,7 +99,7 @@ function deviceID(): string {
 function deviceInfo(): { name: string; platform: string; user_agent: string; id: string } {
   const ua = navigator.userAgent
   return {
-    name: bridge ? "Morse Desktop" : "Morse Web",
+    name: bridge ? "Bloom Desktop" : "Bloom Web",
     platform: (navigator as any).platform || "web",
     user_agent: ua,
     id: deviceID(),
@@ -138,7 +138,9 @@ async function request<T>(
     }
     throw new ApiError(res.status, message)
   }
-  return (await res.json()) as T
+  if (res.status === 204 || res.status === 205) return undefined as T
+  const text = await res.text()
+  return (text.length > 0 ? JSON.parse(text) : undefined) as T
 }
 
 async function tryRefresh(): Promise<boolean> {
@@ -191,6 +193,23 @@ export async function restoreSession(): Promise<User | null> {
   return me()
 }
 
+/**
+ * Best-effort server-side logout: removes the current session row so it no
+ * longer appears in the device list. The access token is captured synchronously
+ * and the call is fire-and-forget (no refresh-on-401), so local sign-out stays
+ * instant and works offline.
+ */
+export function logoutSession(): void {
+  const token = accessToken
+  if (!token) return
+  const signal = "timeout" in AbortSignal ? AbortSignal.timeout(5_000) : undefined
+  void fetch(`${BASE}/v1/auth/logout`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  }).catch(() => undefined)
+}
+
 // ---- authed api ---------------------------------------------------------
 
 interface MeSchema {
@@ -199,7 +218,7 @@ interface MeSchema {
 
 export async function me(): Promise<User> {
   const res = await request<MeSchema>("/v1/me", { auth: true })
-  return fromJson(UserSchema, res as never)
+  return fromJson(UserSchema, res as never, { ignoreUnknownFields: true })
 }
 
 export interface Privacy {
@@ -217,7 +236,7 @@ type MeRaw = MeSchema & { privacy?: unknown }
 export async function meFull(): Promise<MeFull> {
   const res = await request<MeRaw>("/v1/me", { auth: true })
   return {
-    user: fromJson(UserSchema, res as never),
+    user: fromJson(UserSchema, res as never, { ignoreUnknownFields: true }),
     privacy: (res.privacy as Privacy) ?? { last_seen: "everyone" },
   }
 }
@@ -237,7 +256,7 @@ export async function patchMe(patch: {
   if (patch.avatar_file_id !== undefined) body.avatar_file_id = patch.avatar_file_id
   const res = await request<MeRaw>("/v1/me", { method: "PATCH", body, auth: true })
   return {
-    user: fromJson(UserSchema, res as never),
+    user: fromJson(UserSchema, res as never, { ignoreUnknownFields: true }),
     privacy: (res.privacy as Privacy) ?? { last_seen: "everyone" },
   }
 }
@@ -331,6 +350,59 @@ function parseChatDTO(raw: ChatRaw): ChatDTO {
 export async function listChats(): Promise<ChatDTO[]> {
   const res = await request<ChatRaw[]>("/v1/chats", { auth: true })
   return res.map(parseChatDTO)
+}
+
+// ---- folders --------------------------------------------------------------
+
+export interface FolderFilterDTO {
+  include_chat_ids: string[]
+  exclude_chat_ids: string[]
+  unread_only: boolean
+}
+
+export interface FolderDTO {
+  id: string
+  name: string
+  position: number
+  filter: FolderFilterDTO
+  chat_ids: string[]
+  created_at: string
+  updated_at: string
+}
+
+export async function listFolders(): Promise<FolderDTO[]> {
+  const res = await request<{ folders: FolderDTO[] }>("/v1/folders", { auth: true })
+  return res.folders
+}
+
+export async function createFolder(name: string, filter: FolderFilterDTO): Promise<FolderDTO> {
+  return request<FolderDTO>("/v1/folders", { method: "POST", body: { name, filter }, auth: true })
+}
+
+export async function updateFolder(
+  id: string,
+  patch: { name?: string; filter?: FolderFilterDTO },
+): Promise<FolderDTO> {
+  return request<FolderDTO>(`/v1/folders/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: patch,
+    auth: true,
+  })
+}
+
+export async function deleteFolder(id: string): Promise<void> {
+  await request(`/v1/folders/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    auth: true,
+  })
+}
+
+export async function reorderFolders(folderIds: string[]): Promise<void> {
+  await request<{ ok: boolean }>("/v1/folders/order", {
+    method: "PUT",
+    body: { folder_ids: folderIds },
+    auth: true,
+  })
 }
 
 export async function startDirect(userId: string): Promise<ChatDTO> {
@@ -462,6 +534,34 @@ export async function setChatMute(chatId: string, until?: Date): Promise<void> {
   })
 }
 
+/** Deletes the conversation for every member ("delete for everyone"). */
+export async function deleteChat(chatId: string): Promise<void> {
+  await request(`/v1/chats/${encodeURIComponent(chatId)}`, {
+    method: "DELETE",
+    auth: true,
+  })
+}
+
+export type PushKeyResponse = { publicKey: string; enabled: boolean }
+
+export type PushSubscriptionJson = {
+  endpoint: string
+  keys: { p256dh: string; auth: string }
+}
+
+/** The VAPID application server key; `enabled:false` when push is not configured. */
+export async function pushKey(): Promise<PushKeyResponse> {
+  return request<PushKeyResponse>("/v1/push/key")
+}
+
+export async function pushSubscribe(sub: PushSubscriptionJson): Promise<void> {
+  await request("/v1/push/subscribe", { method: "POST", body: sub, auth: true })
+}
+
+export async function pushUnsubscribe(endpoint: string): Promise<void> {
+  await request("/v1/push/unsubscribe", { method: "POST", body: { endpoint }, auth: true })
+}
+
 /**
  * The conversation's pinned message, if any. The wire top-level key is
  * `message: Message|null` — null when nothing is pinned.
@@ -493,7 +593,7 @@ export async function setMessagePin(
 
 // ---- files / attachments --------------------------------------------------
 
-export type UploadKind = "photo" | "file" | "thumb" | "auto"
+export type UploadKind = "photo" | "file" | "thumb" | "audio" | "video" | "auto"
 
 function rawToFile(raw: { [k: string]: unknown }): FileShape {
   return fromJson(FileSchema, raw as never)
@@ -513,6 +613,10 @@ export function uploadFile(
   signal?: AbortSignal,
 ): Promise<FileShape> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ApiError(0, "cancelled"))
+      return
+    }
     const xhr = new XMLHttpRequest()
     xhr.open("POST", `${BASE}/v1/files`)
     if (accessToken) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`)
@@ -521,12 +625,19 @@ export function uploadFile(
         if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100))
       }
     }
+    let settled = false
+    const done = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      fn()
+    }
     signal?.addEventListener("abort", () => xhr.abort())
-    const fail = (status: number, message: string) => reject(new ApiError(status, message))
+    const fail = (status: number, message: string) => done(() => reject(new ApiError(status, message)))
+    xhr.onabort = () => fail(0, "cancelled")
     xhr.onload = async () => {
       if (xhr.status === 401 && !retried) {
         if (await tryRefresh()) {
-          resolve(uploadFile(file, kind, onProgress, true, signal))
+          done(() => resolve(uploadFile(file, kind, onProgress, true, signal)))
         } else {
           fail(401, "unauthorized")
         }
@@ -545,7 +656,7 @@ export function uploadFile(
       }
       try {
         const body = JSON.parse(xhr.responseText) as { file?: { [k: string]: unknown } }
-        resolve(rawToFile(body.file ?? {}))
+        done(() => resolve(rawToFile(body.file ?? {})))
       } catch {
         fail(xhr.status, "upload response could not be parsed")
       }
@@ -574,7 +685,7 @@ export interface ResumableProgress {
  */
 export async function uploadFileResumable(
   file: globalThis.File,
-  kind: "photo" | "file",
+  kind: UploadKind,
   onProgress?: (p: ResumableProgress) => void,
   signal?: AbortSignal,
 ): Promise<FileShape> {

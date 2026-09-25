@@ -73,6 +73,22 @@ func TestGenerateCode(t *testing.T) {
 	}
 }
 
+func TestIsValidCode(t *testing.T) {
+	valid := []string{"000000", "123456", "999999"}
+	for _, code := range valid {
+		if !IsValidCode(code) {
+			t.Errorf("IsValidCode(%q) = false, want true", code)
+		}
+	}
+
+	invalid := []string{"", "12345", "1234567", "12345a", "12 456", "１２３４５６"}
+	for _, code := range invalid {
+		if IsValidCode(code) {
+			t.Errorf("IsValidCode(%q) = true, want false", code)
+		}
+	}
+}
+
 func TestCodeHMAC(t *testing.T) {
 	s := &AuthService{cfg: &config.Config{OTPHMACSecret: []byte("unit-secret-0123456789abcdef")}}
 	h1 := s.codeHMAC("123456")

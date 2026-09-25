@@ -97,7 +97,10 @@ func (s *AuthService) RequestCode(ctx context.Context, rawDest, kind, ip string)
 		}
 		return errRateLimit
 	}
-	n, err := s.db.CountRecentCodes(ctx, dest, 5*time.Minute)
+	if err := s.db.DeleteStaleLoginCodes(ctx, dest, kind); err != nil {
+		return fmt.Errorf("auth: clear stale codes: %w", err)
+	}
+	n, err := s.db.CountRecentCodes(ctx, dest, kind, 5*time.Minute)
 	if err != nil {
 		return fmt.Errorf("auth: count codes: %w", err)
 	}
@@ -141,6 +144,9 @@ func (s *AuthService) VerifyCode(ctx context.Context, rawDest, kind, code, ip st
 		}
 		return nil, errRateLimit
 	}
+	if !IsValidCode(code) {
+		return nil, ErrInvalidCode
+	}
 
 	lc, err := s.db.LatestLoginCode(ctx, dest, kind)
 	if errors.Is(err, store.ErrNotFound) {
@@ -150,6 +156,9 @@ func (s *AuthService) VerifyCode(ctx context.Context, rawDest, kind, code, ip st
 		return nil, err
 	}
 	if time.Now().After(lc.ExpiresAt) {
+		if err := s.db.ConsumeLoginCode(ctx, lc.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("auth: clear expired code: %w", err)
+		}
 		return nil, ErrCodeExpired
 	}
 	if lc.Attempts >= 5 {
@@ -163,6 +172,9 @@ func (s *AuthService) VerifyCode(ctx context.Context, rawDest, kind, code, ip st
 		return nil, ErrInvalidCode
 	}
 	if err := s.db.ConsumeLoginCode(ctx, lc.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrInvalidCode
+		}
 		return nil, err
 	}
 
@@ -373,6 +385,21 @@ func (s *AuthService) Revoke(ctx context.Context, userID, sessionID string) (boo
 		s.ClearSessionCache(ctx, sessionID)
 		s.metrics.SessionRevokes.Inc()
 		s.audit(ctx, userID, sessionID, "session.revoke", map[string]any{}, "")
+	}
+	return ok, nil
+}
+
+// Logout removes the caller's current session so it disappears from the device
+// list instead of accumulating as revoked rows across logout/login cycles.
+func (s *AuthService) Logout(ctx context.Context, userID, sessionID string) (bool, error) {
+	ok, err := s.db.DeleteSession(ctx, sessionID, userID)
+	if err != nil {
+		return false, err
+	}
+	if ok {
+		s.ClearSessionCache(ctx, sessionID)
+		s.metrics.SessionRevokes.Inc()
+		s.audit(ctx, userID, sessionID, "session.logout", map[string]any{}, "")
 	}
 	return ok, nil
 }

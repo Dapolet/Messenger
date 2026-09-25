@@ -44,17 +44,41 @@ func (db *DB) IncrementLoginAttempts(ctx context.Context, id string) error {
 }
 
 func (db *DB) ConsumeLoginCode(ctx context.Context, id string) error {
-	_, err := db.Pool.Exec(ctx, `update login_codes set consumed_at = now() where id = $1::uuid`, id)
+	tag, err := db.Pool.Exec(ctx, `
+		with target as (
+			select destination, kind
+			from login_codes
+			where id = $1::uuid and consumed_at is null
+			for update
+		)
+		delete from login_codes
+		using target
+		where login_codes.destination = target.destination
+			and login_codes.kind = target.kind`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (db *DB) DeleteStaleLoginCodes(ctx context.Context, destination, kind string) error {
+	_, err := db.Pool.Exec(ctx, `
+		delete from login_codes
+		where destination = $1 and kind = $2
+			and (consumed_at is not null or expires_at <= now())`, destination, kind)
 	return err
 }
 
-// CountRecentCodes reports how many codes were issued to a destination recently
-// (used in addition to IP rate limits to throttle OTP spam).
-func (db *DB) CountRecentCodes(ctx context.Context, destination string, since time.Duration) (int, error) {
+func (db *DB) CountRecentCodes(ctx context.Context, destination, kind string, since time.Duration) (int, error) {
 	var n int
 	err := db.Pool.QueryRow(ctx, `
 		select count(*) from login_codes
-		where destination = $1 and created_at > now() - $2::interval`,
-		destination, since.String()).Scan(&n)
+		where destination = $1 and kind = $2
+			and consumed_at is null and expires_at > now()
+			and created_at > now() - $3::interval`,
+		destination, kind, since.String()).Scan(&n)
 	return n, err
 }

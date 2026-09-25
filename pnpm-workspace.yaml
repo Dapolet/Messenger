@@ -8,3 +8,9 @@ allowBuilds:
   electron: true
   esbuild: true
   electron-builder: true
+  app-builder-bin: true
+
+# electron-builder 24's bundled app-builder-bin 4.0.0 crashes on arm64 macOS
+# (Go runtime panic); override to the 4.2.x binary which fixes it.
+overrides:
+  app-builder-bin: 4.2.0

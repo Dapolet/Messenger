@@ -1,10 +1,16 @@
 import { app, BrowserWindow } from "electron"
 import { join, resolve } from "node:path"
 import { registerIpc } from "./ipc"
+import { registerPermissions } from "./permissions"
+import { registerAppProtocol, registerAppSchemePrivileges } from "./protocol"
 import { createTray } from "./tray"
 import { attachShortcuts } from "./shortcuts"
 import { initUpdater } from "./updater"
 import type { DeepLinkPayload } from "../preload/api"
+
+// Must run before the app is ready so `app://` is a privileged (secure,
+// standard) scheme by the time any window loads.
+registerAppSchemePrivileges()
 
 let win: BrowserWindow | null = null
 
@@ -60,7 +66,9 @@ function createWindow(): void {
   if (!app.isPackaged && devUrl) {
     void win.loadURL(devUrl)
   } else {
-    void win.loadFile(join(__dirname, "../renderer/index.html"))
+    // Serve the built renderer from a real origin so service workers (Web
+    // Push) and a stable localStorage partition work in the packaged app.
+    void win.loadURL("app://renderer/index.html")
   }
 }
 
@@ -92,6 +100,8 @@ if (!gotLock) {
   })
 
   app.whenReady().then(() => {
+    registerAppProtocol(join(__dirname, "../renderer"))
+    registerPermissions()
     createWindow()
     registerIpc(getMainWindow)
     createTray(focusMainWindow)

@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { User } from "@morse/shared"
 import * as desktop from "./desktop"
+import * as push from "./push"
 import * as realtime from "./realtime"
-import { chats, chatsStore, session, sessionStore, useStore } from "./stores"
+import { chats, chatsStore, folders, session, sessionStore, useStore } from "./stores"
 import { ChatList } from "./ui/ChatList"
 import { ContactsView } from "./ui/Contacts"
 import { Conversation } from "./ui/Conversation"
@@ -11,6 +12,7 @@ import { Login } from "./ui/Login"
 import { ProfileModal } from "./ui/Profile"
 import { SettingsView } from "./ui/Settings"
 import { Switcher } from "./ui/Switcher"
+import { SakuraBonsaiLogo } from "./ui/icons"
 
 export function App() {
   const { t } = useTranslation()
@@ -28,6 +30,7 @@ export function App() {
       return
     }
     chats.load().then(() => realtime.subscribePeerPresence())
+    void folders.load()
     realtime.startRealtime()
   }, [ready])
 
@@ -130,6 +133,12 @@ function Shell({ user }: { user: User }) {
     })
   }, [])
 
+  useEffect(() => {
+    return push.onServiceWorkerMessage((chatId) => {
+      if (chatId) openChatRef.current(chatId)
+    })
+  }, [])
+
   return (
     <div className="relative flex h-screen w-full overflow-hidden bg-bg text-text">
       <div className="w-72 shrink-0 border-r border-border md:w-80">
@@ -163,10 +172,8 @@ function Shell({ user }: { user: User }) {
       ) : (
         <main className="flex flex-1 items-center justify-center bg-bg">
           <div className="text-center">
-            <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-3xl bg-panel text-3xl font-bold text-accent">
-              M
-            </div>
-            <p className="text-sm font-medium text-text">Morse</p>
+            <SakuraBonsaiLogo className="mx-auto mb-3 h-16 w-16" />
+            <p className="text-sm font-medium text-text">Bloom</p>
             <p className="text-sm text-muted">{t("app.pickPrompt")}</p>
           </div>
         </main>

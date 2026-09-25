@@ -154,3 +154,16 @@ func (db *DB) RevokeSession(ctx context.Context, sessionID, userID string) (bool
 	}
 	return tag.RowsAffected() == 1, nil
 }
+
+// DeleteSession hard-deletes a session row (must belong to the caller). Used by
+// logout so the session is removed from the device list instead of lingering as
+// a revoked row; the same device reuses/recreates a single row on next login
+// via its stable device_id.
+func (db *DB) DeleteSession(ctx context.Context, sessionID, userID string) (bool, error) {
+	tag, err := db.Pool.Exec(ctx,
+		`delete from auth_sessions where id = $1::uuid and user_id = $2::uuid`, sessionID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}

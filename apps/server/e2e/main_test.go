@@ -23,6 +23,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/proto"
 
@@ -30,10 +31,12 @@ import (
 	"morse/server/internal/chats"
 	"morse/server/internal/config"
 	"morse/server/internal/files"
+	"morse/server/internal/folders"
 	"morse/server/internal/httpserver"
 	"morse/server/internal/messages"
 	"morse/server/internal/observability"
 	"morse/server/internal/presence"
+	"morse/server/internal/push"
 	"morse/server/internal/rpc"
 	"morse/server/internal/storage"
 	"morse/server/internal/store"
@@ -154,6 +157,19 @@ func boot(t *testing.T) *stack {
 	gateway := wsgateway.New(logger, rdb, db, metrics, authSvc, chatsSvc, msgSvc, presenceSvc, typingSvc, syncSvc, usersSvc)
 	gateway.Start()
 
+	vapidPub, vapidPriv, err := webpush.GenerateVAPIDKeys()
+	if err != nil {
+		t.Fatalf("generate vapid keys: %v", err)
+	}
+	pushSvc := push.New(db, presenceSvc, &config.Config{
+		VAPIDPublicKey:  vapidPub,
+		VAPIDPrivateKey: vapidPriv,
+		VAPIDSubject:    "mailto:e2e@morse.local",
+	}, logger)
+	gateway.SetPush(pushSvc)
+
+	foldersSvc := folders.New(db)
+
 	handler := httpserver.NewRouter(&httpserver.Deps{
 		Config:   &config.Config{AppEnv: "test", MaxUploadBytes: 25 << 20},
 		DB:       db,
@@ -164,7 +180,9 @@ func boot(t *testing.T) *stack {
 		Chats:    chatsSvc,
 		Messages: msgSvc,
 		Files:    filesSvc,
+		Folders:  foldersSvc,
 		Gateway:  gateway,
+		Push:     pushSvc,
 	})
 	srv := httptest.NewServer(handler)
 

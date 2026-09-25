@@ -2,6 +2,7 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ApiError, requestCode } from "../api"
 import { session } from "../stores"
+import * as I from "./icons"
 
 type Step = "email" | "code"
 
@@ -32,7 +33,7 @@ export function Login({ onDone }: { onDone: () => void }) {
 
   async function verify(e: React.FormEvent): Promise<void> {
     e.preventDefault()
-    if (busy || code.length < 4) return
+    if (busy || code.length !== 6) return
     setBusy(true)
     setError(undefined)
     try {
@@ -49,11 +50,9 @@ export function Login({ onDone }: { onDone: () => void }) {
     <div className="flex min-h-full items-center justify-center bg-bg px-4">
       <div className="w-full max-w-sm">
         <div className="mb-8 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-accent text-xl font-bold text-accent-ink">
-            M
-          </div>
+          <I.SakuraBonsaiLogo className="h-11 w-11" />
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-text">Morse</h1>
+            <h1 className="text-2xl font-semibold tracking-tight text-text">Bloom</h1>
             <p className="text-sm text-muted">{t("login.subtitle")}</p>
           </div>
         </div>
@@ -111,7 +110,7 @@ export function Login({ onDone }: { onDone: () => void }) {
                 </button>
                 <button
                   type="submit"
-                  disabled={busy || code.length < 4}
+                  disabled={busy || code.length !== 6}
                   className="ml-auto rounded-lg bg-accent px-4 py-2.5 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50"
                 >
                   {busy ? t("login.verifying") : t("login.signIn")}

@@ -20,9 +20,15 @@ import (
 )
 
 const (
-	maxTextLen      = 4096
-	maxCaptionLen   = 1024
-	maxTextEntities = 1000
+	maxTextLen         = 4096
+	maxCaptionLen      = 1024
+	maxTextEntities    = 1000
+	maxVoiceDurationMs = 15 * 60 * 1000 // 15 minutes of recorded audio
+	maxLocationNameLen = 200
+	maxPollQuestionLen = 200
+	maxPollOptionLen   = 80
+	minPollOptions     = 2
+	maxPollOptions     = 10
 )
 
 var (
@@ -84,7 +90,13 @@ func (s *Service) Send(ctx context.Context, senderID string, req *rpc.SendMessag
 	if created {
 		s.metrics.MessagesSent.Inc()
 	}
-	return Proto(row), created, nil
+	out := Proto(row)
+	if out.GetContent().GetPoll() != nil {
+		if err := s.attachPoll(ctx, req.ConversationId, out, senderID); err != nil {
+			return nil, false, err
+		}
+	}
+	return out, created, nil
 }
 
 // Forward copies an existing message into another conversation. The copy keeps
@@ -162,7 +174,13 @@ func (s *Service) Forward(ctx context.Context, senderID string, req *rpc.Forward
 	if created {
 		s.metrics.MessagesSent.Inc()
 	}
-	return Proto(row), created, nil
+	out := Proto(row)
+	if out.GetContent().GetPoll() != nil {
+		if err := s.attachPoll(ctx, req.ConversationId, out, senderID); err != nil {
+			return nil, false, err
+		}
+	}
+	return out, created, nil
 }
 
 // Edit updates an owned message's content. Text messages stay text; media
@@ -281,6 +299,185 @@ func (s *Service) React(ctx context.Context, userID, chatID, msgID, emoji string
 	return out, nil
 }
 
+// Vote casts, moves, or withdraws the caller's vote on a poll message. The
+// poll must exist in the chat, not be deleted and not be closed. optionID is
+// 1-based; remove=true withdraws. The returned Poll carries per-observer mine
+// for the voter (broadcast consumers strip it).
+func (s *Service) Vote(ctx context.Context, userID, chatID, msgID string, optionID uint32, remove bool) (*rpc.Poll, error) {
+	if _, err := uuid.Parse(msgID); err != nil {
+		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
+	}
+	row, err := s.db.MessageByID(ctx, chatID, msgID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.DeletedAt != nil {
+		return nil, ErrNotFound
+	}
+	if row.Kind != "poll" {
+		return nil, fmt.Errorf("%w: not a poll", ErrInvalid)
+	}
+	poll := pollFromContent(row.Content)
+	if poll == nil {
+		return nil, fmt.Errorf("%w: malformed poll content", ErrInvalid)
+	}
+	if poll.GetClosed() {
+		return nil, fmt.Errorf("%w: poll is closed", ErrInvalid)
+	}
+	if !remove {
+		if optionID == 0 || uint64(optionID) > uint64(len(poll.GetOptions())) {
+			return nil, fmt.Errorf("%w: invalid poll option", ErrInvalid)
+		}
+		if err := s.db.UpsertPollVote(ctx, chatID, msgID, userID, optionID); err != nil {
+			return nil, err
+		}
+	} else if err := s.db.ClearPollVote(ctx, chatID, msgID, userID); err != nil {
+		return nil, err
+	}
+	return s.projectPolicy(ctx, chatID, msgID, poll, userID)
+}
+
+// projectPolicy attaches authoritative vote totals onto a stored poll base for
+// one observer. Anonymous polls never carry mine, matching the wire contract.
+func (s *Service) projectPolicy(ctx context.Context, chatID, msgID string, base *rpc.Poll, observer string) (*rpc.Poll, error) {
+	votes, err := s.db.PollVotesForMessages(ctx, chatID, []string{msgID}, observer)
+	if err != nil {
+		return nil, err
+	}
+	return projectPollVotes(base, votes[msgID]), nil
+}
+
+// ClosePollMessage freezes the poll: further votes are rejected. The caller
+// must be the poll creator (ErrNotOwned otherwise). Returns the closed poll
+// snapshot with counts.
+func (s *Service) ClosePollMessage(ctx context.Context, userID, chatID, msgID string) (*rpc.Poll, error) {
+	if _, err := uuid.Parse(msgID); err != nil {
+		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
+	}
+	row, err := s.db.MessageByID(ctx, chatID, msgID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.DeletedAt != nil {
+		return nil, ErrNotFound
+	}
+	if row.Kind != "poll" {
+		return nil, fmt.Errorf("%w: not a poll", ErrInvalid)
+	}
+	if row.SenderID != userID {
+		return nil, ErrNotOwned
+	}
+	if err := s.db.ClosePoll(ctx, chatID, msgID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	closed, err := s.db.MessageByID(ctx, chatID, msgID)
+	if err != nil {
+		return nil, err
+	}
+	base := pollFromContent(closed.Content)
+	if base == nil {
+		return nil, fmt.Errorf("%w: malformed poll content", ErrInvalid)
+	}
+	return s.projectPolicy(ctx, chatID, msgID, base, userID)
+}
+
+// attachPoll hydrates poll totals onto a single converted message (poll rows
+// only; other kinds are untouched). Used by the send/forward/pin hydration
+// paths that skip toProtoList.
+func (s *Service) attachPoll(ctx context.Context, chatID string, m *rpc.Message, observer string) error {
+	base := m.GetContent().GetPoll().GetPoll()
+	if base == nil {
+		return nil
+	}
+	p, err := s.projectPolicy(ctx, chatID, m.GetId(), base, observer)
+	if err != nil {
+		return err
+	}
+	m.Content = withPollContent(m.GetContent(), p)
+	return nil
+}
+
+// attachPolls fires one bulk aggregate for every poll row in a converted list,
+// mirroring the reactions batch (no N+1).
+func (s *Service) attachPolls(ctx context.Context, chatID string, msgs []*rpc.Message, rows []store.MessageRow, observer string) error {
+	ids := make([]string, 0, len(rows))
+	byID := make(map[string]*rpc.Message, len(msgs))
+	for i := range rows {
+		if rows[i].Kind != "poll" {
+			continue
+		}
+		ids = append(ids, rows[i].ID)
+		byID[rows[i].ID] = msgs[i]
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	votes, err := s.db.PollVotesForMessages(ctx, chatID, ids, observer)
+	if err != nil {
+		return err
+	}
+	for id, m := range byID {
+		base := m.GetContent().GetPoll().GetPoll()
+		if base == nil {
+			continue
+		}
+		m.Content = withPollContent(m.GetContent(), projectPollVotes(base, votes[id]))
+	}
+	return nil
+}
+
+// projectPollVotes merges totals onto a poll base. Anchors: option ids from
+// the stored poll; stale votes for unknown ids are ignored.
+func projectPollVotes(base *rpc.Poll, votes *store.PollVotes) *rpc.Poll {
+	out := &rpc.Poll{
+		Question:  base.GetQuestion(),
+		Closed:    base.GetClosed(),
+		Anonymous: base.GetAnonymous(),
+	}
+	if votes == nil {
+		votes = &store.PollVotes{ByOption: map[uint32]int{}}
+	}
+	if votes.Total > 0 {
+		out.TotalVotes = uint64(votes.Total)
+	}
+	for _, o := range base.GetOptions() {
+		count := votes.ByOption[o.GetId()]
+		opt := &rpc.PollOption{Text: o.GetText(), Id: o.GetId(), Votes: uint32(count), Mine: !base.GetAnonymous() && votes.Mine == o.GetId()}
+		if votes.Total > 0 {
+			pct := uint32(count * 100 / votes.Total)
+			opt.Pct = &pct
+		}
+		out.Options = append(out.Options, opt)
+	}
+	return out
+}
+
+// withPollContent re-wraps a message's content carrying the projected poll.
+func withPollContent(content *rpc.MessageContent, poll *rpc.Poll) *rpc.MessageContent {
+	return &rpc.MessageContent{Type: &rpc.MessageContent_Poll{Poll: &rpc.PollContent{Poll: poll}}}
+}
+
+// pollFromContent parses the poll payload out of a message row's jsonb.
+func pollFromContent(content []byte) *rpc.Poll {
+	if len(content) == 0 {
+		return nil
+	}
+	var parsed rpc.MessageContent
+	if err := protojson.Unmarshal(content, &parsed); err != nil {
+		return nil
+	}
+	return parsed.GetPoll().GetPoll()
+}
+
 // List paginates backwards (newest first) from beforeSeq, hydrating reactions
 // for the observer.
 func (s *Service) List(ctx context.Context, chatID string, beforeSeq int64, limit int, observer string) ([]*rpc.Message, uint64, error) {
@@ -397,9 +594,64 @@ func (s *Service) resolveContent(ctx context.Context, ownerID string, c *rpc.Mes
 		return marshalContent(&rpc.MessageContent{Type: &rpc.MessageContent_Media{
 			Media: &rpc.MediaContent{File: file, Caption: t.Media.GetCaption()},
 		}})
+	case *rpc.MessageContent_Voice:
+		voice := t.Voice
+		file, err := s.voiceFile(ctx, ownerID, fileRefOf(voice.GetFile()))
+		if err != nil {
+			return nil, "", err
+		}
+		return marshalContent(&rpc.MessageContent{Type: &rpc.MessageContent_Voice{
+			Voice: &rpc.VoiceContent{File: file, DurationMs: voice.GetDurationMs()},
+		}})
+	case *rpc.MessageContent_Sticker:
+		sticker := t.Sticker
+		file, err := s.voiceFile(ctx, ownerID, fileRefOf(sticker.GetFile()))
+		if err != nil {
+			return nil, "", err
+		}
+		return marshalContent(&rpc.MessageContent{Type: &rpc.MessageContent_Sticker{
+			Sticker: &rpc.StickerContent{File: file, Emoji: sticker.GetEmoji()},
+		}})
+	case *rpc.MessageContent_Contact:
+		if _, err := uuid.Parse(t.Contact.GetUserId()); err != nil {
+			return nil, "", fmt.Errorf("%w: malformed contact user_id", ErrInvalid)
+		}
+		user, err := s.db.GetUserByID(ctx, t.Contact.GetUserId())
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: contact does not exist", ErrInvalid)
+		}
+		ok, err := s.db.HasDirectChat(ctx, ownerID, user.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		if !ok {
+			return nil, "", fmt.Errorf("%w: not a contact", ErrInvalid)
+		}
+		return marshalContent(c)
+	case *rpc.MessageContent_Poll:
+		return marshalContent(c)
 	default:
 		return nil, "", fmt.Errorf("%w: empty content", ErrInvalid)
 	}
+}
+
+// fileRefOf extracts the file id from a wire File, tolerating nils. Callers
+// resolve it through the authoritative files service (ownership validated).
+func fileRefOf(f *rpc.File) string {
+	if f == nil {
+		return ""
+	}
+	return f.GetId()
+}
+
+// voiceFile resolves a voice/sticker file reference through the authoritative
+// file service (the caller must own it and it must be a valid attachment).
+func (s *Service) voiceFile(ctx context.Context, ownerID, fileID string) (*rpc.File, error) {
+	f, err := s.files.Resolve(ctx, ownerID, fileID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: media file unavailable", ErrNotFound)
+	}
+	return f, nil
 }
 
 // resolveContentForRow validates an Edit against the stored message: the
@@ -499,9 +751,111 @@ func marshalContent(c *rpc.MessageContent) ([]byte, string, error) {
 			kind = "media"
 		}
 		return b, kind, nil
+	case *rpc.MessageContent_Voice:
+		voice := t.Voice
+		if voice == nil || voice.GetFile() == nil || voice.GetFile().GetId() == "" {
+			return nil, "", fmt.Errorf("%w: voice file required", ErrInvalid)
+		}
+		if voice.GetDurationMs() == 0 {
+			return nil, "", fmt.Errorf("%w: voice duration required", ErrInvalid)
+		}
+		if voice.GetDurationMs() > maxVoiceDurationMs {
+			return nil, "", fmt.Errorf("%w: voice message too long", ErrInvalid)
+		}
+		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
+			Type: &rpc.MessageContent_Voice{Voice: voice},
+		})
+		return b, "voice", err
+	case *rpc.MessageContent_Sticker:
+		sticker := t.Sticker
+		if sticker == nil || sticker.GetFile() == nil || sticker.GetFile().GetId() == "" {
+			return nil, "", fmt.Errorf("%w: sticker file required", ErrInvalid)
+		}
+		if len([]rune(sticker.GetEmoji())) > maxEmojiLen {
+			return nil, "", fmt.Errorf("%w: sticker emoji too long", ErrInvalid)
+		}
+		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
+			Type: &rpc.MessageContent_Sticker{Sticker: sticker},
+		})
+		return b, "sticker", err
+	case *rpc.MessageContent_Location:
+		loc := t.Location
+		if loc == nil {
+			return nil, "", fmt.Errorf("%w: location required", ErrInvalid)
+		}
+		if lat, lng := loc.GetLatitude(), loc.GetLongitude(); lat < -90 || lat > 90 || lng < -180 || lng > 180 {
+			return nil, "", fmt.Errorf("%w: location out of range", ErrInvalid)
+		}
+		if len([]rune(loc.GetName())) > maxLocationNameLen {
+			return nil, "", fmt.Errorf("%w: location name too long", ErrInvalid)
+		}
+		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
+			Type: &rpc.MessageContent_Location{Location: loc},
+		})
+		return b, "location", err
+	case *rpc.MessageContent_Contact:
+		contact := t.Contact
+		if contact == nil || contact.GetUserId() == "" {
+			return nil, "", fmt.Errorf("%w: contact user required", ErrInvalid)
+		}
+		if _, err := uuid.Parse(contact.GetUserId()); err != nil {
+			return nil, "", fmt.Errorf("%w: malformed contact user_id", ErrInvalid)
+		}
+		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
+			Type: &rpc.MessageContent_Contact{Contact: contact},
+		})
+		return b, "contact", err
+	case *rpc.MessageContent_Poll:
+		poll, err := sanitizePoll(t.Poll)
+		if err != nil {
+			return nil, "", err
+		}
+		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
+			Type: &rpc.MessageContent_Poll{Poll: &rpc.PollContent{Poll: poll}},
+		})
+		return b, "poll", err
 	default:
 		return nil, "", fmt.Errorf("%w: unsupported content", ErrInvalid)
 	}
+}
+
+// sanitizePoll validates a poll payload and normalizes it for storage. Vote
+// counts are never stored on the message — they are derived from poll_votes
+// and projected per-read — so any client-sent votes/mine/pct are stripped and
+// option ids are renumbered positionally (1-based, stable).
+func sanitizePoll(in *rpc.PollContent) (*rpc.Poll, error) {
+	if in == nil || in.GetPoll() == nil {
+		return nil, fmt.Errorf("%w: poll required", ErrInvalid)
+	}
+	p := in.GetPoll()
+	question := strings.TrimSpace(p.GetQuestion())
+	if question == "" {
+		return nil, fmt.Errorf("%w: poll question required", ErrInvalid)
+	}
+	if len([]rune(question)) > maxPollQuestionLen {
+		return nil, fmt.Errorf("%w: poll question too long", ErrInvalid)
+	}
+	opts := p.GetOptions()
+	if len(opts) < minPollOptions || len(opts) > maxPollOptions {
+		return nil, fmt.Errorf("%w: poll needs %d-%d options", ErrInvalid, minPollOptions, maxPollOptions)
+	}
+	out := make([]*rpc.PollOption, 0, len(opts))
+	for i, o := range opts {
+		text := strings.TrimSpace(o.GetText())
+		if text == "" {
+			return nil, fmt.Errorf("%w: poll option required", ErrInvalid)
+		}
+		if len([]rune(text)) > maxPollOptionLen {
+			return nil, fmt.Errorf("%w: poll option too long", ErrInvalid)
+		}
+		out = append(out, &rpc.PollOption{Text: text, Id: uint32(i + 1)})
+	}
+	return &rpc.Poll{
+		Question:  question,
+		Options:   out,
+		Closed:    false,
+		Anonymous: p.GetAnonymous(),
+	}, nil
 }
 
 // validateTextEntities checks that every text-formatting entity lies inside the
@@ -540,6 +894,16 @@ func kindFromRow(kind string) rpc.MessageKind {
 		return rpc.MessageKind_MESSAGE_KIND_MEDIA
 	case "file":
 		return rpc.MessageKind_MESSAGE_KIND_FILE
+	case "voice":
+		return rpc.MessageKind_MESSAGE_KIND_VOICE
+	case "sticker":
+		return rpc.MessageKind_MESSAGE_KIND_STICKER
+	case "location":
+		return rpc.MessageKind_MESSAGE_KIND_LOCATION
+	case "contact":
+		return rpc.MessageKind_MESSAGE_KIND_CONTACT
+	case "poll":
+		return rpc.MessageKind_MESSAGE_KIND_POLL
 	default:
 		return rpc.MessageKind_MESSAGE_KIND_TEXT
 	}
@@ -588,6 +952,9 @@ func (s *Service) toProtoList(ctx context.Context, chatID string, rows []store.M
 			stampPinned(m, pin)
 		}
 		out = append(out, m)
+	}
+	if err := s.attachPolls(ctx, chatID, out, rows, observer); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -714,6 +1081,9 @@ func (s *Service) Pinned(ctx context.Context, observer, chatID string) (*rpc.Mes
 	out := Proto(row)
 	stampPinned(out, pin)
 	if err := s.attachReactions(ctx, chatID, out, observer); err != nil {
+		return nil, false, err
+	}
+	if err := s.attachPoll(ctx, chatID, out, observer); err != nil {
 		return nil, false, err
 	}
 	return out, true, nil

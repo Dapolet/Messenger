@@ -33,6 +33,44 @@ func ent(kind rpc.EntityType, offset, length uint32) *rpc.TextEntity {
 	return &rpc.TextEntity{Type: kind, Offset: offset, Length: length}
 }
 
+func voiceContent(file *rpc.File, durationMS uint32) *rpc.MessageContent {
+	return &rpc.MessageContent{
+		Type: &rpc.MessageContent_Voice{Voice: &rpc.VoiceContent{File: file, DurationMs: durationMS}},
+	}
+}
+
+func stickerContent(file *rpc.File, emoji string) *rpc.MessageContent {
+	return &rpc.MessageContent{
+		Type: &rpc.MessageContent_Sticker{Sticker: &rpc.StickerContent{File: file, Emoji: emoji}},
+	}
+}
+
+func locationContent(lat, lng float64, name string) *rpc.MessageContent {
+	return &rpc.MessageContent{
+		Type: &rpc.MessageContent_Location{Location: &rpc.LocationContent{Latitude: lat, Longitude: lng, Name: name}},
+	}
+}
+
+func contactContent(userID string) *rpc.MessageContent {
+	return &rpc.MessageContent{
+		Type: &rpc.MessageContent_Contact{Contact: &rpc.ContactContent{UserId: userID}},
+	}
+}
+
+func pollContent(question string, anonymous bool, optionTexts ...string) *rpc.MessageContent {
+	opts := make([]*rpc.PollOption, 0, len(optionTexts))
+	for i, text := range optionTexts {
+		opts = append(opts, &rpc.PollOption{Text: text, Id: uint32(i + 1)})
+	}
+	return &rpc.MessageContent{
+		Type: &rpc.MessageContent_Poll{Poll: &rpc.PollContent{Poll: &rpc.Poll{Question: question, Options: opts, Anonymous: anonymous}}},
+	}
+}
+
+func fileID(kind rpc.MediaKind) *rpc.File {
+	return &rpc.File{Id: "11111111-2222-3333-4444-555555555555", Kind: kind, Name: "x", Mime: "image/png", Size: 5}
+}
+
 func TestMarshalContentTextEntities(t *testing.T) {
 	// In-bounds entities are accepted and preserved through the jsonb form.
 	content := textWithEntities("hello @bob", []*rpc.TextEntity{
@@ -233,5 +271,193 @@ func TestResolveContentMediaUsesAuthoritativeFile(t *testing.T) {
 	s2 := &Service{files: missing}
 	if _, _, err := s2.resolveContent(context.Background(), "owner", clientContent); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown file id: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestMarshalContentVoice(t *testing.T) {
+	valid := voiceContent(fileID(rpc.MediaKind_MEDIA_KIND_AUDIO), 1200)
+	b, kind, err := marshalContent(valid)
+	if err != nil {
+		t.Fatalf("valid voice: %v", err)
+	}
+	if kind != "voice" {
+		t.Fatalf("voice kind = %q, want voice", kind)
+	}
+	var out rpc.MessageContent
+	if err := protojson.Unmarshal(b, &out); err != nil {
+		t.Fatalf("roundtrip voice: %v", err)
+	}
+	if got := out.GetVoice().GetDurationMs(); got != 1200 {
+		t.Fatalf("roundtrip duration = %d, want 1200", got)
+	}
+
+	if _, _, err := marshalContent(voiceContent(nil, 100)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("missing voice file: err = %v, want ErrInvalid", err)
+	}
+	if _, _, err := marshalContent(voiceContent(fileID(rpc.MediaKind_MEDIA_KIND_AUDIO), 0)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("zero duration: err = %v, want ErrInvalid", err)
+	}
+	if _, _, err := marshalContent(voiceContent(fileID(rpc.MediaKind_MEDIA_KIND_AUDIO), maxVoiceDurationMs+1)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("oversize duration: err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestMarshalContentSticker(t *testing.T) {
+	b, kind, err := marshalContent(stickerContent(fileID(rpc.MediaKind_MEDIA_KIND_PHOTO), "👍"))
+	if err != nil {
+		t.Fatalf("valid sticker: %v", err)
+	}
+	if kind != "sticker" {
+		t.Fatalf("sticker kind = %q, want sticker", kind)
+	}
+	var out rpc.MessageContent
+	if err := protojson.Unmarshal(b, &out); err != nil {
+		t.Fatalf("roundtrip sticker: %v", err)
+	}
+	if got := out.GetSticker().GetEmoji(); got != "👍" {
+		t.Fatalf("roundtrip emoji = %q, want 👍", got)
+	}
+
+	if _, _, err := marshalContent(stickerContent(nil, "x")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("missing sticker file: err = %v, want ErrInvalid", err)
+	}
+	// A 17-rune emoji string exceeds the 16-rune cap.
+	if _, _, err := marshalContent(stickerContent(fileID(rpc.MediaKind_MEDIA_KIND_PHOTO), strings.Repeat("👍", 17))); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("oversize emoji: err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestMarshalContentLocation(t *testing.T) {
+	b, kind, err := marshalContent(locationContent(51.5072, -0.1276, "London"))
+	if err != nil {
+		t.Fatalf("valid location: %v", err)
+	}
+	if kind != "location" {
+		t.Fatalf("location kind = %q, want location", kind)
+	}
+	var out rpc.MessageContent
+	if err := protojson.Unmarshal(b, &out); err != nil {
+		t.Fatalf("roundtrip location: %v", err)
+	}
+	if got := out.GetLocation().GetLatitude(); got != 51.5072 {
+		t.Fatalf("roundtrip lat = %v", got)
+	}
+
+	if _, _, err := marshalContent(locationContent(91, 0, "")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("lat out of range: err = %v, want ErrInvalid", err)
+	}
+	if _, _, err := marshalContent(locationContent(0, 181, "")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("lng out of range: err = %v, want ErrInvalid", err)
+	}
+	if _, _, err := marshalContent(locationContent(0, 0, strings.Repeat("n", maxLocationNameLen+1))); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("oversize name: err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestMarshalContentContact(t *testing.T) {
+	uid := "11111111-2222-3333-4444-555555555555"
+	b, kind, err := marshalContent(contactContent(uid))
+	if err != nil {
+		t.Fatalf("valid contact: %v", err)
+	}
+	if kind != "contact" {
+		t.Fatalf("contact kind = %q, want contact", kind)
+	}
+	var out rpc.MessageContent
+	if err := protojson.Unmarshal(b, &out); err != nil {
+		t.Fatalf("roundtrip contact: %v", err)
+	}
+	if got := out.GetContact().GetUserId(); got != uid {
+		t.Fatalf("roundtrip user_id = %q", got)
+	}
+
+	if _, _, err := marshalContent(contactContent("")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty contact: err = %v, want ErrInvalid", err)
+	}
+	if _, _, err := marshalContent(contactContent("nope")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("malformed contact: err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestMarshalContentPoll(t *testing.T) {
+	b, kind, err := marshalContent(pollContent("lunch?", false, "pizza", "sushi", "tacos"))
+	if err != nil {
+		t.Fatalf("valid poll: %v", err)
+	}
+	if kind != "poll" {
+		t.Fatalf("poll kind = %q, want poll", kind)
+	}
+	var out rpc.MessageContent
+	if err := protojson.Unmarshal(b, &out); err != nil {
+		t.Fatalf("roundtrip poll: %v", err)
+	}
+	p := out.GetPoll().GetPoll()
+	if got := p.GetQuestion(); got != "lunch?" {
+		t.Fatalf("roundtrip question = %q", got)
+	}
+	if len(p.GetOptions()) != 3 {
+		t.Fatalf("roundtrip options = %d, want 3", len(p.GetOptions()))
+	}
+	// Option ids are normalized positionally, 1-based.
+	for i, o := range p.GetOptions() {
+		if want := uint32(i + 1); o.GetId() != want {
+			t.Fatalf("option[%d].id = %d, want %d", i, o.GetId(), want)
+		}
+		if o.GetVotes() != 0 || o.GetMine() {
+			t.Fatalf("stored option carries derived data: %+v", o)
+		}
+	}
+	if p.GetClosed() {
+		t.Fatalf("stored poll must start open")
+	}
+
+	// Validation: question is required and bounded.
+	if _, _, err := marshalContent(pollContent("   ", false, "a", "b")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("blank question: err = %v, want ErrInvalid", err)
+	}
+	if _, _, err := marshalContent(pollContent(strings.Repeat("q", maxPollQuestionLen+1), false, "a", "b")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("oversize question: err = %v, want ErrInvalid", err)
+	}
+	// Options: 2-10, non-blank, bounded.
+	if _, _, err := marshalContent(pollContent("q?", false, "only")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("single option: err = %v, want ErrInvalid", err)
+	}
+	eleven := make([]string, 0, 11)
+	for i := 0; i < 11; i++ {
+		eleven = append(eleven, "opt")
+	}
+	if _, _, err := marshalContent(pollContent("q?", false, eleven...)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("eleven options: err = %v, want ErrInvalid", err)
+	}
+	if _, _, err := marshalContent(pollContent("q?", false, "a", " ")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("blank option: err = %v, want ErrInvalid", err)
+	}
+	if _, _, err := marshalContent(pollContent("q?", false, "a", strings.Repeat("o", maxPollOptionLen+1))); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("oversize option: err = %v, want ErrInvalid", err)
+	}
+	// 10 options is the accepted upper bound.
+	if _, _, err := marshalContent(pollContent("q?", false, "a", "b", "c", "d", "e", "f", "g", "h", "i", "j")); err != nil {
+		t.Fatalf("ten options: err = %v", err)
+	}
+	// Client-supplied votes/bogus ids are stripped and renumbered.
+	clientVoted := pollContent("q?", false, "a", "b")
+	clientVoted.GetPoll().GetPoll().GetOptions()[0].Votes = 999
+	clientVoted.GetPoll().GetPoll().GetOptions()[0].Id = 42
+	clientVoted.GetPoll().GetPoll().Closed = true
+	clientVoted.GetPoll().GetPoll().TotalVotes = 7
+	b, _, err = marshalContent(clientVoted)
+	if err != nil {
+		t.Fatalf("client-stamped poll: %v", err)
+	}
+	var re rpc.MessageContent
+	if err := protojson.Unmarshal(b, &re); err != nil {
+		t.Fatalf("unmarshal renumber: %v", err)
+	}
+	stored := re.GetPoll().GetPoll()
+	if stored.GetClosed() || stored.GetTotalVotes() != 0 {
+		t.Fatalf("client state leaked into storage: %+v", stored)
+	}
+	if stored.GetOptions()[0].GetId() != 1 || stored.GetOptions()[0].GetVotes() != 0 {
+		t.Fatalf("options not stripped/renumbered: %+v", stored.GetOptions()[0])
 	}
 }

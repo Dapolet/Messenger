@@ -13,6 +13,8 @@ const (
 	FileKindPhoto = "photo"
 	FileKindFile  = "file"
 	FileKindThumb = "thumb"
+	FileKindAudio = "audio"
+	FileKindVideo = "video"
 )
 
 // FileRow mirrors one row of the files table.

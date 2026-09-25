@@ -63,6 +63,11 @@
     ],
     "mac": {
       "category": "public.app-category.social-networking",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Morse uses the microphone only while you hold the mic button to record a voice message.",
+        "NSLocationWhenInUseUsageDescription": "Morse uses your location only when you share it in a chat.",
+        "NSCameraUseContinuityCameraDeviceType": true
+      },
       "target": [
         "dmg",
         "zip"

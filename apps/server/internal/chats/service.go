@@ -218,6 +218,15 @@ func (s *Service) Mute(ctx context.Context, uid, chatID string, until *time.Time
 	})
 }
 
+// Delete removes the conversation for every member ("delete for everyone").
+// Access is gated on the caller being a current member.
+func (s *Service) Delete(ctx context.Context, uid, chatID string) error {
+	return s.withAccess(ctx, uid, chatID, func() error {
+		_, err := s.db.DeleteConversation(ctx, chatID)
+		return err
+	})
+}
+
 // SaveDraft persists the caller's draft for a conversation; empty clears it.
 func (s *Service) SaveDraft(ctx context.Context, uid, chatID, draft string) error {
 	if len(draft) > 4096 {

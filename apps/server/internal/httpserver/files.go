@@ -17,8 +17,9 @@ import (
 )
 
 // fileUpload ingests a multipart attachment into object storage and returns
-// its metadata. Fields: "file" (required), optional "kind" (photo|file|auto,
-// default auto derives photo for image/* payloads.
+// its metadata. Fields: "file" (required), optional "kind" (photo|audio|
+// video|file|auto, default auto derives photo for image/* and audio for
+// audio/* payloads.
 func (h *Handlers) fileUpload(w http.ResponseWriter, r *http.Request) {
 	// Overspill allowance covers multipart boundary + name fields.
 	r.Body = http.MaxBytesReader(w, r.Body, h.deps.Config.MaxUploadBytes+(1<<20))
@@ -127,6 +128,10 @@ func parseUploadKind(v string) (rpc.MediaKind, bool, bool) {
 	switch strings.ToLower(v) {
 	case "photo":
 		return rpc.MediaKind_MEDIA_KIND_PHOTO, false, false
+	case "audio":
+		return rpc.MediaKind_MEDIA_KIND_AUDIO, false, false
+	case "video":
+		return rpc.MediaKind_MEDIA_KIND_VIDEO, false, false
 	case "file":
 		return rpc.MediaKind_MEDIA_KIND_FILE, false, false
 	case "thumb":

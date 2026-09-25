@@ -151,7 +151,7 @@ type ChatListRow struct {
 	LastMsgCreatedAt   *time.Time
 	LastMsgDeletedAt   *time.Time
 
-	Draft         string
+	Draft          string
 	DraftUpdatedAt *time.Time
 
 	PeerID          *string
@@ -265,6 +265,16 @@ func (db *DB) MuteChat(ctx context.Context, userID, chatID string, until *time.T
 		update conversation_members set muted_until = $3
 		where conversation_id = $1::uuid and user_id = $2::uuid`, chatID, userID, until)
 	return err
+}
+
+// DeleteConversation removes the conversation row; members, messages,
+// reactions, pins, keys and poll votes are removed by on-delete cascade.
+func (db *DB) DeleteConversation(ctx context.Context, chatID string) (bool, error) {
+	tag, err := db.Pool.Exec(ctx, `delete from conversations where id = $1::uuid`, chatID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // SetDraft stores the caller's draft for a conversation. Empty text clears it.

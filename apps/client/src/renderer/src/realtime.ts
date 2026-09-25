@@ -1,7 +1,14 @@
+import { create } from "@bufbuild/protobuf"
 import * as api from "./api"
 import * as cache from "./offline"
 import * as desktop from "./desktop"
-import { File as FileShape, type Message } from "@morse/shared"
+import {
+  File as FileShape,
+  type Message,
+  type Poll,
+  PollOptionSchema,
+  PollSchema,
+} from "@morse/shared"
 import { MorseSocket } from "./morse"
 import type { TextEntityInput } from "./morse"
 import {
@@ -10,6 +17,7 @@ import {
   conn,
   connStore,
   conversation,
+  folders,
   messagesStore,
   presence,
   typing,
@@ -136,6 +144,10 @@ function wire(s: MorseSocket): void {
     conversation.reacted(conversationId, messageId, reactions)
   })
 
+  s.on("pollUpdated", ({ conversationId, messageId, poll }) => {
+    conversation.pollUpdated(conversationId, messageId, poll)
+  })
+
   s.on("messagePinned", ({ conversationId, messageId, message }) => {
     if (messagesStore.get().chatId !== conversationId) return
     if (messageId === "") {
@@ -172,6 +184,12 @@ function wire(s: MorseSocket): void {
 
   s.on("presenceSnapshot", ({ items }) => {
     presence.snapshot(items)
+  })
+
+  s.on("foldersUpdated", () => {
+    // Folders carry no payload: refetch for the authoritative list so the tab
+    // bar matches after a change on another device.
+    void folders.load()
   })
 
   s.on("syncGap", ({ conversationId, afterSeq }) => {
@@ -214,7 +232,7 @@ function maybeNotify(m: Message): void {
   if (item?.mutedUntil && item.mutedUntil.getTime() > Date.now()) return
   const title = displayName(item?.peer)
   desktop.notify({
-    title: title === "Unknown" ? item?.title || "Morse" : title,
+    title: title === "Unknown" ? item?.title || "Bloom" : title,
     body: msgExcerpt(m),
     chatId: m.conversationId,
     tag: m.conversationId,
@@ -300,6 +318,27 @@ export async function flushOutbox(): Promise<void> {
           row.sourceMessageId,
           row.replyToSeq,
         )
+      } else if (row.kind === "voice" && row.file) {
+        socket.sendVoice(row.chatId, row.clientMessageId, row.file, row.durationMs ?? 0, row.replyToSeq)
+      } else if (row.kind === "sticker" && row.file) {
+        socket.sendSticker(row.chatId, row.clientMessageId, row.file, row.emoji ?? "", row.replyToSeq)
+      } else if (row.kind === "location" && row.latitude !== undefined && row.longitude !== undefined) {
+        socket.sendLocation(row.chatId, row.clientMessageId, row.latitude, row.longitude, row.locationName ?? "", row.replyToSeq)
+      } else if (row.kind === "contact" && row.userId) {
+        socket.sendContact(row.chatId, row.clientMessageId, row.userId, row.replyToSeq)
+      } else if (row.kind === "poll" && row.poll) {
+        socket.sendPoll(
+          row.chatId,
+          row.clientMessageId,
+          create(PollSchema, {
+            question: row.poll.question,
+            options: row.poll.options.map((o) => create(PollOptionSchema, o)),
+            closed: false,
+            anonymous: row.poll.anonymous,
+            totalVotes: 0n,
+          }),
+          row.replyToSeq,
+        )
       } else if (row.file) {
         socket.sendMedia(row.chatId, row.clientMessageId, row.file, row.caption ?? "", row.replyToSeq)
       }
@@ -333,6 +372,80 @@ export function sendMedia(
   if (!selfId) return false
   if (socket?.isOpen()) socket.sendMedia(chatId, clientMessageId, file, caption, replyToSeq)
   return true
+}
+
+export function sendVoice(
+  chatId: string,
+  clientMessageId: string,
+  file: FileShape,
+  durationMs: number,
+  replyToSeq?: bigint,
+): boolean {
+  if (!selfId) return false
+  if (socket?.isOpen()) socket.sendVoice(chatId, clientMessageId, file, durationMs, replyToSeq)
+  return true
+}
+
+export function sendSticker(
+  chatId: string,
+  clientMessageId: string,
+  file: FileShape,
+  emoji: string,
+  replyToSeq?: bigint,
+): boolean {
+  if (!selfId) return false
+  if (socket?.isOpen()) socket.sendSticker(chatId, clientMessageId, file, emoji, replyToSeq)
+  return true
+}
+
+export function sendLocation(
+  chatId: string,
+  clientMessageId: string,
+  latitude: number,
+  longitude: number,
+  name: string,
+  replyToSeq?: bigint,
+): boolean {
+  if (!selfId) return false
+  if (socket?.isOpen()) socket.sendLocation(chatId, clientMessageId, latitude, longitude, name, replyToSeq)
+  return true
+}
+
+export function sendContact(
+  chatId: string,
+  clientMessageId: string,
+  userId: string,
+  replyToSeq?: bigint,
+): boolean {
+  if (!selfId) return false
+  if (socket?.isOpen()) socket.sendContact(chatId, clientMessageId, userId, replyToSeq)
+  return true
+}
+
+export function sendPoll(
+  chatId: string,
+  clientMessageId: string,
+  poll: Poll,
+  replyToSeq?: bigint,
+): boolean {
+  if (!selfId) return false
+  if (socket?.isOpen()) socket.sendPoll(chatId, clientMessageId, poll, replyToSeq)
+  return true
+}
+
+export function sendVote(
+  chatId: string,
+  messageId: string,
+  optionId: number,
+  remove: boolean,
+): void {
+  if (!selfId) return
+  socket?.vote(chatId, messageId, optionId, remove)
+}
+
+export function sendClosePoll(chatId: string, messageId: string): void {
+  if (!selfId) return
+  socket?.closePoll(chatId, messageId)
 }
 
 /**

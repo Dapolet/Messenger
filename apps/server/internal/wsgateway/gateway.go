@@ -19,6 +19,7 @@ import (
 	"morse/server/internal/messages"
 	"morse/server/internal/observability"
 	"morse/server/internal/presence"
+	pushsvc "morse/server/internal/push"
 	"morse/server/internal/rpc"
 	"morse/server/internal/store"
 	internalSync "morse/server/internal/sync"
@@ -41,6 +42,7 @@ type Gateway struct {
 	typing   *typing.Service
 	sync     *internalSync.Detector
 	users    *users.Service
+	push     *pushsvc.Service
 
 	mu      sync.RWMutex
 	clients map[*Client]struct{}
@@ -69,6 +71,7 @@ func New(logger *slog.Logger, rdb *redis.Client, db *store.DB,
 	presenceSvc *presence.Service, typingSvc *typing.Service,
 	syncSvc *internalSync.Detector, usersSvc *users.Service,
 ) *Gateway {
+
 	return &Gateway{
 		logger:    logger,
 		rdb:       rdb,
@@ -200,7 +203,7 @@ func (g *Gateway) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	g.logger.Info("ws: presence connect", "user", uid, "offline", offline)
 	if offline {
-		_ = g.publishUser(ctx, uid, presenceChanged(uid, true, time.Now().UnixMilli()))
+		_ = g.PublishUser(ctx, uid, presenceChanged(uid, true, time.Now().UnixMilli()))
 	}
 }
 
@@ -237,7 +240,7 @@ func (g *Gateway) unregister(c *Client) {
 	}
 	if offline {
 		g.logger.Info("ws: presence offline", "user", c.userID)
-		if err := g.publishUser(ctx, c.userID, presenceChanged(c.userID, false, time.Now().UnixMilli())); err != nil {
+		if err := g.PublishUser(ctx, c.userID, presenceChanged(c.userID, false, time.Now().UnixMilli())); err != nil {
 			g.logger.Warn("ws: presence publish failed", "error", err)
 		}
 	}
@@ -253,6 +256,17 @@ func presenceChanged(uid string, online bool, lastSeenMs int64) *rpc.ServerEnvel
 	}
 }
 
+// ---- push ----
+
+func (g *Gateway) SetPush(p *pushsvc.Service) { g.push = p }
+
+func (g *Gateway) notifyPush(chatID, senderID string, msg *rpc.Message) {
+	if g.push == nil {
+		return
+	}
+	go g.push.NotifyChatMessage(context.Background(), chatID, senderID, msg)
+}
+
 // ---- publishing ----
 
 // PublishChat fans an envelope out to every member of a conversation. Used by
@@ -261,7 +275,9 @@ func (g *Gateway) PublishChat(ctx context.Context, chatID string, env *rpc.Serve
 	return g.publish(ctx, chatChannel(chatID), env)
 }
 
-func (g *Gateway) publishUser(ctx context.Context, userID string, env *rpc.ServerEnvelope) error {
+// PublishUser fans an envelope out to all of a single user's devices. Used by
+// the REST surface (e.g. folder changes) to ping devices to refetch state.
+func (g *Gateway) PublishUser(ctx context.Context, userID string, env *rpc.ServerEnvelope) error {
 	return g.publish(ctx, userChannel(userID), env)
 }
 

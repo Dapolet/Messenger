@@ -66,8 +66,13 @@ func (s *Service) InitUpload(ctx context.Context, ownerID string, kind rpc.Media
 	if size <= 0 || size > s.maxBytes {
 		return nil, ErrTooLarge
 	}
-	if kind != rpc.MediaKind_MEDIA_KIND_PHOTO && kind != rpc.MediaKind_MEDIA_KIND_FILE {
-		return nil, fmt.Errorf("%w: kind must be photo or file", ErrInvalid)
+	switch kind {
+	case rpc.MediaKind_MEDIA_KIND_PHOTO,
+		rpc.MediaKind_MEDIA_KIND_FILE,
+		rpc.MediaKind_MEDIA_KIND_AUDIO,
+		rpc.MediaKind_MEDIA_KIND_VIDEO:
+	default:
+		return nil, fmt.Errorf("%w: kind must be photo, file, audio or video", ErrInvalid)
 	}
 	if mime == "" {
 		mime = "application/octet-stream"

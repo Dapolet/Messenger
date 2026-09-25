@@ -1,6 +1,8 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import {
   ClientEnvelopeSchema,
+  ClosePollSchema,
+  ContactContentSchema,
   DeleteMessageSchema,
   DeliveredUpToSchema,
   EditMessageSchema,
@@ -10,15 +12,21 @@ import {
   ForwardMessageSchema,
   HeartbeatSchema,
   Hello,
+  LocationContentSchema,
   MediaContentSchema,
   Message,
+  Poll as PollShape,
+  PollContentSchema,
   PresenceSubscribeSchema,
-  ReadUpToSchema,
   ReactMessageSchema,
+  ReadUpToSchema,
   SendMessageSchema,
   ServerEnvelopeSchema,
+  StickerContentSchema,
   SyncQuerySchema,
   TypingSchema,
+  VoiceContentSchema,
+  VoteMessageSchema,
 } from "@morse/shared"
 
 // MorseSocket — the renderer's transport for morse.v1. It owns the WebSocket,
@@ -58,6 +66,23 @@ export interface MorseEvents {
   messageUpdated: { message: Message }
   messageDeleted: { conversationId: string; messageId: string; forEveryone: boolean }
   messageReacted: { conversationId: string; messageId: string; reactions: Message["reactions"] }
+  pollUpdated: {
+    conversationId: string
+    messageId: string
+    poll: {
+      question: string
+      options: {
+        text: string
+        id: number
+        votes: number
+        mine: boolean
+        pct?: number | undefined
+      }[]
+      closed: boolean
+      anonymous: boolean
+      totalVotes: bigint
+    }
+  }
   messagePinned: {
     conversationId: string
     messageId: string
@@ -70,6 +95,7 @@ export interface MorseEvents {
   typing: { conversationId: string; userId: string; isTyping: boolean }
   presenceChanged: { userId: string; online: boolean; lastSeenAt: bigint }
   presenceSnapshot: { items: { userId: string; online: boolean; lastSeenAt: bigint }[] }
+  foldersUpdated: Record<string, never>
   syncGap: { conversationId: string; afterSeq: bigint }
   error: ServerErrorEvent
   close: { code?: number; reason?: string }
@@ -181,6 +207,141 @@ export class MorseSocket {
         replyToSeq,
         clientTs: BigInt(Date.now()),
       }),
+    })
+  }
+
+  sendVoice(
+    conversationId: string,
+    clientMessageId: string,
+    file: FileShape,
+    durationMs: number,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "voice",
+            value: create(VoiceContentSchema, { file, durationMs }),
+          },
+        },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
+  sendSticker(
+    conversationId: string,
+    clientMessageId: string,
+    file: FileShape,
+    emoji: string,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "sticker",
+            value: create(StickerContentSchema, { file, emoji }),
+          },
+        },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
+  sendLocation(
+    conversationId: string,
+    clientMessageId: string,
+    latitude: number,
+    longitude: number,
+    name: string,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "location",
+            value: create(LocationContentSchema, { latitude, longitude, name }),
+          },
+        },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
+  sendContact(
+    conversationId: string,
+    clientMessageId: string,
+    userId: string,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "contact",
+            value: create(ContactContentSchema, { userId }),
+          },
+        },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
+  sendPoll(
+    conversationId: string,
+    clientMessageId: string,
+    poll: PollShape,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "poll",
+            value: create(PollContentSchema, {
+              poll: { question: poll.question, options: poll.options, anonymous: poll.anonymous },
+            }),
+          },
+        },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
+  vote(conversationId: string, messageId: string, optionId: number, remove: boolean): void {
+    this.send({
+      case: "voteMessage",
+      value: create(VoteMessageSchema, { conversationId, messageId, optionId, remove }),
+    })
+  }
+
+  closePoll(conversationId: string, messageId: string): void {
+    this.send({
+      case: "closePoll",
+      value: create(ClosePollSchema, { conversationId, messageId }),
     })
   }
 
@@ -331,6 +492,13 @@ export class MorseSocket {
           reactions: v.reactions ?? [],
         })
         break
+      case "pollUpdated":
+        this.emit("pollUpdated", {
+          conversationId: v.conversationId,
+          messageId: v.messageId,
+          poll: v.poll,
+        })
+        break
       case "messagePinned":
         this.emit("messagePinned", {
           conversationId: v.conversationId,
@@ -377,6 +545,9 @@ export class MorseSocket {
             lastSeenAt: it.presence?.lastSeenAt,
           })),
         })
+        break
+      case "foldersUpdated":
+        this.emit("foldersUpdated", {})
         break
       case "syncGap":
         this.emit("syncGap", { conversationId: v.conversationId, afterSeq: v.afterSeq })
