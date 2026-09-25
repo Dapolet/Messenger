@@ -1,11 +1,13 @@
+import { readFileSync } from "node:fs"
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
-import { uploadAttachment, preparePhoto } from "../ui/media"
+import { downloadAttachment, uploadAttachment, preparePhoto } from "../ui/media"
 import * as api from "../api"
 
 vi.mock("../api", () => ({
   uploadFile: vi.fn(),
   uploadFileResumable: vi.fn(),
   linkThumbnail: vi.fn(),
+  fileBlobUrl: vi.fn(),
 }))
 
 const smallFile = (bytes: number, name = "a.txt", type = "text/plain"): File =>
@@ -18,8 +20,10 @@ describe("uploadAttachment pipeline (Slice F)", () => {
     vi.mocked(api.uploadFile).mockReset()
     vi.mocked(api.uploadFileResumable).mockReset()
     vi.mocked(api.linkThumbnail).mockReset()
+    vi.mocked(api.fileBlobUrl).mockReset()
     vi.mocked(api.uploadFile).mockResolvedValue(FILE)
     vi.mocked(api.uploadFileResumable).mockResolvedValue(FILE)
+    vi.mocked(api.fileBlobUrl).mockResolvedValue("blob:file-1")
     vi.mocked(api.linkThumbnail).mockImplementation(
       async (photoId: string, thumbId: string) =>
         ({ id: photoId, kind: 1, thumbnail_file_id: thumbId } as never),
@@ -109,5 +113,31 @@ describe("uploadAttachment pipeline (Slice F)", () => {
     expect(thumbCall[1]).toBe("thumb")
     expect(api.linkThumbnail).toHaveBeenCalledWith("photo-photo.jpg", "thumb-photo.thumb.jpg")
     expect((out as { thumbnail_file_id?: string }).thumbnail_file_id).toBe("linked")
+  })
+
+  it("downloads the authenticated blob with the original filename", async () => {
+    const click = vi.fn()
+    const remove = vi.fn()
+    const appendChild = vi.fn()
+    const anchor = { click, remove, href: "", download: "" }
+    vi.stubGlobal("document", {
+      createElement: vi.fn(() => anchor),
+      body: { appendChild },
+    })
+
+    await downloadAttachment({ id: "file-1", name: "quarterly report.pdf" } as never)
+
+    expect(api.fileBlobUrl).toHaveBeenCalledWith("file-1")
+    expect(anchor.href).toBe("blob:file-1")
+    expect(anchor.download).toBe("quarterly report.pdf")
+    expect(appendChild).toHaveBeenCalledWith(anchor)
+    expect(click).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledTimes(1)
+  })
+
+  it("allows blob media in the renderer CSP", () => {
+    const html = readFileSync(new URL("../../index.html", import.meta.url), "utf8")
+
+    expect(html).toContain("media-src 'self' blob:;")
   })
 })

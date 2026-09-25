@@ -292,6 +292,14 @@ export const FileIcon = ({ className }: IconProps) => (
   </Svg>
 )
 
+export const DownloadIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M12 3v12" />
+    <path d="m7 10 5 5 5-5" />
+    <path d="M5 21h14" />
+  </Svg>
+)
+
 export const SmileIcon = ({ className }: IconProps) => (
   <Svg className={className}>
     <circle cx="12" cy="12" r="10" />

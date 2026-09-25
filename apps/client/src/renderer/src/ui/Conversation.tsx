@@ -40,7 +40,7 @@ import * as api from "../api"
 import * as cache from "../offline"
 import { parseMarkdown, segmentize, TextSegment } from "./markdown"
 import type { TextEntityInput } from "../morse"
-import { uploadAttachment, uploadStickerImage, uploadVoice } from "./media"
+import { downloadAttachment, uploadAttachment, uploadStickerImage, uploadVoice } from "./media"
 import * as I from "./icons"
 
 // Curated emoji grid for the picker. The set is intentionally small — every
@@ -1812,14 +1812,14 @@ function BubbleContent({
             alt={media.file.name || t("conv.photo")}
             onClick={() => onOpenPhoto(media.file!.id)}
           />
+        ) : media.file ? (
+          <FileBubble file={media.file} mine={mine} />
         ) : (
           <div className="flex items-center gap-2 pr-2 text-sm">
             <I.PaperclipIcon className="h-4 w-4 shrink-0" />
             <div className="min-w-0">
-              <div className="truncate font-medium">{media.file?.name ?? t("conv.file")}</div>
-              <div className="text-xs opacity-70">
-                {fmtBytes(media.file?.size ?? 0n)}
-              </div>
+              <div className="truncate font-medium">{t("conv.file")}</div>
+              <div className="text-xs opacity-70">{fmtBytes(0n)}</div>
             </div>
           </div>
         )}
@@ -1954,20 +1954,23 @@ function MediaImage({
 }
 
 /** Resolves a file id to an object URL once, handling the blob cache. */
-function useFileUrl(fileId: string): string | undefined {
+function useFileUrl(fileId: string): { url?: string; failed: boolean; retry: () => void } {
   const [url, setUrl] = useState<string>()
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let alive = true
     setUrl(undefined)
+    setFailed(false)
     api
       .fileBlobUrl(fileId)
       .then((u) => alive && setUrl(u))
-      .catch(() => {})
+      .catch(() => alive && setFailed(true))
     return () => {
       alive = false
     }
-  }, [fileId])
-  return url
+  }, [fileId, attempt])
+  return { url, failed, retry: () => setAttempt((n) => n + 1) }
 }
 
 function VoiceBubble({
@@ -1980,22 +1983,33 @@ function VoiceBubble({
   mine: boolean
 }) {
   const { t } = useTranslation()
-  const url = useFileUrl(file.id)
+  const { url, failed: urlFailed, retry } = useFileUrl(file.id)
   const audioRef = useRef<HTMLAudioElement>(null)
   const [playing, setPlaying] = useState(false)
+  const [mediaError, setMediaError] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [mediaDuration, setMediaDuration] = useState<number>(durationMs || 0)
   const shown = mediaDuration > 0 ? mediaDuration : durationMs
   const pct = shown > 0 ? Math.min(100, (elapsed * 1000) / shown) : 0
+  const playbackFailed = urlFailed || mediaError
 
   function toggle(): void {
     const audio = audioRef.current
-    if (!audio || !url) return
+    if (!audio) return
     if (playing) {
       audio.pause()
-    } else {
-      void audio.play()
+      return
     }
+    if (!url) {
+      if (urlFailed) retry()
+      return
+    }
+    if (mediaError && audio.error) audio.load()
+    setMediaError(false)
+    void audio.play().catch(() => {
+      setMediaError(true)
+      setPlaying(false)
+    })
   }
 
   function seek(e: React.MouseEvent<HTMLDivElement>): void {
@@ -2021,17 +2035,23 @@ function VoiceBubble({
       onKeyDown={onKey}
       role="button"
       tabIndex={0}
-      aria-label={t("helper.voiceMessage")}
+      aria-label={playbackFailed ? t("conv.voicePlaybackFailed") : t("helper.voiceMessage")}
       className={`flex w-56 max-w-full cursor-pointer select-none items-center gap-2 py-0.5 ${mine ? "text-accent-ink" : "text-text"}`}
     >
       <audio
         ref={audioRef}
         preload="metadata"
         src={url}
+        onError={() => {
+          setPlaying(false)
+          setMediaError(true)
+        }}
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration
           if (d && Number.isFinite(d) && d > 0) setMediaDuration(Math.round(d * 1000))
+          setMediaError(false)
         }}
+        onCanPlay={() => setMediaError(false)}
         onTimeUpdate={(e) => setElapsed(e.currentTarget.currentTime)}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
@@ -2045,11 +2065,17 @@ function VoiceBubble({
           e.stopPropagation()
           toggle()
         }}
-        disabled={!url}
+        disabled={!url && !urlFailed}
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/20 text-white transition hover:brightness-110 disabled:opacity-40"
-        aria-label={t("helper.voiceMessage")}
+        aria-label={playbackFailed ? t("conv.voicePlaybackFailed") : t("helper.voiceMessage")}
       >
-        {playing ? <I.PauseIcon className="h-3.5 w-3.5" /> : <I.PlayIcon className="h-3.5 w-3.5" />}
+        {playbackFailed ? (
+          <I.RetryIcon className="h-3.5 w-3.5" />
+        ) : playing ? (
+          <I.PauseIcon className="h-3.5 w-3.5" />
+        ) : (
+          <I.PlayIcon className="h-3.5 w-3.5" />
+        )}
       </button>
       <div
         onClick={seek}
@@ -2067,8 +2093,52 @@ function VoiceBubble({
   )
 }
 
+function FileBubble({ file, mine }: { file: FileShape; mine: boolean }) {
+  const { t } = useTranslation()
+  const [status, setStatus] = useState<"idle" | "downloading" | "error">("idle")
+  const label = file?.name || t("conv.file")
+
+  async function download(): Promise<void> {
+    if (!file) return
+    setStatus("downloading")
+    try {
+      await downloadAttachment(file)
+      setStatus("idle")
+    } catch {
+      setStatus("error")
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void download()}
+      disabled={!file || status === "downloading"}
+      aria-label={t("conv.downloadFile", { name: label })}
+      className={`flex w-full min-w-44 max-w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition disabled:cursor-wait disabled:opacity-60 ${mine ? "hover:bg-white/10" : "hover:bg-elevated"}`}
+    >
+      <I.PaperclipIcon className="h-4 w-4 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-medium">{label}</div>
+        <div className="text-xs opacity-70">
+          {status === "downloading"
+            ? t("conv.downloading")
+            : status === "error"
+              ? t("conv.downloadFailed")
+              : fmtBytes(file?.size ?? 0n)}
+        </div>
+      </div>
+      {status === "error" ? (
+        <I.RetryIcon className="h-4 w-4 shrink-0" />
+      ) : (
+        <I.DownloadIcon className="h-4 w-4 shrink-0" />
+      )}
+    </button>
+  )
+}
+
 function StickerBubble({ file, alt }: { file: FileShape; alt: string }) {
-  const url = useFileUrl(file.id)
+  const { url } = useFileUrl(file.id)
   if (!url) return <div className="h-16 w-16 animate-pulse rounded-xl bg-elevated" />
   return (
     <img

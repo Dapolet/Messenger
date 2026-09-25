@@ -185,10 +185,25 @@ export async function uploadStickerImage(
     try {
       return await api.linkThumbnail(photo.id, thumb.id)
     } catch {
+      // A missing preview must never block the photo itself.
       return photo
     }
   }
   return photo
+}
+
+export async function downloadAttachment(file: FileShape): Promise<void> {
+  const url = await api.fileBlobUrl(file.id)
+  const anchor = document.createElement("a")
+  anchor.href = url
+  anchor.download = file.name || "download"
+  anchor.hidden = true
+  document.body.appendChild(anchor)
+  try {
+    anchor.click()
+  } finally {
+    anchor.remove()
+  }
 }
 
 function uploadAny(
