@@ -31,7 +31,7 @@ func TestPushSubscriptionsAndTargets(t *testing.T) {
 		t.Fatalf("after re-upsert = %+v, want refreshed single row", subs)
 	}
 
-	targets, err := env.db.PushTargetsForChat(ctx, ab, a.ID)
+	targets, err := env.db.PushTargetsForChat(ctx, ab, a.ID, 100)
 	if err != nil {
 		t.Fatalf("push targets: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestPushSubscriptionsAndTargets(t *testing.T) {
 	if err := env.chats.Mute(ctx, b.ID, ab, &until); err != nil {
 		t.Fatalf("mute: %v", err)
 	}
-	targets, _ = env.db.PushTargetsForChat(ctx, ab, a.ID)
+	targets, _ = env.db.PushTargetsForChat(ctx, ab, a.ID, 100)
 	if len(targets) != 1 || targets[0].MutedUntil == nil || !targets[0].MutedUntil.Equal(until) {
 		t.Fatalf("muted target = %+v, want muted_until %v", targets, until)
 	}

@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1200" width="100%" height="100%">
+  <title>Dark Pink Sakura Chat Pattern</title>
+
+  <defs>
+    <!-- Single outlined sakura petal -->
+    <g id="petal">
+      <path
+        d="M0 0 C -12 -12 -16 -28 0 -40 C 16 -28 12 -12 0 0 Z"
+        fill="#140a0e"
+        stroke="#ff6b9d"
+        stroke-width="2.5"
+        stroke-linejoin="round"
+        stroke-linecap="round"
+      />
+      <!-- Inner petal detail -->
+      <path
+        d="M0 -4 C -3 -15 -4 -25 0 -34"
+        fill="none"
+        stroke="#ffb3c6"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        opacity="0.6"
+      />
+    </g>
+
+    <!-- Five-petal sakura blossom -->
+    <g id="blossom">
+      <use href="#petal" transform="rotate(0)"/>
+      <use href="#petal" transform="rotate(72)"/>
+      <use href="#petal" transform="rotate(144)"/>
+      <use href="#petal" transform="rotate(216)"/>
+      <use href="#petal" transform="rotate(288)"/>
+
+      <!-- Center ring and dot -->
+      <circle r="5" fill="#140a0e" stroke="#ff6b9d" stroke-width="2"/>
+      <circle r="2" fill="#ff6b9d"/>
+    </g>
+
+    <!-- Decorative Filled Dot -->
+    <g id="dot">
+      <circle r="4.5" fill="#ff6b9d"/>
+    </g>
+
+    <!-- Decorative Outlined Dot -->
+    <g id="dotOutline">
+      <circle r="6" fill="#140a0e" stroke="#ff6b9d" stroke-width="2"/>
+    </g>
+
+    <!-- Seamless Pattern Tile (300x300) -->
+    <pattern
+      id="sakuraPinkPattern"
+      width="300"
+      height="300"
+      patternUnits="userSpaceOnUse"
+      patternTransform="rotate(15)"
+    >
+      <!-- Dark Background -->
+      <rect width="300" height="300" fill="#050505"/>
+
+      <!-- Large Bright Blossoms -->
+      <use href="#blossom" transform="translate(60 70) scale(1.0) rotate(15)"/>
+      <use href="#blossom" transform="translate(230 230) scale(0.9) rotate(-35)"/>
+      
+      <!-- Medium Blossoms with Opacity -->
+      <use href="#blossom" transform="translate(170 150) scale(0.65) rotate(45)" opacity="0.8"/>
+      <use href="#blossom" transform="translate(280 40) scale(0.5) rotate(-10)" opacity="0.5"/>
+      <use href="#blossom" transform="translate(40 260) scale(0.55) rotate(80)" opacity="0.6"/>
+
+      <!-- Scattered Falling Petals -->
+      <use href="#petal" transform="translate(130 40) scale(0.7) rotate(-60)" opacity="0.9"/>
+      <use href="#petal" transform="translate(200 110) scale(0.5) rotate(120)" opacity="0.5"/>
+      <use href="#petal" transform="translate(260 170) scale(0.6) rotate(-15)" opacity="0.7"/>
+      <use href="#petal" transform="translate(80 190) scale(0.45) rotate(210)" opacity="0.4"/>
+      <use href="#petal" transform="translate(180 280) scale(0.8) rotate(50)" opacity="0.8"/>
+      <use href="#petal" transform="translate(10 120) scale(0.5) rotate(-85)" opacity="0.6"/>
+
+      <!-- Decorative Dots -->
+      <use href="#dot" transform="translate(90 90) scale(1.1)"/>
+      <use href="#dot" transform="translate(220 20) scale(0.8)"/>
+      <use href="#dot" transform="translate(20 200) scale(0.9)"/>
+      <use href="#dot" transform="translate(150 250) scale(0.8)"/>
+      <use href="#dotOutline" transform="translate(250 130) scale(0.9)"/>
+      <use href="#dotOutline" transform="translate(60 150) scale(0.7)"/>
+      
+      <!-- Edge wrapping for seamless tiling -->
+      <use href="#petal" transform="translate(0 50) scale(0.6) rotate(15)"/>
+      <use href="#petal" transform="translate(300 50) scale(0.6) rotate(15)"/>
+      <use href="#dot" transform="translate(0 150) scale(0.7)"/>
+      <use href="#dot" transform="translate(300 150) scale(0.7)"/>
+      <use href="#dotOutline" transform="translate(150 0) scale(0.8)"/>
+      <use href="#dotOutline" transform="translate(150 300) scale(0.8)"/>
+    </pattern>
+  </defs>
+
+  <!-- Apply Pattern -->
+  <rect width="800" height="1200" fill="url(#sakuraPinkPattern)"/>
+</svg>

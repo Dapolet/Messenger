@@ -126,6 +126,31 @@ export function coerceDate(value: unknown): Date | undefined {
   return undefined
 }
 
+// ---- mute ------------------------------------------------------------------
+
+/**
+ * 9999-12-31T23:59:59Z as epoch ms: the widest instant Go's `time.Time` and
+ * Postgres `timestamptz` both accept. "Forever" clamps here, because a later
+ * date makes `Date#toISOString()` emit Go's *extended-year* format
+ * ("+010056-09-25T12:41:47.883Z"), which the server cannot parse — the mute
+ * request 400s and the optimistic row silently snaps back to unmuted.
+ */
+export const MAX_MUTE_MS = 253_402_300_799_000
+
+/**
+ * Turns a mute *duration* into the absolute deadline sent to the server,
+ * saturating at MAX_MUTE_MS so "forever" stays inside RFC3339's 4-digit year.
+ */
+export function muteUntilFromDuration(ms: number, now: number = Date.now()): Date {
+  return new Date(Math.min(now + ms, MAX_MUTE_MS))
+}
+
+/** True when `mutedUntil` is set and still in the future. */
+export function isMutedUntil(mutedUntil: unknown, now: number = Date.now()): boolean {
+  const d = coerceDate(mutedUntil)
+  return d !== undefined && d.getTime() > now
+}
+
 /** HH:MM in the device's local timezone. */
 export function fmtClock(date: Date): string {
   const d = coerceDate(date)
@@ -307,4 +332,41 @@ export function chatsForFolder(
     if (folderMatches(c, filter)) out.push(c.id)
   }
   return out
+}
+
+// ---- quick filters ---------------------------------------------------------
+
+/** Sidebar quick filters. Transient (client-only) and scoped to the open folder. */
+export type QuickFilter = "all" | "unread" | "pinned" | "groups" | "channels"
+
+/** Structural shape of a chat needed to evaluate a quick filter. */
+export interface QuickFilterChat {
+  kind: string
+  isPinned: boolean
+  unreadCount: bigint
+}
+
+/**
+ * applyQuickFilter reports whether a chat survives the chip the user picked.
+ * "all" accepts everything, so callers can test it first and skip building a
+ * new array. Pure and client-only: nothing here is persisted or sent to the
+ * server, and the chip is discarded when the sidebar unmounts.
+ */
+export function applyQuickFilter<T extends QuickFilterChat>(
+  chat: T,
+  filter: QuickFilter,
+): boolean {
+  switch (filter) {
+    case "unread":
+      return chat.unreadCount > 0n
+    case "pinned":
+      return chat.isPinned
+    case "groups":
+      return chat.kind === "group"
+    case "channels":
+      return chat.kind === "channel"
+    case "all":
+    default:
+      return true
+  }
 }

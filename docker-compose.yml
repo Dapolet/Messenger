@@ -50,20 +50,6 @@ services:
       timeout: 3s
       retries: 10
 
-  minio-init:
-    image: minio/minio:latest
-    pull_policy: if_not_present
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      /usr/bin/mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin} &&
-      /usr/bin/mc mb --ignore-existing local/morse-media &&
-      /usr/bin/mc anonymous set download local/morse-media &&
-      echo 'minio bucket morse-media ready'
-      "
-
   mailpit:
     image: axllent/mailpit:latest
     pull_policy: if_not_present

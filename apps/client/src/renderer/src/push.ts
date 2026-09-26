@@ -1,6 +1,35 @@
 import { pushKey, pushSubscribe, pushUnsubscribe, type PushSubscriptionJson } from "./api"
+import { isDesktop } from "./desktop"
 
+/**
+ * Why a push toggle attempt failed. Reported instead of a bare boolean so
+ * Settings can say something actionable — "Could not update push
+ * notifications." was the only feedback for six very different failures.
+ */
+export type PushFailure =
+  | "unsupported"
+  | "service-worker-failed"
+  | "permission-denied"
+  | "server-disabled"
+  | "subscribe-failed"
+  | "request-failed"
+
+export type PushResult = { ok: true } | { ok: false; reason: PushFailure }
+
+const OK: PushResult = { ok: true }
+const fail = (reason: PushFailure): PushResult => ({ ok: false, reason })
+
+/**
+ * Web push is a *web* feature. The Electron build already delivers native OS
+ * notifications over IPC (see realtime.ts -> main/notifications.ts), and it
+ * cannot do web push anyway: the app:// scheme is not registered with
+ * `serviceWorkers` and the "notifications" permission is deliberately denied in
+ * main/permissions.ts, so `Notification.requestPermission()` always resolves
+ * "denied". Reporting the toggle as broken there was a bug in itself, so the
+ * whole module is inert on desktop.
+ */
 export function pushSupported(): boolean {
+  if (isDesktop()) return false
   return (
     typeof window !== "undefined" &&
     "serviceWorker" in navigator &&
@@ -45,25 +74,38 @@ export async function pushEnabledByServer(): Promise<boolean> {
   }
 }
 
-export async function enablePush(): Promise<boolean> {
-  if (!pushSupported()) return false
+export async function enablePush(): Promise<PushResult> {
+  if (!pushSupported()) return fail("unsupported")
   const reg = await registerServiceWorker()
-  if (!reg) return false
+  if (!reg) return fail("service-worker-failed")
   if (Notification.permission !== "granted") {
     const perm = await Notification.requestPermission()
-    if (perm !== "granted") return false
+    if (perm !== "granted") return fail("permission-denied")
   }
-  const { publicKey, enabled } = await pushKey()
-  if (!enabled || !publicKey) return false
+  let key: Awaited<ReturnType<typeof pushKey>>
+  try {
+    key = await pushKey()
+  } catch {
+    return fail("request-failed")
+  }
+  if (!key.enabled || !key.publicKey) return fail("server-disabled")
   let sub = await reg.pushManager.getSubscription()
   if (!sub) {
-    sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: decodeBase64Url(publicKey) as unknown as BufferSource,
-    })
+    try {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: decodeBase64Url(key.publicKey) as unknown as BufferSource,
+      })
+    } catch {
+      return fail("subscribe-failed")
+    }
   }
-  await pushSubscribe(sub.toJSON() as PushSubscriptionJson)
-  return true
+  try {
+    await pushSubscribe(sub.toJSON() as PushSubscriptionJson)
+  } catch {
+    return fail("request-failed")
+  }
+  return OK
 }
 
 export async function unsubscribePushLocal(): Promise<void> {
@@ -77,8 +119,8 @@ export async function unsubscribePushLocal(): Promise<void> {
   }
 }
 
-export async function disablePush(): Promise<boolean> {
-  if (!pushSupported()) return false
+export async function disablePush(): Promise<PushResult> {
+  if (!pushSupported()) return fail("unsupported")
   try {
     const reg = await navigator.serviceWorker.getRegistration()
     const sub = await reg?.pushManager.getSubscription()
@@ -90,9 +132,9 @@ export async function disablePush(): Promise<boolean> {
       }
       await sub.unsubscribe()
     }
-    return true
+    return OK
   } catch {
-    return false
+    return fail("request-failed")
   }
 }
 

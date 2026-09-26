@@ -18,7 +18,35 @@ type Chat struct {
 	LastSeq       int64
 	LastMessageAt time.Time
 	CreatedAt     time.Time
+
+	// Group/channel attributes, added by migration 0016. They are meaningful
+	// for every kind (a direct chat has a member_count of 2 and an empty
+	// description) because reading them costs nothing and a caller should not
+	// have to branch on kind to know which fields are safe to read.
+	Description     string
+	AvatarFileID    *string
+	MemberCount     int
+	SlowModeSeconds int
+
+	// DiscussionsEnabled is a channel-only switch added by migration 0017, and
+	// reads true for every other kind for the same reason the fields above do: a
+	// caller should not have to branch on kind to know which fields are safe to
+	// read, and a direct chat has no discussion surface to report as off.
+	DiscussionsEnabled bool
 }
+
+// scanChat is the single reader for conversations rows. Every query that
+// produces a Chat must select exactly these columns in this order; keeping one
+// reader is what stops the group attributes from quietly going missing on one
+// of the direct/saved/group lookups.
+//
+// The columns are qualified with the alias c because two of the three lookups
+// join another table that also has a created_at (saved_chats), and an
+// unqualified list would make the name ambiguous in exactly those queries.
+const chatColumns = `c.id::text, c.kind, coalesce(c.title, ''), coalesce(c.owner_id::text, ''),
+	c.last_seq, c.last_message_at, c.created_at,
+	coalesce(c.description, ''), c.avatar_file_id::text, c.member_count, c.slow_mode_seconds,
+	c.discussions_enabled`
 
 // DirectChat is a 1:1 conversation plus its two members.
 type DirectChat struct {
@@ -71,6 +99,13 @@ func (db *DB) GetOrCreateDirect(ctx context.Context, aID, bID string) (*Chat, bo
 				return err
 			}
 		}
+		// member_count is denormalized (migration 0016) and is maintained in
+		// the same transaction as the membership rows it reflects, so it is
+		// correct for direct chats too and not only for groups.
+		if _, err := tx.Exec(ctx, `
+			update conversations set member_count = 2 where id = $1::uuid`, created.ID); err != nil {
+			return err
+		}
 		res, err := tx.Exec(ctx, `
 			insert into direct_chats (user_a, user_b, conversation_id)
 			values ($1::uuid, $2::uuid, $3::uuid)
@@ -99,7 +134,7 @@ func (db *DB) GetOrCreateDirect(ctx context.Context, aID, bID string) (*Chat, bo
 
 func (db *DB) directByPair(ctx context.Context, ca, cb string) (*Chat, error) {
 	c, err := scanChat(db.Pool.QueryRow(ctx, `
-		select c.id::text, c.kind, coalesce(c.title, ''), coalesce(c.owner_id::text, ''), c.last_seq, c.last_message_at, c.created_at
+		select `+chatColumns+`
 		from direct_chats dc
 		join conversations c on c.id = dc.conversation_id
 		where dc.user_a = $1::uuid and dc.user_b = $2::uuid`, ca, cb))
@@ -109,11 +144,93 @@ func (db *DB) directByPair(ctx context.Context, ca, cb string) (*Chat, error) {
 	return c, err
 }
 
+// SavedTitle is the fallback title stored on a saved conversation. Clients
+// localize the name, so this only needs to be stable and recognizable.
+const SavedTitle = "Saved Messages"
+
+// GetOrCreateSaved returns the caller's Saved Messages conversation, creating
+// it when needed. saved_chats keys on user_id, so a user can only ever have one;
+// the get-or-create is race-safe under concurrent calls (e.g. several devices
+// syncing at once): the loser of the insert claims nothing, deletes the
+// conversation it speculatively created and adopts the winner's id.
+func (db *DB) GetOrCreateSaved(ctx context.Context, userID string) (*Chat, bool, error) {
+	existing, err := db.savedByUser(ctx, userID)
+	if err == nil {
+		return existing, false, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return nil, false, err
+	}
+
+	created := &Chat{}
+	claimed := false
+	err = db.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			insert into conversations (kind, title, owner_id)
+			values ('saved', $2, $1::uuid) returning id::text`,
+			userID, SavedTitle,
+		).Scan(&created.ID); err != nil {
+			return err
+		}
+		created.Kind = "saved"
+		title := SavedTitle
+		created.Title = &title
+		created.OwnerID = userID
+		// The owner is also the only member, and it is pinned so Saved Messages
+		// sorts to the very top of the chat list.
+		if _, err := tx.Exec(ctx, `
+			insert into conversation_members (conversation_id, user_id, role, is_pinned)
+			values ($1::uuid, $2::uuid, 'owner', true)`, created.ID, userID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			update conversations set member_count = 1 where id = $1::uuid`, created.ID); err != nil {
+			return err
+		}
+		res, err := tx.Exec(ctx, `
+			insert into saved_chats (user_id, conversation_id)
+			values ($1::uuid, $2::uuid)
+			on conflict do nothing`, userID, created.ID)
+		if err != nil {
+			return err
+		}
+		claimed = res.RowsAffected() == 1
+		if !claimed {
+			// Lost the race: another transaction already created this user's
+			// saved chat, so drop ours and point at the winner.
+			if _, err := tx.Exec(ctx,
+				`delete from conversations where id = $1::uuid`, created.ID); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx,
+				`select conversation_id::text from saved_chats where user_id = $1::uuid`,
+				userID).Scan(&created.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return created, claimed, nil
+}
+
+func (db *DB) savedByUser(ctx context.Context, userID string) (*Chat, error) {
+	c, err := scanChat(db.Pool.QueryRow(ctx, `
+		select `+chatColumns+`
+		from saved_chats sc
+		join conversations c on c.id = sc.conversation_id
+		where sc.user_id = $1::uuid`, userID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return c, err
+}
+
 // GetChat loads a conversation by id.
 func (db *DB) GetChat(ctx context.Context, id string) (*Chat, error) {
 	c, err := scanChat(db.Pool.QueryRow(ctx, `
-		select id::text, kind, coalesce(title, ''), coalesce(owner_id::text, ''), last_seq, last_message_at, created_at
-		from conversations where id = $1::uuid`, id))
+		select `+chatColumns+`
+		from conversations c where c.id = $1::uuid`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -123,7 +240,8 @@ func (db *DB) GetChat(ctx context.Context, id string) (*Chat, error) {
 func scanChat(row pgx.Row) (*Chat, error) {
 	var c Chat
 	var title string
-	if err := row.Scan(&c.ID, &c.Kind, &title, &c.OwnerID, &c.LastSeq, &c.LastMessageAt, &c.CreatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.Kind, &title, &c.OwnerID, &c.LastSeq, &c.LastMessageAt, &c.CreatedAt,
+		&c.Description, &c.AvatarFileID, &c.MemberCount, &c.SlowModeSeconds, &c.DiscussionsEnabled); err != nil {
 		return nil, err
 	}
 	c.Title = &title
@@ -161,6 +279,15 @@ type ChatListRow struct {
 	PeerAvatar      *string
 }
 
+// chatListQuery resolves each caller's chat list.
+//
+// The peer columns describe the *other* participant and are only meaningful
+// for kind='direct', but the lookup is expressed as a LEFT JOIN LATERAL with
+// LIMIT 1 rather than a plain join: a plain `... and pm.user_id <> $1` would
+// return one row per non-self member, so a 200k-member group would multiply
+// into 199,999 rows for a single chat. The LATERAL form is driven by the
+// conversation_members primary key, so the planner can stop at the first
+// matching row and a group's cost stays at one index probe regardless of size.
 const chatListQuery = `
 	select
 		c.id::text, c.kind, c.title, c.last_seq, c.last_message_at,
@@ -171,13 +298,20 @@ const chatListQuery = `
 	from conversation_members cm
 	join conversations c on c.id = cm.conversation_id
 	left join messages l on l.conversation_id = cm.conversation_id and l.seq = c.last_seq
-	left join conversation_members pm on pm.conversation_id = cm.conversation_id and pm.user_id <> $1::uuid
-	left join users u on u.id = pm.user_id
+	left join lateral (
+		select pm.user_id
+		from conversation_members pm
+		where pm.conversation_id = c.id and pm.user_id <> $1::uuid
+		limit 1
+	) peer on true
+	left join users u on u.id = peer.user_id
 	where cm.user_id = $1::uuid`
 
 func (db *DB) ListChats(ctx context.Context, userID string) ([]ChatListRow, error) {
+	// Saved Messages always outranks everything else so it stays at the very top
+	// of the list, then user pins, then recency.
 	rows, err := db.Pool.Query(ctx, chatListQuery+`
-		order by cm.is_pinned desc, c.last_message_at desc`, userID)
+		order by (c.kind = 'saved') desc, cm.is_pinned desc, c.last_message_at desc`, userID)
 	if err != nil {
 		return nil, err
 	}

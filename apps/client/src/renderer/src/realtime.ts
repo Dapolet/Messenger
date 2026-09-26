@@ -22,7 +22,7 @@ import {
   presence,
   typing,
 } from "./stores"
-import { displayName, msgExcerpt, uuid } from "./ui/helpers"
+import { displayName, isMutedUntil, msgExcerpt, uuid } from "./ui/helpers"
 
 // RealtimeConnection — owns the single WebSocket, keeps it alive with
 // exponential backoff, and funnels every morse.v1 envelope into the stores.
@@ -34,6 +34,17 @@ let manualStop = true
 let backoffMs = 1000
 let reconnectTimer: number | undefined
 let selfId = ""
+// Set when the server drops the socket because our conversation membership
+// changed. The next successful connect must refetch the chat list rather than
+// trust what we had before the drop.
+let membershipStale = false
+
+/**
+ * Close code the server sends when it revokes a socket's conversation
+ * membership. Must match wsgateway.ChatIDsRevoked; 4003 sits in the
+ * application-private range (4000-4999).
+ */
+const MEMBERSHIP_REVOKED = 4003
 
 export function isRealtimeOpen(): boolean {
   return connStore.get().phase === "online"
@@ -76,6 +87,13 @@ function wire(s: MorseSocket): void {
     selfId = self.id
     conn.set("online")
     backoffMs = 1000
+    if (membershipStale) {
+      // Our membership changed while we were disconnected. Drop the cached
+      // list and refetch so removed conversations disappear immediately
+      // instead of lingering until some other event happens to trigger a load.
+      membershipStale = false
+      void chats.reload().catch(() => undefined)
+    }
     sendSyncQuery()
     subscribePeerPresence()
     // Replay anything the user sent while we were away/offline. The server
@@ -192,6 +210,12 @@ function wire(s: MorseSocket): void {
     void folders.load()
   })
 
+  s.on("chatsUpdated", () => {
+    // Likewise for the chat list: a chat (e.g. Saved Messages) appeared or
+    // vanished on another device, so refetch instead of guessing the delta.
+    void chats.load()
+  })
+
   s.on("syncGap", ({ conversationId, afterSeq }) => {
     void fetchGap(conversationId, afterSeq)
   })
@@ -203,10 +227,16 @@ function wire(s: MorseSocket): void {
     }
   })
 
-  s.on("close", () => {
+  s.on("close", ({ code }) => {
     // Persist any coalesced rows while we still can.
     cache.flush()
     conn.set("offline")
+    if (code === MEMBERSHIP_REVOKED) {
+      // The server closed us because our conversation membership changed, so
+      // the cached chat list may contain conversations we can no longer see.
+      // Refetch before reconnecting rather than resuming against a stale list.
+      membershipStale = true
+    }
     if (manualStop) return
     scheduleReconnect()
   })
@@ -229,7 +259,7 @@ function scheduleReconnect(): void {
 /** Fires a native notification for an incoming message the user isn't looking at. */
 function maybeNotify(m: Message): void {
   const item = chatsStore.get().items.find((i) => i.id === m.conversationId)
-  if (item?.mutedUntil && item.mutedUntil.getTime() > Date.now()) return
+  if (item && isMutedUntil(item.mutedUntil)) return
   const title = displayName(item?.peer)
   desktop.notify({
     title: title === "Unknown" ? item?.title || "Bloom" : title,

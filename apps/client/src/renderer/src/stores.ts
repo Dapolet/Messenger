@@ -139,6 +139,10 @@ export const chatsStore = createStore<ChatsState>({
 
 function sortChats(items: ChatItem[]): ChatItem[] {
   return [...items].sort((a, b) => {
+    // Saved Messages always sorts to the very top, ahead of user pins.
+    const aSaved = a.kind === "saved"
+    const bSaved = b.kind === "saved"
+    if (aSaved !== bSaved) return aSaved ? -1 : 1
     if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1
     return a.lastSeq < b.lastSeq ? 1 : a.lastSeq > b.lastSeq ? -1 : 0
   })
@@ -192,6 +196,30 @@ export const chats = {
           error: err instanceof Error ? err.message : "failed to load chats",
         })
       }
+    }
+    // Saved Messages may not exist yet on a fresh account, so the list above can
+    // be missing it. Kicked off after the authoritative list has landed so its
+    // upsert is never overwritten by a later list response.
+    void chats.ensureSaved()
+  },
+
+  /**
+   * Refetches the chat list from the API, skipping the cache-first paint.
+   * Used after the server revokes our conversation membership: the cached list
+   * still holds conversations we can no longer see, so painting it first would
+   * flash exactly the rows this call exists to remove.
+   */
+  async reload(): Promise<void> {
+    try {
+      const items = sortChats(await api.listChats())
+      chatsStore.set({ ...chatsStore.get(), items, loaded: true, loading: false, error: undefined })
+      void cache.cacheChats(items)
+      void cache.cacheUsers(items.map((i) => i.peer).filter((u): u is User => Boolean(u)))
+      await hydrateDrafts()
+      void chats.ensureSaved()
+    } catch {
+      // Keep whatever is on screen: a failed refresh must not blank the list.
+      chatsStore.set({ ...chatsStore.get(), loading: false })
     }
   },
   setActive(id: string | undefined): void {
@@ -296,6 +324,24 @@ export const chats = {
     chatsStore.set({ ...chatsStore.get(), search: [], searchQuery: "" })
     if (dto.peer) void cache.cacheUsers([dto.peer])
     return dto
+  },
+  /**
+   * Makes sure a Saved Messages chat exists locally, get-or-creating it
+   * server-side. Cheap no-op once the chat is in the list. Failures are
+   * swallowed: the chat is recreated on the next load and the server
+   * get-or-create is race-safe, so every device converges on the same one.
+   */
+  async ensureSaved(): Promise<void> {
+    if (chatsStore.get().items.some((i) => i.kind === "saved")) return
+    try {
+      const dto = await api.getOrCreateSaved()
+      // Re-read after the await: a concurrent load() may have replaced the list
+      // and already brought the saved chat in.
+      if (chatsStore.get().items.some((i) => i.kind === "saved")) return
+      chats.upsert(dto)
+    } catch {
+      return
+    }
   },
   pin(chatId: string, pinned: boolean): void {
     const prev = chatsStore.get().items.find((i) => i.id === chatId)?.isPinned
@@ -526,6 +572,36 @@ function bigIntMin(a: bigint, b: bigint): bigint {
   return a < b ? a : b
 }
 
+function bigIntMax(a: bigint, b: bigint): bigint {
+  return a > b ? a : b
+}
+
+/**
+ * Stamps delivery/read state onto a hydrated message from the peer's
+ * watermarks. Shared by the page-fetch seed and the live receipt stream so the
+ * two can never disagree about what a given seq means.
+ *
+ * A read implies a delivered, and optimistic (not-yet-acked, seq 0) messages
+ * are left alone: they have no server seq to compare against.
+ */
+function withReceipts(item: ViewMessage, read: bigint, delivered: bigint): ViewMessage {
+  if (item.optimistic || item.msg.seq === 0n) return item
+  if (read >= item.msg.seq && item.read !== true) return { ...item, read: true, delivered: true }
+  if (delivered >= item.msg.seq && item.delivered !== true) return { ...item, delivered: true }
+  return item
+}
+
+/** Hydrates a page of messages, seeding receipt ticks from the peer watermarks. */
+function hydrateWithReceipts(
+  page: { messages: MessageShape[]; peerReadSeq: bigint; peerDeliveredSeq: bigint },
+): ViewMessage[] {
+  return sortMessages(
+    page.messages.map((m) =>
+      withReceipts({ msg: m, order: orderCounter++ }, page.peerReadSeq, page.peerDeliveredSeq),
+    ),
+  )
+}
+
 function forwardedTextOf(m: MessageShape): string {
   // Optimistic forward copies are plain text until the server ack replaces
   // them with the authoritative content; the excerpt stands in for any kind.
@@ -555,8 +631,10 @@ export const conversation = {
       ])
       messagesStore.set((cur) => ({
         ...cur,
-        items: sortMessages(page.messages.map((m) => ({ msg: m, order: orderCounter++ }))),
+        items: hydrateWithReceipts(page),
         watermark: page.watermark,
+        peerReadSeq: page.peerReadSeq,
+        peerDeliveredSeq: page.peerDeliveredSeq,
         loading: false,
         hasMore: page.messages.length === 50,
         pinned: pin,
@@ -605,8 +683,10 @@ export const conversation = {
       ])
       messagesStore.set((cur) => ({
         ...cur,
-        items: sortMessages(page.messages.map((m) => ({ msg: m, order: orderCounter++ }))),
+        items: hydrateWithReceipts(page),
         watermark: page.watermark,
+        peerReadSeq: page.peerReadSeq,
+        peerDeliveredSeq: page.peerDeliveredSeq,
         loading: false,
         hasMore: page.messages.length === 50,
         pinned: pin,
@@ -658,12 +738,28 @@ export const conversation = {
     messagesStore.set({ ...cur, loadingOlder: true })
     try {
       const page = await api.chatMessages(chatId, before, 50)
-      const existing = new Set(cur.items.map((i) => i.msg.id))
-      const fresh = page.messages.filter((m) => !existing.has(m.id)).map((m) => ({ msg: m, order: orderCounter++ }))
+      // The user may have switched chats while the page was in flight, and live
+      // receipts/messages may have landed too. Re-read instead of reusing the
+      // pre-await snapshot so this page can never clobber them.
+      const latest = messagesStore.get()
+      if (latest.chatId !== chatId) return
+      const existing = new Set(latest.items.map((i) => i.msg.id))
+      const fresh = page.messages
+        .filter((m) => !existing.has(m.id))
+        .map((m) => ({ msg: m, order: orderCounter++ }))
+      // Watermarks only ever move forward, so keep the higher of the live and
+      // refetched values rather than letting an older page rewind the ticks.
+      const peerReadSeq = bigIntMax(latest.peerReadSeq, page.peerReadSeq)
+      const peerDeliveredSeq = bigIntMax(latest.peerDeliveredSeq, page.peerDeliveredSeq)
       messagesStore.set({
-        ...messagesStore.get(),
-        items: sortMessages([...fresh, ...cur.items]),
-        watermark: page.watermark > cur.watermark ? page.watermark : cur.watermark,
+        ...latest,
+        items: sortMessages([
+          ...fresh.map((i) => withReceipts(i, peerReadSeq, peerDeliveredSeq)),
+          ...latest.items,
+        ]),
+        watermark: bigIntMax(latest.watermark, page.watermark),
+        peerReadSeq,
+        peerDeliveredSeq,
         loadingOlder: false,
         hasMore: page.messages.length === 50,
       })
@@ -693,6 +789,11 @@ export const conversation = {
     const cur = messagesStore.get()
     const items = [...cur.items]
     let watermark = cur.watermark
+    // Root posts whose reply count this batch changed, and by how much. Collected
+    // rather than applied inside the loop because a reply's root is usually
+    // earlier in `items` and may not be paged in yet — there is then nothing to
+    // bump, and the count the next page fetch brings is authoritative anyway.
+    const bumped = new Map<string, number>()
     for (const m of msgs) {
       if (m.seq > watermark) watermark = m.seq
       const idx = items.findIndex(
@@ -704,11 +805,35 @@ export const conversation = {
         items[idx] = { ...items[idx], msg: m, optimistic: false } as ViewMessage
       } else if (!items.some((i) => i.msg.id === m.id)) {
         items.push({ msg: m, order: orderCounter++ })
+        // Only a reply that was just added counts. An update to a reply already
+        // held — an edit, a deletion, the same envelope delivered twice — must
+        // not inflate the post's total, and the count is the server's number
+        // rather than something derived here.
+        if (m.threadRootId) bumped.set(m.threadRootId, (bumped.get(m.threadRootId) ?? 0) + 1)
+      }
+    }
+    for (const [rootId, n] of bumped) {
+      const ri = items.findIndex((i) => i.msg.id === rootId)
+      const root = ri >= 0 ? items[ri] : undefined
+      if (root) {
+        items[ri] = {
+          ...root,
+          msg: { ...root.msg, commentCount: root.msg.commentCount + n },
+        } as ViewMessage
       }
     }
     messagesStore.set({ ...cur, items: sortMessages(items), watermark })
     const first = msgs[0]
-    if (first) void cache.cacheMessages(first.conversationId, msgs)
+    if (first) {
+      void cache.cacheMessages(first.conversationId, msgs)
+      // The bumped counts are part of what the next page fetch would return, and
+      // a page that skips the root would otherwise leave this device's copy
+      // permanently behind the server's.
+      for (const rootId of bumped.keys()) {
+        const root = items.find((i) => i.msg.id === rootId)
+        if (root) void cache.cacheMessages(first.conversationId, [root.msg])
+      }
+    }
   },
   ack(clientMessageId: string, messageId: string, seq: bigint): void {
     const cur = messagesStore.get()
@@ -1120,14 +1245,9 @@ export const conversation = {
   },
   receipt(kind: "delivered" | "read", seq: bigint): void {
     const cur = messagesStore.get()
-    const peerDeliveredSeq = kind === "delivered" && seq > cur.peerDeliveredSeq ? seq : cur.peerDeliveredSeq
-    const peerReadSeq = kind === "read" && seq > cur.peerReadSeq ? seq : cur.peerReadSeq
-    const items = cur.items.map((i) => {
-      if (i.optimistic) return i
-      if (peerReadSeq >= i.msg.seq && i.read !== true) return { ...i, read: true, delivered: true }
-      if (peerDeliveredSeq >= i.msg.seq && i.delivered !== true) return { ...i, delivered: true }
-      return i
-    })
+    const peerDeliveredSeq = kind === "delivered" ? bigIntMax(cur.peerDeliveredSeq, seq) : cur.peerDeliveredSeq
+    const peerReadSeq = kind === "read" ? bigIntMax(cur.peerReadSeq, seq) : cur.peerReadSeq
+    const items = cur.items.map((i) => withReceipts(i, peerReadSeq, peerDeliveredSeq))
     messagesStore.set({ ...cur, items, peerDeliveredSeq, peerReadSeq })
   },
 }
@@ -1260,4 +1380,576 @@ export const appearance = {
     persistAppearance(next)
     applyAppearance(next)
   },
+}
+
+// ---------------------------------------------------------------------------
+// chat wallpaper
+// ---------------------------------------------------------------------------
+
+/**
+ * Wallpapers are a single global (per-device) preference, deliberately not
+ * server-backed: `custom` is a data URL in localStorage, so it does not sync
+ * across devices and is lost on a fresh profile.
+ */
+export type WallpaperKind = "pattern" | "black" | "snow" | "sakura" | "custom"
+
+/** The particle overlay a wallpaper kind asks for, if any. */
+export type FallingEffect = "snow" | "sakura"
+
+export interface WallpaperStyle {
+  backgroundImage?: string
+  backgroundColor?: string
+  effect?: FallingEffect
+}
+
+interface WallpaperState {
+  kind: WallpaperKind
+  custom?: string
+}
+
+const WALLPAPER_KEY = "bloom.wallpaper"
+
+/** Bundled default pattern, copied from the app's public assets. */
+export const DEFAULT_WALLPAPER_URL = "/pattern.svg"
+
+/** Custom wallpapers live in localStorage; anything larger risks a quota throw. */
+export const MAX_WALLPAPER_BYTES = 2_500_000
+
+function isWallpaperKind(value: unknown): value is WallpaperKind {
+  return value === "pattern" || value === "black" || value === "snow" || value === "sakura" || value === "custom"
+}
+
+/** A custom wallpaper is only usable if it is an inline image. */
+function isWallpaperDataUrl(value: unknown): value is string {
+  return typeof value === "string" && /^data:image\//.test(value)
+}
+
+function readStoredWallpaper(): WallpaperState {
+  const fallback: WallpaperState = { kind: "pattern" }
+  try {
+    const raw = localStorage.getItem(WALLPAPER_KEY)
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw) as { kind?: unknown; custom?: unknown }
+    if (!isWallpaperKind(parsed.kind)) return fallback
+    // The uploaded image is kept whatever the selected kind is, so switching to
+    // snow and back does not force a re-pick. A "custom" kind without its image
+    // is meaningless, so that combination degrades to the default.
+    const custom = isWallpaperDataUrl(parsed.custom) ? parsed.custom : undefined
+    if (parsed.kind === "custom" && custom === undefined) return fallback
+    return { kind: parsed.kind, ...(custom ? { custom } : {}) }
+  } catch {
+    return fallback
+  }
+}
+
+function persistWallpaper(state: WallpaperState): void {
+  try {
+    localStorage.setItem(WALLPAPER_KEY, JSON.stringify(state))
+  } catch {
+    return
+  }
+}
+
+/**
+ * Resolves a wallpaper kind to the inline style + particle effect the
+ * conversation view applies. Pure, so it is unit-testable without a DOM.
+ */
+export function wallpaperStyle(state: WallpaperState): WallpaperStyle {
+  switch (state.kind) {
+    case "black":
+      return { backgroundColor: "#000000" }
+    case "snow":
+      return { effect: "snow" }
+    case "sakura":
+      return { effect: "sakura" }
+    case "custom":
+      return isWallpaperDataUrl(state.custom)
+        ? { backgroundImage: `url("${state.custom}")` }
+        : { backgroundImage: `url("${DEFAULT_WALLPAPER_URL}")` }
+    case "pattern":
+    default:
+      return { backgroundImage: `url("${DEFAULT_WALLPAPER_URL}")` }
+  }
+}
+
+export const wallpaperStore = createStore<WallpaperState>(readStoredWallpaper())
+
+function setWallpaper(next: WallpaperState): void {
+  wallpaperStore.set(next)
+  persistWallpaper(next)
+}
+
+export const wallpaper = {
+  /**
+   * Picks a gallery wallpaper. Any previously uploaded image is retained so the
+   * "Custom" swatch can switch back to it without re-picking the file.
+   */
+  setKind(kind: WallpaperKind): void {
+    const cur = wallpaperStore.get()
+    // "custom" is only meaningful with an image behind it.
+    const next = kind === "custom" && !isWallpaperDataUrl(cur.custom) ? "pattern" : kind
+    setWallpaper({ kind: next, ...(cur.custom ? { custom: cur.custom } : {}) })
+  },
+  /** Stores an uploaded image as the custom wallpaper and selects it. */
+  setCustom(dataUrl: string): void {
+    if (!isWallpaperDataUrl(dataUrl)) return
+    setWallpaper({ kind: "custom", custom: dataUrl })
+  },
+  /** Forgets the uploaded image and returns to the bundled default. */
+  clearCustom(): void {
+    setWallpaper({ kind: "pattern" })
+  },
+}
+
+// ---------------------------------------------------------------------------
+// chat info (groups and channels)
+// ---------------------------------------------------------------------------
+//
+// One slice backs the info panel of whichever group or channel is open. The
+// server is the authority for authority: `myPermissions` and each member's
+// `permissions` arrive resolved, and nothing in this slice or the UI derives a
+// capability from a role name. Actions send the intent and, on refusal, leave
+// the state untouched and surface the error — a control the client should not
+// have offered is a missing control, not a 403 the user reads.
+
+export type MemberItem = api.MemberDTO
+export type InviteItem = api.InviteLinkDTO
+export type JoinRequestItem = api.JoinRequestDTO
+
+interface ChatInfoState {
+  chatId?: string
+  info?: api.ChatInfoDTO
+  /** Accumulated across pages; `hasMoreMembers` says whether more exist. */
+  members: MemberItem[]
+  links: InviteItem[]
+  requests: JoinRequestItem[]
+  permissions: string[]
+  loading: boolean
+  saving: boolean
+  linksLoading: boolean
+  requestsLoading: boolean
+  /** The one-time token from the most recent link creation, shown once. */
+  freshToken?: string
+  error?: string
+}
+
+const emptyChatInfo: ChatInfoState = {
+  chatId: undefined,
+  info: undefined,
+  members: [],
+  links: [],
+  requests: [],
+  permissions: [],
+  loading: false,
+  saving: false,
+  linksLoading: false,
+  requestsLoading: false,
+  freshToken: undefined,
+  error: undefined,
+}
+
+export const chatInfoStore = createStore<ChatInfoState>({ ...emptyChatInfo })
+
+/** The one permission list, shared by every group panel in the session. */
+let permissionCatalogue: string[] | undefined
+
+function errorText(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback
+}
+
+export const chatInfo = {
+  /**
+   * Loads the panel for a chat. Switching chats resets first so the previous
+   * chat's members are never on screen under the new chat's title, even for the
+   * moment before the fetch lands.
+   */
+  async load(chatId: string, page?: { limit?: number; offset?: number }): Promise<void> {
+    chatInfoStore.set({ ...emptyChatInfo, chatId, loading: true })
+    try {
+      const [info, permissions] = await Promise.all([
+        api.getChatInfo(chatId, page),
+        chatInfo.loadPermissions(),
+      ])
+      // A slow response for a chat the user has since left must not overwrite
+      // the panel they are now looking at.
+      if (chatInfoStore.get().chatId !== chatId) return
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        info,
+        members: [...info.members],
+        permissions,
+        loading: false,
+      })
+      // The invite and request panes are separate permissions from reading the
+      // panel, so each is only fetched when the caller holds the matching one.
+      if (info.myPermissions.includes("can_manage_invite_links")) {
+        void chatInfo.loadLinks(chatId)
+      }
+      if (info.myPermissions.includes("can_review_join_requests")) {
+        void chatInfo.loadRequests(chatId)
+      }
+    } catch (err) {
+      if (chatInfoStore.get().chatId !== chatId) return
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        loading: false,
+        error: errorText(err, "failed to load chat info"),
+      })
+    }
+  },
+
+  /** Cached across chats: the vocabulary is the same for the whole session. */
+  async loadPermissions(): Promise<string[]> {
+    if (permissionCatalogue) return permissionCatalogue
+    try {
+      permissionCatalogue = await api.listPermissions()
+    } catch {
+      // A missing catalogue costs the editor its pickers, not the panel, so the
+      // failure is swallowed and the empty list is simply what the UI renders.
+      permissionCatalogue = []
+    }
+    return permissionCatalogue
+  },
+
+  /** Appends the next member page, keyed by how many are already held. */
+  async loadMoreMembers(): Promise<void> {
+    const { chatId, info, members } = chatInfoStore.get()
+    if (!chatId || !info?.hasMoreMembers) return
+    try {
+      const page = await api.getChatInfo(chatId, { offset: members.length })
+      if (chatInfoStore.get().chatId !== chatId) return
+      const cur = chatInfoStore.get()
+      chatInfoStore.set({
+        ...cur,
+        // De-duplicating by id covers a roster that shifted between pages, where
+        // the offset walk can repeat a member whose changed role would otherwise
+        // appear twice.
+        members: dedupeMembers([...members, ...page.members]),
+        // Only the pagination facts move; `info.members` stays the server's first
+        // page so the two never disagree about what page zero contained.
+        info: {
+          ...info,
+          memberCount: page.memberCount,
+          hasMoreMembers: page.hasMoreMembers,
+        },
+      })
+    } catch {
+      // Leave the loaded pages in place: a failed extra page is not a reason to
+      // drop the members already on screen.
+    }
+  },
+
+  async loadLinks(chatId: string): Promise<void> {
+    chatInfoStore.set({ ...chatInfoStore.get(), linksLoading: true })
+    try {
+      const links = await api.listInviteLinks(chatId)
+      if (chatInfoStore.get().chatId !== chatId) return
+      chatInfoStore.set({ ...chatInfoStore.get(), links, linksLoading: false })
+    } catch (err) {
+      if (chatInfoStore.get().chatId !== chatId) return
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        linksLoading: false,
+        error: errorText(err, "failed to load invite links"),
+      })
+    }
+  },
+
+  async loadRequests(chatId: string): Promise<void> {
+    chatInfoStore.set({ ...chatInfoStore.get(), requestsLoading: true })
+    try {
+      const requests = await api.listJoinRequests(chatId)
+      if (chatInfoStore.get().chatId !== chatId) return
+      chatInfoStore.set({ ...chatInfoStore.get(), requests, requestsLoading: false })
+    } catch (err) {
+      if (chatInfoStore.get().chatId !== chatId) return
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        requestsLoading: false,
+        error: errorText(err, "failed to load join requests"),
+      })
+    }
+  },
+
+  /**
+   * Mints a link and keeps its token in the store. The token is the only copy
+   * the server will ever produce, so it stays here until the user dismisses the
+   * dialog that shows it; `clearFreshToken` is how that dismissal is signalled.
+   */
+  async createLink(
+    input: { label?: string; requires_approval?: boolean; max_uses?: number; expires_in_seconds?: number },
+  ): Promise<boolean> {
+    const { chatId } = chatInfoStore.get()
+    if (!chatId) return false
+    chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
+    try {
+      const res = await api.createInviteLink(chatId, input)
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        links: [res.link, ...chatInfoStore.get().links],
+        freshToken: res.token,
+        saving: false,
+      })
+      return true
+    } catch (err) {
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        saving: false,
+        error: errorText(err, "failed to create invite link"),
+      })
+      return false
+    }
+  },
+
+  clearFreshToken(): void {
+    chatInfoStore.set({ ...chatInfoStore.get(), freshToken: undefined })
+  },
+
+  async revokeLink(linkId: string): Promise<boolean> {
+    const { chatId, links } = chatInfoStore.get()
+    if (!chatId) return false
+    try {
+      await api.revokeInviteLink(chatId, linkId)
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        links: links.filter((l) => l.id !== linkId),
+      })
+      return true
+    } catch (err) {
+      chatInfoStore.set({ ...chatInfoStore.get(), error: errorText(err, "failed to revoke link") })
+      return false
+    }
+  },
+
+  async decideRequest(requestId: string, approve: boolean): Promise<boolean> {
+    const { chatId, requests } = chatInfoStore.get()
+    if (!chatId) return false
+    try {
+      await api.decideJoinRequest(chatId, requestId, approve)
+      // A decided request leaves the queue, and an approved applicant joins the
+      // roster — so the member list is re-read rather than patched.
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        requests: requests.filter((r) => r.id !== requestId),
+      })
+      await chatInfo.reloadMembers()
+      return true
+    } catch (err) {
+      chatInfoStore.set({ ...chatInfoStore.get(), error: errorText(err, "failed to decide request") })
+      return false
+    }
+  },
+
+  async reloadMembers(): Promise<void> {
+    const { chatId } = chatInfoStore.get()
+    if (!chatId) return
+    try {
+      const fresh = await api.getChatInfo(chatId, { limit: 100 })
+      if (chatInfoStore.get().chatId !== chatId) return
+      chatInfoStore.set({ ...chatInfoStore.get(), info: fresh, members: fresh.members })
+    } catch {
+      // Best effort: the panel keeps the roster it has.
+    }
+  },
+
+  async updateMeta(patch: { title?: string; description?: string; slow_mode_seconds?: number }): Promise<boolean> {
+    const { chatId, info } = chatInfoStore.get()
+    if (!chatId) return false
+    chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
+    // Patched locally so the field does not snap back while the request is in
+    // flight; reverted from the server's answer if the write is refused.
+    const prev = info
+    if (info) {
+      chatInfoStore.set({ ...chatInfoStore.get(), info: { ...info, ...patch } })
+    }
+    try {
+      await api.updateChatMeta(chatId, patch)
+      // The chat list shows the title too, so both surfaces are corrected.
+      if (patch.title !== undefined) chats.patch(chatId, { title: patch.title })
+      chatInfoStore.set({ ...chatInfoStore.get(), saving: false })
+      return true
+    } catch (err) {
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        info: prev,
+        saving: false,
+        error: errorText(err, "failed to save"),
+      })
+      return false
+    }
+  },
+
+  /**
+   * Turns a channel's discussions on or off.
+   *
+   * The switch is patched locally so it does not snap back mid-request, but the
+   * value is then taken from the server's response rather than kept: the write
+   * can be refused for a permission this client never had, and adopting the
+   * server's answer is what keeps an admin from looking at a switch that says
+   * "on" while every reply is being rejected.
+   */
+  async setDiscussions(enabled: boolean): Promise<boolean> {
+    const { chatId, info } = chatInfoStore.get()
+    if (!chatId || !info) return false
+    chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
+    if (info) {
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        info: { ...info, discussionsEnabled: enabled },
+      })
+    }
+    try {
+      const res = await api.setDiscussionsEnabled(chatId, enabled)
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        info: { ...info, discussionsEnabled: res },
+        saving: false,
+      })
+      return true
+    } catch (err) {
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        info,
+        saving: false,
+        error: errorText(err, "failed to save"),
+      })
+      return false
+    }
+  },
+
+  /**
+   * Changes one member's rank. The role is echoed in the member row, so it is
+   * patched in place; the write still goes first-class through the server, which
+   * is what enforces the strict lower-rank rule and refuses a client that tried
+   * to promote its way up.
+   */
+  async setRole(userId: string, role: string): Promise<boolean> {
+    const { chatId, members } = chatInfoStore.get()
+    if (!chatId) return false
+    chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
+    const prev = members
+    chatInfoStore.set({
+      ...chatInfoStore.get(),
+      members: members.map((m) => (m.userId === userId ? { ...m, role } : m)),
+    })
+    try {
+      await api.setMemberRole(chatId, userId, role)
+      chatInfoStore.set({ ...chatInfoStore.get(), saving: false })
+      return true
+    } catch (err) {
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        members: prev,
+        saving: false,
+        error: errorText(err, "failed to change role"),
+      })
+      return false
+    }
+  },
+
+  /**
+   * Grants and revokes in one call, then re-reads the member because the
+   * effective set is the server's to compute: a grant in a channel can be
+   * blocked by the kind's rank floor, so the client cannot predict the result
+   * it is about to display.
+   */
+  async setPermissions(userId: string, grant: string[], revoke: string[]): Promise<boolean> {
+    const { chatId } = chatInfoStore.get()
+    if (!chatId) return false
+    chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
+    try {
+      await api.setMemberPerms(chatId, userId, grant, revoke)
+      chatInfoStore.set({ ...chatInfoStore.get(), saving: false })
+      await chatInfo.reloadMembers()
+      return true
+    } catch (err) {
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        saving: false,
+        error: errorText(err, "failed to change permissions"),
+      })
+      return false
+    }
+  },
+
+  async addMembers(userIds: string[]): Promise<boolean> {
+    const { chatId } = chatInfoStore.get()
+    if (!chatId || userIds.length === 0) return false
+    chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
+    try {
+      await api.addMembers(chatId, userIds)
+      chatInfoStore.set({ ...chatInfoStore.get(), saving: false })
+      await chatInfo.reloadMembers()
+      return true
+    } catch (err) {
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        saving: false,
+        error: errorText(err, "failed to add members"),
+      })
+      return false
+    }
+  },
+
+  async removeMember(userId: string): Promise<boolean> {
+    const { chatId } = chatInfoStore.get()
+    if (!chatId) return false
+    try {
+      await api.removeMember(chatId, userId)
+      chatInfoStore.set({
+        ...chatInfoStore.get(),
+        members: chatInfoStore.get().members.filter((m) => m.userId !== userId),
+      })
+      await chatInfo.reloadMembers()
+      return true
+    } catch (err) {
+      chatInfoStore.set({ ...chatInfoStore.get(), error: errorText(err, "failed to remove member") })
+      return false
+    }
+  },
+
+  async transfer(userId: string): Promise<boolean> {
+    const { chatId } = chatInfoStore.get()
+    if (!chatId) return false
+    try {
+      await api.transferOwnership(chatId, userId)
+      // Both roles moved, so nothing local about either member is trustworthy.
+      await chatInfo.reloadMembers()
+      return true
+    } catch (err) {
+      chatInfoStore.set({ ...chatInfoStore.get(), error: errorText(err, "failed to transfer ownership") })
+      return false
+    }
+  },
+
+  /**
+   * Leaves the chat. There is no local removal afterwards: the server has
+   * already broadcast the removal, and the chat list drops it.
+   */
+  async leave(): Promise<boolean> {
+    const { chatId } = chatInfoStore.get()
+    if (!chatId) return false
+    try {
+      await api.leaveGroup(chatId)
+      chatInfoStore.set({ ...emptyChatInfo })
+      return true
+    } catch (err) {
+      chatInfoStore.set({ ...chatInfoStore.get(), error: errorText(err, "failed to leave") })
+      return false
+    }
+  },
+
+  clearError(): void {
+    chatInfoStore.set({ ...chatInfoStore.get(), error: undefined })
+  },
+
+  reset(): void {
+    chatInfoStore.set({ ...emptyChatInfo })
+  },
+}
+
+function dedupeMembers(members: MemberItem[]): MemberItem[] {
+  const byId = new Map<string, MemberItem>()
+  for (const m of members) byId.set(m.userId, m)
+  return [...byId.values()]
 }

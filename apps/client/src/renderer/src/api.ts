@@ -1,9 +1,11 @@
-import { fromJson } from "@bufbuild/protobuf"
+import { fromJson, toJson } from "@bufbuild/protobuf"
 import {
   File as FileShape,
   FileSchema,
   MessageSchema,
   Message as MessageShape,
+  SendMessageSchema,
+  type SendMessage,
   User,
   UserSchema,
 } from "@morse/shared"
@@ -414,6 +416,12 @@ export async function startDirect(userId: string): Promise<ChatDTO> {
   return parseChatDTO(res)
 }
 
+/** Get-or-create the caller's Saved Messages chat. Idempotent server-side. */
+export async function getOrCreateSaved(): Promise<ChatDTO> {
+  const res = await request<ChatRaw>("/v1/chats/saved", { method: "POST", auth: true })
+  return parseChatDTO(res)
+}
+
 export async function searchUsers(q: string): Promise<User[]> {
   const res = await request<{ [k: string]: unknown }[]>(`/v1/users/search?q=${encodeURIComponent(q)}`, {
     auth: true,
@@ -434,11 +442,20 @@ export async function listContacts(): Promise<User[]> {
 export interface MessagesPage {
   messages: MessageShape[]
   watermark: bigint
+  /**
+   * Highest (delivered, read) seq reached by anyone other than the caller, as
+   * of the fetch. Only sent by the paginated-open endpoint; absent on the
+   * difference/search pages, which hydrate into an already-open conversation.
+   */
+  peerDeliveredSeq: bigint
+  peerReadSeq: bigint
 }
 
 interface MessagesRaw {
   messages: { [k: string]: unknown }[]
   watermark: number | string
+  peer_delivered_seq?: number | string | null
+  peer_read_seq?: number | string | null
 }
 
 export async function chatMessages(
@@ -453,6 +470,8 @@ export async function chatMessages(
   return {
     messages: raw.messages.map((m) => fromJson(MessageSchema, m as never)),
     watermark: toBigInt(raw.watermark),
+    peerDeliveredSeq: toBigInt(raw.peer_delivered_seq),
+    peerReadSeq: toBigInt(raw.peer_read_seq),
   }
 }
 
@@ -464,6 +483,8 @@ export async function chatDifference(chatId: string, afterSeq: bigint): Promise<
   return {
     messages: raw.messages.map((m) => fromJson(MessageSchema, m as never)),
     watermark: toBigInt(raw.watermark),
+    peerDeliveredSeq: toBigInt(raw.peer_delivered_seq),
+    peerReadSeq: toBigInt(raw.peer_read_seq),
   }
 }
 
@@ -494,6 +515,8 @@ export async function chatSearch(
   return {
     messages: raw.messages.map((m) => fromJson(MessageSchema, m as never)),
     watermark: toBigInt(raw.watermark),
+    peerDeliveredSeq: 0n,
+    peerReadSeq: 0n,
   }
 }
 
@@ -813,4 +836,446 @@ export async function fileBlobUrl(id: string, retried = false): Promise<string> 
   const url = URL.createObjectURL(blob)
   blobUrlCache.set(id, url)
   return url
+}
+
+// ---- groups, channels, invites, threads -----------------------------------
+//
+// The authority model matters for this whole section: the server resolves
+// `myPermissions` and hands it over, and the UI renders exactly that. A client
+// that re-derived role defaults, per-member overrides, and the channel kind's
+// posting floor from the role name would be a second copy of those rules that
+// could drift from the server's, and the drift would show up as controls the
+// client offers and the server refuses. So `myPermissions` is the only thing
+// that decides what a control may do here. The remaining rules — strict
+// lower-rank mutation, no self-escalation, the single owner — are not mirrored
+// either; the client sends the intent and renders the 403 if it comes back.
+
+/**
+ * A member row as the server lists it. `permissions` is that member's effective
+ * set, already resolved by the server, so a permission editor can render a real
+ * checkbox instead of guessing from the role name.
+ */
+export interface MemberDTO {
+  userId: string
+  role: string
+  username: string
+  displayName: string
+  avatarFileId?: string
+  joinedAt: string
+  permissions: string[]
+}
+
+/** The group/channel info payload, including one page of members. */
+export interface ChatInfoDTO {
+  id: string
+  kind: string
+  title: string
+  description: string
+  avatarFileId?: string
+  ownerId: string
+  memberCount: number
+  slowModeSeconds: number
+  myRole: string
+  /** The caller's effective permissions, already narrowed by the chat kind. */
+  myPermissions: string[]
+  members: MemberDTO[]
+  membersOffset: number
+  hasMoreMembers: boolean
+  /**
+   * Whether this channel accepts new replies. Absent from a server that predates
+   * the field, so it is read defensively and defaults to true: a client talking
+   * to an older server should show the affordance and let the reply attempt be
+   * judged, not silently hide a feature that does not exist there anyway.
+   */
+  discussionsEnabled: boolean
+}
+
+export interface InviteLinkDTO {
+  id: string
+  label: string
+  requiresApproval: boolean
+  maxUses?: number
+  useCount: number
+  expiresAt?: string
+  createdAt: string
+  createdBy: string
+}
+
+export interface JoinRequestDTO {
+  id: string
+  userId: string
+  username: string
+  displayName: string
+  avatarFileId?: string
+  note: string
+  createdAt: string
+}
+
+function parseMember(raw: { [k: string]: unknown }): MemberDTO {
+  return {
+    userId: raw.user_id as string,
+    role: raw.role as string,
+    username: (raw.username as string) ?? "",
+    displayName: (raw.display_name as string) ?? "",
+    avatarFileId: (raw.avatar_file_id as string) ?? undefined,
+    joinedAt: (raw.joined_at as string) ?? "",
+    permissions: (raw.permissions as string[]) ?? [],
+  }
+}
+
+export function parseChatInfo(raw: { [k: string]: unknown }): ChatInfoDTO {
+  const members = Array.isArray(raw.members) ? (raw.members as { [k: string]: unknown }[]) : []
+  return {
+    id: raw.id as string,
+    kind: raw.kind as string,
+    title: (raw.title as string) ?? "",
+    description: (raw.description as string) ?? "",
+    avatarFileId: (raw.avatar_file_id as string) ?? undefined,
+    ownerId: (raw.owner_id as string) ?? "",
+    memberCount: (raw.member_count as number) ?? 0,
+    slowModeSeconds: (raw.slow_mode_seconds as number) ?? 0,
+    myRole: (raw.my_role as string) ?? "",
+    // Go marshals a nil slice as null, so the default is required here rather
+    // than defensive: a member with no permissions is a real case.
+    myPermissions: (raw.my_permissions as string[]) ?? [],
+    members: members.map(parseMember),
+    membersOffset: (raw.members_offset as number) ?? 0,
+    hasMoreMembers: (raw.has_more_members as boolean) ?? false,
+    // Defaults to true for the reason given on the field: a server that does not
+    // send the key has no switch to report, and showing the affordance is the
+    // harmless direction to be wrong in.
+    discussionsEnabled: (raw.discussions_enabled as boolean) ?? true,
+  }
+}
+
+function parseInvite(raw: { [k: string]: unknown }): InviteLinkDTO {
+  return {
+    id: raw.id as string,
+    label: (raw.label as string) ?? "",
+    requiresApproval: (raw.requires_approval as boolean) ?? false,
+    maxUses: (raw.max_uses as number) ?? undefined,
+    useCount: (raw.use_count as number) ?? 0,
+    expiresAt: (raw.expires_at as string) ?? undefined,
+    createdAt: (raw.created_at as string) ?? "",
+    createdBy: (raw.created_by as string) ?? "",
+  }
+}
+
+function parseJoinRequest(raw: { [k: string]: unknown }): JoinRequestDTO {
+  return {
+    id: raw.id as string,
+    userId: raw.user_id as string,
+    username: (raw.username as string) ?? "",
+    displayName: (raw.display_name as string) ?? "",
+    avatarFileId: (raw.avatar_file_id as string) ?? undefined,
+    note: (raw.note as string) ?? "",
+    createdAt: (raw.created_at as string) ?? "",
+  }
+}
+
+const cid = encodeURIComponent
+
+export async function createGroup(input: {
+  title: string
+  kind?: "group" | "channel"
+  description?: string
+  memberIds?: string[]
+}): Promise<ChatDTO> {
+  const raw = await request<ChatRaw>("/v1/chats/group", {
+    method: "POST",
+    body: {
+      title: input.title,
+      kind: input.kind ?? "group",
+      description: input.description ?? "",
+      member_ids: input.memberIds ?? [],
+    },
+    auth: true,
+  })
+  return parseChatDTO(raw)
+}
+
+/**
+ * Reads a chat's shared settings plus one page of its members. The member page
+ * is server-paginated because a channel is expected to be large; `offset` walks
+ * it, and the caller knows it is looking at a subset only via `hasMoreMembers`.
+ */
+export async function getChatInfo(
+  chatId: string,
+  page?: { limit?: number; offset?: number },
+): Promise<ChatInfoDTO> {
+  const qs = new URLSearchParams()
+  if (page?.limit !== undefined) qs.set("limit", String(page.limit))
+  if (page?.offset !== undefined) qs.set("offset", String(page.offset))
+  const q = qs.toString()
+  const raw = await request<{ [k: string]: unknown }>(
+    `/v1/chats/${cid(chatId)}/info${q ? `?${q}` : ""}`,
+    { auth: true },
+  )
+  return parseChatInfo(raw)
+}
+
+export async function addMembers(chatId: string, userIds: string[]): Promise<number> {
+  const res = await request<{ added?: number }>(`/v1/chats/${cid(chatId)}/members`, {
+    method: "POST",
+    body: { user_ids: userIds },
+    auth: true,
+  })
+  return res.added ?? 0
+}
+
+export async function removeMember(chatId: string, userId: string): Promise<void> {
+  await request(`/v1/chats/${cid(chatId)}/members/${cid(userId)}`, { method: "DELETE", auth: true })
+}
+
+export async function setMemberRole(chatId: string, userId: string, role: string): Promise<void> {
+  await request(`/v1/chats/${cid(chatId)}/members/${cid(userId)}/role`, {
+    method: "POST",
+    body: { role },
+    auth: true,
+  })
+}
+
+/**
+ * `grant` and `revoke` are the two halves of a per-member override, not a
+ * replacement list: the server applies them to the role defaults, so sending
+ * only `grant` leaves the role's other permissions in place.
+ */
+export async function setMemberPerms(
+  chatId: string,
+  userId: string,
+  grant: string[],
+  revoke: string[],
+): Promise<void> {
+  await request(`/v1/chats/${cid(chatId)}/members/${cid(userId)}/permissions`, {
+    method: "PUT",
+    body: { grant, revoke },
+    auth: true,
+  })
+}
+
+export async function transferOwnership(chatId: string, userId: string): Promise<void> {
+  await request(`/v1/chats/${cid(chatId)}/members/${cid(userId)}/transfer`, {
+    method: "POST",
+    body: { user_id: userId },
+    auth: true,
+  })
+}
+
+/** Leaving is not undoable from the client, so callers confirm with the user. */
+export async function leaveGroup(chatId: string): Promise<void> {
+  await request(`/v1/chats/${cid(chatId)}/leave`, { method: "POST", auth: true })
+}
+
+/**
+ * Omitted fields are left alone; `description: ""` clears the description. The
+ * server distinguishes the two because it decodes the patch into pointers.
+ */
+export async function updateChatMeta(
+  chatId: string,
+  patch: { title?: string; description?: string; slow_mode_seconds?: number },
+): Promise<void> {
+  await request(`/v1/chats/${cid(chatId)}`, { method: "PATCH", body: patch, auth: true })
+}
+
+/** The token is in this response and nowhere else; the caller must show it now. */
+export async function createInviteLink(
+  chatId: string,
+  input: { label?: string; requires_approval?: boolean; max_uses?: number; expires_in_seconds?: number },
+): Promise<{ link: InviteLinkDTO; token: string }> {
+  const res = await request<{ link: { [k: string]: unknown }; token: string }>(
+    `/v1/chats/${cid(chatId)}/invites`,
+    { method: "POST", body: input, auth: true },
+  )
+  return { link: parseInvite(res.link ?? {}), token: res.token }
+}
+
+export async function listInviteLinks(chatId: string): Promise<InviteLinkDTO[]> {
+  // A bare array, not a wrapper object.
+  const res = await request<{ [k: string]: unknown }[]>(`/v1/chats/${cid(chatId)}/invites`, {
+    auth: true,
+  })
+  return res.map(parseInvite)
+}
+
+export async function revokeInviteLink(chatId: string, linkId: string): Promise<void> {
+  await request(`/v1/chats/${cid(chatId)}/invites/${cid(linkId)}`, { method: "DELETE", auth: true })
+}
+
+/**
+ * The three outcomes are all success and lead to three different screens, so
+ * this returns the whole result rather than collapsing it to a boolean.
+ * `chat` is only set when the caller actually joined.
+ */
+export interface RedeemResult {
+  chatId: string
+  pending: boolean
+  alreadyMember: boolean
+  chat?: ChatDTO
+}
+
+export async function redeemInvite(token: string): Promise<RedeemResult> {
+  const res = await request<{ [k: string]: unknown }>("/v1/chats/invites/redeem", {
+    method: "POST",
+    body: { token },
+    auth: true,
+  })
+  return {
+    chatId: (res.chat_id as string) ?? "",
+    pending: (res.pending as boolean) ?? false,
+    alreadyMember: (res.already_member as boolean) ?? false,
+    chat: res.chat ? parseChatDTO(res.chat as ChatRaw) : undefined,
+  }
+}
+
+export async function listJoinRequests(chatId: string): Promise<JoinRequestDTO[]> {
+  // Registered as POST upstream: it takes pagination params and the admin pane
+  // is not a public listing that anything should be able to prefetch.
+  const res = await request<{ [k: string]: unknown }[]>(`/v1/chats/${cid(chatId)}/join-requests`, {
+    method: "POST",
+    auth: true,
+  })
+  return res.map(parseJoinRequest)
+}
+
+export async function decideJoinRequest(
+  chatId: string,
+  requestId: string,
+  approve: boolean,
+): Promise<void> {
+  await request(`/v1/chats/${cid(chatId)}/join-requests/${cid(requestId)}/decide`, {
+    method: "POST",
+    body: { approve },
+    auth: true,
+  })
+}
+
+/**
+ * Records that the caller has seen a channel post. `counted` false means this
+ * view was already recorded, which is a success: the total the caller holds is
+ * still correct. Safe to call on every scroll settle.
+ */
+export async function recordView(
+  chatId: string,
+  messageId: string,
+): Promise<{ counted: boolean; viewCount: number }> {
+  const res = await request<{ counted?: boolean; view_count?: number }>(
+    `/v1/chats/${cid(chatId)}/messages/${cid(messageId)}/view`,
+    { method: "POST", auth: true },
+  )
+  return { counted: res.counted ?? false, viewCount: res.view_count ?? 0 }
+}
+
+export interface ReplyResult {
+  message: MessageShape
+  created: boolean
+  /** The post's live reply total as of this write, read back server-side. */
+  commentCount: number
+}
+
+/**
+ * Posts a reply under a channel post. The body is a full SendMessage envelope
+ * rather than a text field because a reply is an ordinary message in the
+ * channel's own stream: it gets the same idempotency key, the same content kinds
+ * and the same `client_message_id` retry contract as any other send. The post it
+ * answers is named by the path and cannot be set by the caller in the body.
+ *
+ * `commentCount` comes back from the same transaction that wrote the reply, so
+ * the caller adopts the server's number rather than incrementing its own — which
+ * is what keeps two people replying at once from disagreeing about the total.
+ */
+export async function postReply(
+  chatId: string,
+  postMessageId: string,
+  msg: SendMessage,
+): Promise<ReplyResult> {
+  const res = await request<{
+    message: { [k: string]: unknown }
+    created?: boolean
+    comment_count?: number
+  }>(`/v1/chats/${cid(chatId)}/messages/${cid(postMessageId)}/replies`, {
+    method: "POST",
+    // Canonical protobuf JSON, matching the pbJSON the server replies with.
+    body: toJson(SendMessageSchema, msg),
+    auth: true,
+  })
+  return {
+    message: fromJson(MessageSchema, res.message as never),
+    created: res.created ?? false,
+    commentCount: res.comment_count ?? 0,
+  }
+}
+
+/**
+ * Lists a post's replies for the inline expansion, oldest first, paging
+ * backwards on `before_seq` the same way the channel does.
+ *
+ * The post itself is not included. A 404 means the post is gone, which the
+ * caller renders as an empty discussion rather than an error: a post whose
+ * channel was left is not something worth interrupting anyone over.
+ */
+export async function listReplies(
+  chatId: string,
+  postMessageId: string,
+  beforeSeq?: bigint,
+  limit = 50,
+): Promise<MessageShape[]> {
+  const qs = new URLSearchParams({ limit: String(limit) })
+  // Omitted rather than sent as 0: 0 would page from before the first message
+  // and return nothing.
+  if (beforeSeq !== undefined && beforeSeq > 0n) qs.set("before_seq", beforeSeq.toString())
+  const res = await request<{ replies?: { [k: string]: unknown }[] }>(
+    `/v1/chats/${cid(chatId)}/messages/${cid(postMessageId)}/replies?${qs.toString()}`,
+    { auth: true },
+  )
+  // The server pages backwards — `seq < before_seq` ordered descending — because
+  // that is the direction a keyset walk can use the previous page's oldest item
+  // for. Reading order is the opposite, so the page is reversed here and every
+  // caller receives oldest-first without having to know the paging direction.
+  return (res.replies ?? []).map((r) => fromJson(MessageSchema, r as never)).reverse()
+}
+
+/**
+ * Turns a channel's discussion surface on or off.
+ *
+ * Turning it off hides the affordance and refuses new replies; replies that
+ * already exist stay readable, so this is not destructive and needs no warning
+ * beyond the control itself.
+ */
+export async function setDiscussionsEnabled(
+  chatId: string,
+  enabled: boolean,
+): Promise<boolean> {
+  const res = await request<{ discussions_enabled?: boolean }>(
+    `/v1/chats/${cid(chatId)}/discussions`,
+    { method: "PATCH", body: { enabled }, auth: true },
+  )
+  return res.discussions_enabled ?? enabled
+}
+
+/**
+ * True when the server refused a reply because an admin disabled discussions.
+ *
+ * This is deliberately a distinct answer from a permission failure, and the
+ * client needs to tell them apart: someone who is perfectly allowed to reply
+ * should be told an admin turned the surface off, not that they may not do it.
+ * The server writes the stable token `discussions_disabled` into `error`, which
+ * `request` surfaces as the ApiError's message, so this compares exactly rather
+ * than pattern-matching prose.
+ */
+export function isDiscussionsDisabled(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 403 && err.message === "discussions_disabled"
+}
+
+/**
+ * The permission vocabulary, in a stable order, as wire keys.
+ *
+ * A permission editor needs to offer every permission, not only the ones the
+ * caller holds, so this cannot be derived from `myPermissions` — an owner's list
+ * and a member's list are different subsets and neither can offer what the other
+ * can grant. The keys are untranslated: this is a wire value, and the client
+ * renders a label it knows or falls back to the key itself.
+ */
+export async function listPermissions(): Promise<string[]> {
+  const res = await request<{ permissions?: string[] }>("/v1/permissions", { auth: true })
+  return res.permissions ?? []
 }

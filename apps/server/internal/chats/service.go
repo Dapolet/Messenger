@@ -1,5 +1,5 @@
-// Package chats implements conversation queries and 1:1 chat lifecycle for
-// Phase 1 (direct chats plus the chat-list/dialog primitives used by the UI).
+// Package chats implements conversation queries, 1:1 chat lifecycle, and the
+// group/channel membership model (Phase 3).
 package chats
 
 import (
@@ -23,6 +23,12 @@ var (
 	ErrInvalid   = errors.New("chats: invalid input")
 	ErrNotFound  = errors.New("chats: not found")
 	ErrNotMember = errors.New("chats: user is not a member")
+	// ErrForbidden means the caller is a member of the conversation but their
+	// resolved permissions (or their rank relative to the target's) do not allow
+	// the operation. It is only ever returned to someone who already knows the
+	// chat exists; a non-member gets ErrNotMember so the response does not
+	// confirm it.
+	ErrForbidden = errors.New("chats: not permitted in this chat")
 )
 
 type Service struct {
@@ -58,7 +64,7 @@ type DTO struct {
 // StartDirect get-or-creates a 1:1 chat and returns its DTO for the caller.
 func (s *Service) StartDirect(ctx context.Context, uid, peerID string) (*DTO, error) {
 	if uid == peerID {
-		return nil, fmt.Errorf("%w: cannot chat with yourself in Phase 1 (use Saved Messages)", ErrInvalid)
+		return nil, fmt.Errorf("%w: cannot chat with yourself (use Saved Messages)", ErrInvalid)
 	}
 	if _, err := s.users.Get(ctx, peerID); err != nil {
 		if errors.Is(err, users.ErrNotFound) {
@@ -76,7 +82,23 @@ func (s *Service) StartDirect(ctx context.Context, uid, peerID string) (*DTO, er
 	return dto, nil
 }
 
-// List returns the full chat list ordered by activity (pinned first).
+// StartSaved get-or-creates the caller's Saved Messages chat and returns its
+// DTO. Idempotent: repeat calls (e.g. from every device on launch) return the
+// same conversation. The chat has no peer, so the DTO carries a nil Peer and
+// clients fall back to the conversation title.
+func (s *Service) StartSaved(ctx context.Context, uid string) (*DTO, error) {
+	if _, _, err := s.db.GetOrCreateSaved(ctx, uid); err != nil {
+		return nil, err
+	}
+	dto, err := s.saved(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	return dto, nil
+}
+
+// List returns the full chat list ordered by activity (Saved Messages first,
+// then pinned, then recency).
 func (s *Service) List(ctx context.Context, uid string) ([]DTO, error) {
 	rows, err := s.db.ListChats(ctx, uid)
 	if err != nil {
@@ -117,6 +139,41 @@ func (s *Service) byPeer(ctx context.Context, uid, peerID string) (*DTO, error) 
 	}
 	for i := range rows {
 		if rows[i].PeerID != nil && *rows[i].PeerID == peerID {
+			return s.dtoFromRow(ctx, &rows[i])
+		}
+	}
+	return nil, ErrNotFound
+}
+
+// saved finds the caller's saved row in the chat list. It goes through the
+// list rather than a direct read so the DTO is built by the exact same code
+// path as every other chat in the UI (and never carries a peer).
+func (s *Service) saved(ctx context.Context, uid string) (*DTO, error) {
+	rows, err := s.db.ListChats(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		if rows[i].Kind == "saved" {
+			return s.dtoFromRow(ctx, &rows[i])
+		}
+	}
+	return nil, ErrNotFound
+}
+
+// dtoByID finds one chat in the caller's list and builds its DTO.
+//
+// Like byPeer and saved, it goes through the list rather than reading the
+// conversation directly, so a group reaches the UI built by the exact same code
+// path as a direct chat — the peer/LastMessage handling cannot differ between
+// kinds just because a caller happened to enter through a different door.
+func (s *Service) dtoByID(ctx context.Context, uid, chatID string) (*DTO, error) {
+	rows, err := s.db.ListChats(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		if rows[i].ID == chatID {
 			return s.dtoFromRow(ctx, &rows[i])
 		}
 	}

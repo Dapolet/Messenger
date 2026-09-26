@@ -123,3 +123,12 @@ func (h *Handlers) broadcastFolders(r *http.Request, userID string) {
 		Msg: &rpc.ServerEnvelope_FoldersUpdated{FoldersUpdated: &rpc.FoldersUpdated{}},
 	})
 }
+
+// broadcastChats pings the user's other devices that the chat list changed
+// (e.g. Saved Messages was just created); clients refetch GET /v1/chats for the
+// authoritative state.
+func (h *Handlers) broadcastChats(r *http.Request, userID string) {
+	_ = h.deps.Gateway.PublishUser(r.Context(), userID, &rpc.ServerEnvelope{
+		Msg: &rpc.ServerEnvelope_ChatsUpdated{ChatsUpdated: &rpc.ChatsUpdated{}},
+	})
+}

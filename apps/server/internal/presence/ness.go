@@ -95,3 +95,51 @@ func (s *Service) Get(ctx context.Context, uid string) (State, error) {
 
 // Key is exported for channel naming.
 func Key(uid string) string { return fmt.Sprintf("presence:%s", uid) }
+
+// OnlineSet resolves the online flag for a batch of users in a single Redis
+// round trip, reporting only the users that are currently online.
+//
+// Callers that would otherwise issue one Get per user use this. Push fan-out
+// across a large group's membership is the motivating case: a per-user GET
+// made the cost of one notification proportional to the group's member count,
+// and those round trips dominated the actual delivery work.
+//
+// Users that are absent, offline, or whose stored state is unreadable are
+// omitted from the result. An error is returned only when the whole lookup
+// fails, so a caller can tell "nobody is online" apart from "we could not tell".
+func (s *Service) OnlineSet(ctx context.Context, uids []string) (map[string]struct{}, error) {
+	out := make(map[string]struct{}, len(uids))
+	if len(uids) == 0 {
+		return out, nil
+	}
+	// MGet returns values positionally, so the key and id slices are built
+	// together and walked by the same index. Duplicates are collapsed up front
+	// so a user with several devices does not cost several slots.
+	keys := make([]string, 0, len(uids))
+	ids := make([]string, 0, len(uids))
+	seen := make(map[string]struct{}, len(uids))
+	for _, uid := range uids {
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+		keys = append(keys, stateKey(uid))
+		ids = append(ids, uid)
+	}
+	vals, err := s.rdb.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	for i, raw := range vals {
+		payload, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		var st State
+		if err := json.Unmarshal([]byte(payload), &st); err != nil || !st.Online {
+			continue
+		}
+		out[ids[i]] = struct{}{}
+	}
+	return out, nil
+}

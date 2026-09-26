@@ -114,6 +114,7 @@ func (g *Gateway) Start() {
 	g.psOnce.Do(func() {
 		g.ps = g.rdb.Subscribe(ctx)
 		go g.pubsubLoop()
+		g.startMembershipReaper(ctx)
 	})
 }
 

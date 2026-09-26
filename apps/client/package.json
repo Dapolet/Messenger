@@ -1,7 +1,7 @@
 {
   "name": "@morse/client",
   "version": "0.1.0",
-  "description": "Morse desktop messenger for macOS (Electron + electron-vite + Vite renderer)",
+  "description": "Bloom desktop messenger for macOS (Electron + electron-vite + Vite renderer)",
   "private": true,
   "type": "module",
   "main": "out/main/index.js",
@@ -17,7 +17,8 @@
     "lint": "tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "desktop:package": "electron-builder --dir",
-    "desktop:dist": "electron-builder"
+    "desktop:dist": "electron-builder",
+    "icons:generate": "./scripts/generate-icons.sh"
   },
   "dependencies": {
     "@morse/shared": "workspace:*",
@@ -46,7 +47,7 @@
   },
   "build": {
     "appId": "com.morse.messenger",
-    "productName": "Morse",
+    "productName": "Bloom",
     "directories": {
       "output": "out-dist"
     },
@@ -55,17 +56,19 @@
     ],
     "protocols": [
       {
-        "name": "Morse deep link",
+        "name": "Bloom deep link",
         "schemes": [
+          "bloom",
           "morse"
         ]
       }
     ],
     "mac": {
       "category": "public.app-category.social-networking",
+      "icon": "build/icon.icns",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Morse uses the microphone only while you hold the mic button to record a voice message.",
-        "NSLocationWhenInUseUsageDescription": "Morse uses your location only when you share it in a chat.",
+        "NSMicrophoneUsageDescription": "Bloom uses the microphone only while you hold the mic button to record a voice message.",
+        "NSLocationWhenInUseUsageDescription": "Bloom uses your location only when you share it in a chat.",
         "NSCameraUseContinuityCameraDeviceType": true
       },
       "target": [
@@ -74,11 +77,13 @@
       ]
     },
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         "nsis"
       ]
     },
     "linux": {
+      "icon": "build/icon.png",
       "target": [
         "AppImage"
       ]

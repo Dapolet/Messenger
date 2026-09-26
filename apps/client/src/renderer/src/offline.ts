@@ -50,7 +50,7 @@ export interface OutboxRow {
   latitude?: number
   longitude?: number
   locationName?: string
-  /** Contact rows: the shared Morse user. */
+  /** Contact rows: the shared Bloom user. */
   userId?: string
   /** Poll rows: question/options/anonymous as composed — server renumbers ids. */
   poll?: { question: string; options: { text: string; id: number }[]; anonymous: boolean }

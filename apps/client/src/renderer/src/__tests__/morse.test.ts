@@ -1,10 +1,12 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import {
   AckSchema,
+  ChatsUpdatedSchema,
   ClientEnvelopeSchema,
   EntityType,
   ErrorCode,
   ForwardMessageSchema,
+  FoldersUpdatedSchema,
   HelloSchema,
   MessageDeletedSchema,
   MessageKind,
@@ -53,7 +55,7 @@ class FakeWebSocket {
 const kinds = [
   "hello", "pong", "ack", "messages", "messageUpdated", "messageDeleted", "messageReacted",
   "messagePinned", "readReceipt", "deliveredReceipt", "typing", "presenceChanged", "presenceSnapshot",
-  "syncGap", "error", "close",
+  "foldersUpdated", "chatsUpdated", "syncGap", "error", "close",
 ] as const
 
 function installFakes() {
@@ -193,6 +195,15 @@ describe("MorseSocket envelope routing", () => {
       msg: { case: "syncGap", value: create(SyncGapSchema, { conversationId: "c-1", afterSeq: 3n }) },
     })
     expect(got("syncGap")[0]).toEqual({ conversationId: "c-1", afterSeq: 3n })
+  })
+
+  it("routes the empty folder/chat invalidation notices", () => {
+    const { got, inject } = wireSocket()
+    inject({ msg: { case: "foldersUpdated", value: create(FoldersUpdatedSchema, {}) } })
+    expect(got("foldersUpdated")).toHaveLength(1)
+
+    inject({ msg: { case: "chatsUpdated", value: create(ChatsUpdatedSchema, {}) } })
+    expect(got("chatsUpdated")).toHaveLength(1)
   })
 
   it("routes server errors and emits decode errors on garbage frames", () => {

@@ -40,7 +40,7 @@ func envelopeFrom(hdr string) string {
 
 const otpEmailTemplate = `Hello,
 
-Your Morse verification code is: {{.Code}}
+Your Bloom verification code is: {{.Code}}
 
 It expires in 10 minutes. If you did not request this code, ignore this email.
 `
@@ -51,5 +51,5 @@ func (s *AuthService) sendOTPEmail(to, code string) error {
 	if err := t.Execute(&body, map[string]string{"Code": code}); err != nil {
 		return err
 	}
-	return s.sendEmail(to, "Your Morse verification code", body.String())
+	return s.sendEmail(to, "Your Bloom verification code", body.String())
 }

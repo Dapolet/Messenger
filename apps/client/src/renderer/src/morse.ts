@@ -96,6 +96,7 @@ export interface MorseEvents {
   presenceChanged: { userId: string; online: boolean; lastSeenAt: bigint }
   presenceSnapshot: { items: { userId: string; online: boolean; lastSeenAt: bigint }[] }
   foldersUpdated: Record<string, never>
+  chatsUpdated: Record<string, never>
   syncGap: { conversationId: string; afterSeq: bigint }
   error: ServerErrorEvent
   close: { code?: number; reason?: string }
@@ -548,6 +549,9 @@ export class MorseSocket {
         break
       case "foldersUpdated":
         this.emit("foldersUpdated", {})
+        break
+      case "chatsUpdated":
+        this.emit("chatsUpdated", {})
         break
       case "syncGap":
         this.emit("syncGap", { conversationId: v.conversationId, afterSeq: v.afterSeq })

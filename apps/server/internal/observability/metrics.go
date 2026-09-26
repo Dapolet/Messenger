@@ -30,6 +30,11 @@ type Metrics struct {
 	AuthLogins      prometheus.Counter
 	AuthFailures    prometheus.Counter
 	SessionRevokes  prometheus.Counter
+	// PushTruncated counts notifications whose recipient set exceeded the
+	// fan-out cap and was truncated. Recipients beyond the cap still recover
+	// the message on reconnect, but a rising value means push latency is being
+	// traded for throughput in very large chats.
+	PushTruncated prometheus.Counter
 }
 
 // NewMetrics registers process and custom metrics in an isolated registry.
@@ -80,6 +85,10 @@ func NewMetrics() *Metrics {
 	})
 	m.SessionRevokes = promauto.With(reg).NewCounter(prometheus.CounterOpts{
 		Name: "morse_session_revokes_total", Help: "Sessions revoked (remote logout)",
+	})
+	m.PushTruncated = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "morse_push_fanout_truncated_total",
+		Help: "Push notifications truncated at the per-chat fan-out cap",
 	})
 	return m
 }

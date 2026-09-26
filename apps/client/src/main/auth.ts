@@ -8,9 +8,16 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 // Running a desktop UI while a long-lived refresh token lives on disk is a
 // security footgun. safeStorage keeps the at-rest token encrypted by the OS
 // keychain (macOS) / DPAPI (Windows), and we refuse to start "plaintext" mode
-// on platforms where safeStorage reports unavailable — we would rather the
-// user logs in again than ships an unencrypted refresh token.
+// on platforms where safeStorage reports unavailable — we would rather the user
+// logs in again than ships an unencrypted refresh token.
 const TOKEN_FILE = join(app.getPath("userData"), "refresh-token.bin")
+
+// userData is named after the packaging productName, so the earlier "Morse"
+// product put the token in a sibling directory. Renaming the product would
+// otherwise strand every existing token and force a re-login, so the old path is
+// read as a fallback and migrated forward on first successful load.
+const LEGACY_TOKEN_FILES = [join(app.getPath("appData"), "Morse", "refresh-token.bin")]
+
 
 export function saveRefreshToken(token: string): void {
   if (!safeStorage.isEncryptionAvailable()) {
@@ -20,12 +27,24 @@ export function saveRefreshToken(token: string): void {
 }
 
 export function loadRefreshToken(): string | null {
-  if (!existsSync(TOKEN_FILE) || !safeStorage.isEncryptionAvailable()) return null
-  try {
-    return safeStorage.decryptString(readFileSync(TOKEN_FILE))
-  } catch {
-    return null
+  if (!safeStorage.isEncryptionAvailable()) return null
+  for (const file of [TOKEN_FILE, ...LEGACY_TOKEN_FILES]) {
+    if (!existsSync(file)) continue
+    try {
+      const token = safeStorage.decryptString(readFileSync(file))
+      // Found under a legacy directory: move it to the current one so the
+      // fallback is only paid once, then drop the original.
+      if (file !== TOKEN_FILE) {
+        writeFileSync(TOKEN_FILE, readFileSync(file))
+        writeFileSync(file, "")
+      }
+      return token
+    } catch {
+      // Unreadable or foreign: try the next candidate rather than failing the
+      // whole lookup.
+    }
   }
+  return null
 }
 
 export function clearRefreshToken(): void {

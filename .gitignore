@@ -5,6 +5,13 @@ dist-electron/
 out/
 out-dist/
 build/
+# ...but electron-builder's icon directory is named build/ by convention, so the
+# generic rule above would swallow the packaged app icons and leave a fresh
+# checkout building with the default Electron icon. Re-include that one directory;
+# a negation cannot reach inside an excluded directory, so the directory itself
+# has to be un-ignored before its contents are.
+!apps/client/build/
+!apps/client/build/**
 coverage/
 *.log
 .env
@@ -16,5 +23,5 @@ apps/server/tmp/
 *.tsbuildinfo
 docs
 notes.md
-Uni
+Uni(IGNORE)
 

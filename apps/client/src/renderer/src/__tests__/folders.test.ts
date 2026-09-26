@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest"
 import { folders, foldersStore, emptyFolderFilter } from "../stores"
-import { chatsForFolder, folderMatches } from "../ui/helpers"
+import { applyQuickFilter, chatsForFolder, folderMatches, type QuickFilter } from "../ui/helpers"
 import * as api from "../api"
 
 vi.mock("../api", () => ({
@@ -71,6 +71,44 @@ describe("folders filter semantics (mirrors the server resolver)", () => {
     expect(
       chatsForFolder(list, { include_chat_ids: [], exclude_chat_ids: ["d"], unread_only: true }),
     ).toEqual(["a"])
+  })
+})
+
+describe("applyQuickFilter (transient sidebar toggles)", () => {
+  const chat = (overrides: Partial<Parameters<typeof applyQuickFilter>[0]> = {}) => ({
+    kind: "direct",
+    isPinned: false,
+    unreadCount: 0n,
+    ...overrides,
+  })
+
+  it("keeps every chat on 'all'", () => {
+    for (const kind of ["direct", "group", "channel", "saved"] as const) {
+      expect(applyQuickFilter(chat({ kind, isPinned: true, unreadCount: 4n }), "all")).toBe(true)
+    }
+  })
+
+  it("unread keeps only chats with a non-zero unread count", () => {
+    expect(applyQuickFilter(chat({ unreadCount: 1n }), "unread")).toBe(true)
+    expect(applyQuickFilter(chat({ unreadCount: 0n }), "unread")).toBe(false)
+  })
+
+  it("pinned keeps only pinned chats", () => {
+    expect(applyQuickFilter(chat({ isPinned: true }), "pinned")).toBe(true)
+    expect(applyQuickFilter(chat({ isPinned: false }), "pinned")).toBe(false)
+  })
+
+  it("groups and channels match on kind only", () => {
+    expect(applyQuickFilter(chat({ kind: "group" }), "groups")).toBe(true)
+    expect(applyQuickFilter(chat({ kind: "channel" }), "groups")).toBe(false)
+    expect(applyQuickFilter(chat({ kind: "channel" }), "channels")).toBe(true)
+    // Saved Messages is neither, so it only ever shows under "all".
+    expect(applyQuickFilter(chat({ kind: "saved" }), "groups")).toBe(false)
+    expect(applyQuickFilter(chat({ kind: "saved" }), "channels")).toBe(false)
+  })
+
+  it("treats an unknown filter as 'all' instead of hiding everything", () => {
+    expect(applyQuickFilter(chat(), "nonsense" as QuickFilter)).toBe(true)
   })
 })
 

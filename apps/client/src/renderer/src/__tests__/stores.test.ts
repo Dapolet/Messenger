@@ -37,6 +37,7 @@ vi.mock("../api", () => ({
   listChats: vi.fn(),
   searchUsers: vi.fn(),
   startDirect: vi.fn(),
+  getOrCreateSaved: vi.fn(),
   setChatPin: vi.fn(),
   setChatArchive: vi.fn(),
   setChatMute: vi.fn(),
@@ -148,6 +149,14 @@ describe("chats store", () => {
     chats.upsert(chatItem({ id: "c", isPinned: false, lastSeq: 9n }))
 
     expect(chatsStore.get().items.map((i) => i.id)).toEqual(["b", "c", "a"])
+  })
+
+  it("sorts Saved Messages above every other chat, pinned or not", () => {
+    chats.upsert(chatItem({ id: "pinned", isPinned: true, lastSeq: 9n }))
+    chats.upsert(chatItem({ id: "recent", lastSeq: 99n }))
+    chats.upsert(chatItem({ id: "saved", kind: "saved", isPinned: true, lastSeq: 0n }))
+
+    expect(chatsStore.get().items.map((i) => i.id)).toEqual(["saved", "pinned", "recent"])
   })
 
   it("upsert replaces an existing chat in place and persists", () => {
@@ -277,6 +286,96 @@ describe("chats store", () => {
 
     expect(chatsStore.get().error).toBe("offline")
     expect(chatsStore.get().loaded).toBe(false)
+  })
+})
+
+describe("chats store: Saved Messages", () => {
+  const saved = chatItem({ id: "s", kind: "saved", isPinned: true, lastSeq: 0n })
+
+  it("ensureSaved get-or-creates the chat and pins it to the top", async () => {
+    chats.upsert(chatItem({ id: "a", lastSeq: 5n }))
+    apiMocks.getOrCreateSaved.mockResolvedValue(saved)
+
+    await chats.ensureSaved()
+
+    expect(apiMocks.getOrCreateSaved).toHaveBeenCalledTimes(1)
+    expect(chatsStore.get().items.map((i) => i.id)).toEqual(["s", "a"])
+  })
+
+  it("ensureSaved is a no-op once the chat exists", async () => {
+    chats.upsert(saved)
+
+    await chats.ensureSaved()
+
+    expect(apiMocks.getOrCreateSaved).not.toHaveBeenCalled()
+  })
+
+  it("ensureSaved swallows failures so an offline launch is not broken", async () => {
+    apiMocks.getOrCreateSaved.mockRejectedValue(new Error("offline"))
+
+    await expect(chats.ensureSaved()).resolves.toBeUndefined()
+    expect(chatsStore.get().items).toHaveLength(0)
+  })
+
+  it("ensureSaved does not clobber a chat list that gained one while in flight", async () => {
+    let release: (dto: api.ChatDTO) => void = () => {}
+    apiMocks.getOrCreateSaved.mockReturnValue(new Promise((res) => (release = res)))
+    const pending = chats.ensureSaved()
+
+    // Another load() brought the authoritative list in mid-request.
+    chats.upsert(chatItem({ id: "other", lastSeq: 4n }))
+    chats.upsert(saved)
+    release(saved)
+    await pending
+
+    expect(chatsStore.get().items.map((i) => i.id)).toEqual(["s", "other"])
+  })
+
+  it("load asks for Saved Messages even when the list is already loaded", async () => {
+    apiMocks.listChats.mockResolvedValue([chatItem({ id: "a", lastSeq: 2n })])
+    apiMocks.getOrCreateSaved.mockResolvedValue(saved)
+
+    await chats.load()
+    await vi.waitFor(() => expect(chatsStore.get().items.map((i) => i.id)).toEqual(["s", "a"]))
+  })
+})
+
+describe("chats store: reload after a membership revocation", () => {
+  it("replaces the list from the API without painting the stale cache first", async () => {
+    // The user was just removed from "gone" and added to "new"; the cache still
+    // holds the pre-revocation list.
+    chats.upsert(chatItem({ id: "gone", lastSeq: 9n }))
+    chats.upsert(chatItem({ id: "kept", lastSeq: 5n }))
+    cacheMocks.getCachedChats.mockResolvedValue([
+      chatItem({ id: "gone", lastSeq: 9n }),
+      chatItem({ id: "kept", lastSeq: 5n }),
+    ])
+    apiMocks.listChats.mockResolvedValue([chatItem({ id: "kept", lastSeq: 5n })])
+
+    await chats.reload()
+
+    // Revoked chat is gone, and the cached copy was never re-applied.
+    expect(chatsStore.get().items.map((i) => i.id)).toEqual(["kept"])
+    expect(cacheMocks.getCachedChats).not.toHaveBeenCalled()
+  })
+
+  it("clears a previous error on success", async () => {
+    chatsStore.set({ ...chatsStore.get(), error: "offline" })
+    apiMocks.listChats.mockResolvedValue([chatItem({ id: "a" })])
+
+    await chats.reload()
+
+    expect(chatsStore.get().error).toBeUndefined()
+  })
+
+  it("keeps the current list when the refresh fails rather than blanking it", async () => {
+    chats.upsert(chatItem({ id: "kept", lastSeq: 5n }))
+    apiMocks.listChats.mockRejectedValue(new Error("offline"))
+
+    await chats.reload()
+
+    expect(chatsStore.get().items.map((i) => i.id)).toEqual(["kept"])
+    expect(chatsStore.get().loading).toBe(false)
   })
 })
 
@@ -431,6 +530,8 @@ describe("conversation store: server message application", () => {
     apiMocks.chatMessages.mockResolvedValue({
       messages: [textMessage("m7", 7n), textMessage("m6", 6n), textMessage("m5", 5n)],
       watermark: 10n,
+      peerReadSeq: 0n,
+      peerDeliveredSeq: 0n,
     })
 
     await conversation.loadOlder()
@@ -447,6 +548,47 @@ describe("conversation store: server message application", () => {
 
     expect(apiMocks.chatMessages).not.toHaveBeenCalled()
     expect(messagesStore.get().hasMore).toBe(false)
+  })
+
+  it("loadOlder keeps a receipt and a message that arrive while the page is in flight", async () => {
+    messagesStore.set({ ...messagesStore.get(), chatId: "c1", selfId: "self1" })
+    conversation.applyServer([textMessage("m8", 8n), textMessage("m9", 9n), textMessage("m10", 10n)])
+    apiMocks.chatMessages.mockImplementation(async () => {
+      // Land mid-flight, exactly while the older page is still being fetched.
+      conversation.receipt("delivered", 9n)
+      conversation.applyServer([textMessage("m11", 11n)])
+      return {
+        messages: [textMessage("m7", 7n), textMessage("m6", 6n)],
+        // The page was served before the receipt above, so it reports less.
+        watermark: 10n,
+        peerReadSeq: 0n,
+        peerDeliveredSeq: 0n,
+      }
+    })
+
+    await conversation.loadOlder()
+
+    const state = messagesStore.get()
+    expect(state.items.map((i) => i.msg.seq)).toEqual([6n, 7n, 8n, 9n, 10n, 11n])
+    // The stale page must not rewind the watermark the live receipt raised.
+    expect(state.peerDeliveredSeq).toBe(9n)
+    expect(state.watermark).toBe(11n)
+    expect(state.loadingOlder).toBe(false)
+  })
+
+  it("loadOlder discards its page if the active chat changed in flight", async () => {
+    messagesStore.set({ ...messagesStore.get(), chatId: "c1", selfId: "self1" })
+    conversation.applyServer([textMessage("m8", 8n), textMessage("m9", 9n), textMessage("m10", 10n)])
+    apiMocks.chatMessages.mockImplementation(async () => {
+      messagesStore.set({ ...messagesStore.get(), chatId: "c2" })
+      return { messages: [textMessage("m6", 6n)], watermark: 10n, peerReadSeq: 0n, peerDeliveredSeq: 0n }
+    })
+
+    await conversation.loadOlder()
+
+    const state = messagesStore.get()
+    expect(state.chatId).toBe("c2")
+    expect(state.items.map((i) => i.msg.id)).not.toContain("m6")
   })
 })
 

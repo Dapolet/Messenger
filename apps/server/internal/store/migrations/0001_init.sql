@@ -1,4 +1,4 @@
--- Morse: initial schema.
+-- Bloom: initial schema.
 -- Partitioning note: messages is HASH-partitioned by conversation_id so the
 -- unique (conversation_id, seq) ordering constraint is legal (partitioned
 -- unique indexes must contain the partition key) and per-chat scans stay

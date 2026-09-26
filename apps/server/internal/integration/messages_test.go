@@ -133,12 +133,14 @@ func TestEditDeleteOwnership(t *testing.T) {
 		t.Fatal("edited message missing edited_at stamp")
 	}
 
-	// Non-owner cannot edit or delete.
-	if _, err := env.messages.Edit(ctx, b.ID, chatID, msg.Id, edit("hijack")); !errors.Is(err, messages.ErrNotOwned) {
-		t.Fatalf("B edit by non-owner: err = %v, want ErrNotOwned", err)
+	// A direct-chat peer is a member, but an unprivileged one: they hold no
+	// CanDeleteOthers, so editing or deleting the other side's message is
+	// refused as a permission failure rather than an ownership one.
+	if _, err := env.messages.Edit(ctx, b.ID, chatID, msg.Id, edit("hijack")); !errors.Is(err, messages.ErrForbidden) {
+		t.Fatalf("B edit by non-owner: err = %v, want ErrForbidden", err)
 	}
-	if _, err := env.messages.DeleteForEveryone(ctx, b.ID, chatID, msg.Id); !errors.Is(err, messages.ErrNotOwned) {
-		t.Fatalf("Delete by non-owner: err = %v, want ErrNotOwned", err)
+	if _, err := env.messages.DeleteForEveryone(ctx, b.ID, chatID, msg.Id); !errors.Is(err, messages.ErrForbidden) {
+		t.Fatalf("Delete by non-owner: err = %v, want ErrForbidden", err)
 	}
 
 	// Unknown message id surfaces ErrNotFound.
@@ -153,5 +155,139 @@ func TestEditDeleteOwnership(t *testing.T) {
 	}
 	if deleted.DeletedAt == nil || *deleted.DeletedAt == 0 {
 		t.Fatal("deleted message missing deleted_at stamp")
+	}
+}
+
+// PeerReadState backs the per-message receipt ticks. Without it the client
+// cannot tell on open which of its own messages the peer has already read, so
+// the whole history renders as "sent" until a new receipt happens to arrive.
+func TestPeerReadState(t *testing.T) {
+	env := infra(t)
+	a, b := env.newUser(t), env.newUser(t)
+	chatID := env.newDirect(t, a, b)
+	env.sendN(t, chatID, a.ID, 10)
+
+	// Fresh chat: the peer has read nothing.
+	delivered, read, err := env.db.PeerReadState(ctx, chatID, a.ID)
+	if err != nil {
+		t.Fatalf("PeerReadState (fresh): %v", err)
+	}
+	if delivered != 0 || read != 0 {
+		t.Fatalf("PeerReadState (fresh) = (%d, %d), want (0, 0)", delivered, read)
+	}
+
+	// Asymmetric watermarks must stay distinct, otherwise "delivered" collapses
+	// into "read" and the two-tick UI is a lie.
+	if _, err := env.db.MarkDelivered(ctx, chatID, b.ID, 4); err != nil {
+		t.Fatalf("MarkDelivered: %v", err)
+	}
+	if _, err := env.db.MarkRead(ctx, chatID, b.ID, 2); err != nil {
+		t.Fatalf("MarkRead: %v", err)
+	}
+
+	delivered, read, err = env.db.PeerReadState(ctx, chatID, a.ID)
+	if err != nil {
+		t.Fatalf("PeerReadState: %v", err)
+	}
+	if delivered != 4 || read != 2 {
+		t.Fatalf("PeerReadState = (%d, %d), want (4, 2)", delivered, read)
+	}
+
+	// The observer's own watermarks are excluded, so a has read everything
+	// without that leaking into what b has read.
+	if _, err := env.db.MarkRead(ctx, chatID, a.ID, 10); err != nil {
+		t.Fatalf("MarkRead(a): %v", err)
+	}
+	if _, err := env.db.MarkDelivered(ctx, chatID, a.ID, 10); err != nil {
+		t.Fatalf("MarkDelivered(a): %v", err)
+	}
+	delivered, read, err = env.db.PeerReadState(ctx, chatID, a.ID)
+	if err != nil {
+		t.Fatalf("PeerReadState (after a reads): %v", err)
+	}
+	if delivered != 4 || read != 2 {
+		t.Fatalf("PeerReadState excluded self: got (%d, %d), want (4, 2)", delivered, read)
+	}
+
+	// It is symmetric from the other side: each side sees the other's state.
+	delivered, read, err = env.db.PeerReadState(ctx, chatID, b.ID)
+	if err != nil {
+		t.Fatalf("PeerReadState (as b): %v", err)
+	}
+	if delivered != 10 || read != 10 {
+		t.Fatalf("PeerReadState (as b) = (%d, %d), want (10, 10)", delivered, read)
+	}
+}
+
+func TestPeerReadStateGroupTakesTheFurthestMember(t *testing.T) {
+	env := infra(t)
+	a, b, c := env.newUser(t), env.newUser(t), env.newUser(t)
+	chatID := env.newGroup(t, "group", "Team", a.ID, b.ID, c.ID)
+	env.sendN(t, chatID, a.ID, 10)
+
+	if _, err := env.db.MarkRead(ctx, chatID, b.ID, 3); err != nil {
+		t.Fatalf("MarkRead(b): %v", err)
+	}
+	if _, err := env.db.MarkRead(ctx, chatID, c.ID, 7); err != nil {
+		t.Fatalf("MarkRead(c): %v", err)
+	}
+
+	// "Read by the chat" is the max across the other members: if anyone in the
+	// group has read it, the caller's own message shows a read tick.
+	delivered, read, err := env.db.PeerReadState(ctx, chatID, a.ID)
+	if err != nil {
+		t.Fatalf("PeerReadState: %v", err)
+	}
+	if read != 7 {
+		t.Fatalf("PeerReadState read = %d, want 7 (the furthest member)", read)
+	}
+	if delivered != 0 {
+		t.Fatalf("PeerReadState delivered = %d, want 0 (nobody marked delivered)", delivered)
+	}
+}
+
+// Saved Messages has exactly one member, so there is no peer at all. That must
+// read as "nobody else has read anything", not as an error: the aggregate always
+// returns one row and the client seeds 0,0.
+func TestPeerReadStateLoneMemberIsZeroNotAnError(t *testing.T) {
+	env := infra(t)
+	a := env.newUser(t)
+	saved, _, err := env.db.GetOrCreateSaved(ctx, a.ID)
+	if err != nil {
+		t.Fatalf("GetOrCreateSaved: %v", err)
+	}
+	delivered, read, err := env.db.PeerReadState(ctx, saved.ID, a.ID)
+	if err != nil {
+		t.Fatalf("PeerReadState (saved): %v", err)
+	}
+	if delivered != 0 || read != 0 {
+		t.Fatalf("PeerReadState (saved) = (%d, %d), want (0, 0)", delivered, read)
+	}
+}
+
+func TestPeerWatermarksServiceRejectsNonMembers(t *testing.T) {
+	env := infra(t)
+	a, b, stranger := env.newUser(t), env.newUser(t), env.newUser(t)
+	chatID := env.newDirect(t, a, b)
+	env.sendN(t, chatID, a.ID, 10)
+
+	// A non-member is refused, and the service reports it as "not found" rather
+	// than "forbidden" so the endpoint cannot be used to probe which chat ids
+	// exist. Matches MarkRead/MarkDelivered.
+	if _, _, err := env.messages.PeerWatermarks(ctx, chatID, stranger.ID); !errors.Is(err, messages.ErrNotFound) {
+		t.Fatalf("PeerWatermarks as stranger: err = %v, want ErrNotFound", err)
+	}
+
+	// A member gets the peer's watermarks, and the service's own state stays
+	// independent of the observer's.
+	if _, err := env.db.MarkRead(ctx, chatID, b.ID, 6); err != nil {
+		t.Fatalf("MarkRead(b): %v", err)
+	}
+	delivered, read, err := env.messages.PeerWatermarks(ctx, chatID, a.ID)
+	if err != nil {
+		t.Fatalf("PeerWatermarks: %v", err)
+	}
+	if delivered != 0 || read != 6 {
+		t.Fatalf("PeerWatermarks = (%d, %d), want (0, 6)", delivered, read)
 	}
 }

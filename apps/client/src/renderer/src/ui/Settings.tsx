@@ -13,6 +13,12 @@ import {
 } from "../api"
 import { connStore, session, useStore } from "../stores"
 import { appearance, appearanceStore, type Theme } from "../stores"
+import {
+  MAX_WALLPAPER_BYTES,
+  wallpaper,
+  wallpaperStore,
+  type WallpaperKind,
+} from "../stores"
 import * as desktop from "../desktop"
 import * as push from "../push"
 import { useAvatarUrl } from "../hooks"
@@ -34,6 +40,19 @@ function fmtAgo(iso: string): string {
   return new Date(iso).toLocaleDateString()
 }
 
+/**
+ * The server lists every session row a user has ever created and never prunes
+ * them: revoking soft-flips `status`, and only logging out of your own device
+ * hard-deletes the row. Those dead rows are all identical to look at, so
+ * rendering them stacks up a wall of "Signed out" entries that the user can do
+ * nothing with. The device list is for devices you can still act on, so anything
+ * revoked or past its expiry is dropped here.
+ */
+function isLiveSession(s: SessionInfo): boolean {
+  if (s.is_revoked) return false
+  return !s.expires_at || new Date(s.expires_at).getTime() > Date.now()
+}
+
 const LAST_SEEN_OPTIONS: {
   value: Privacy["last_seen"]
   labelKey:
@@ -45,6 +64,40 @@ const LAST_SEEN_OPTIONS: {
   { value: "contacts", labelKey: "settings.lastSeenContacts" },
   { value: "nobody", labelKey: "settings.lastSeenNobody" },
 ]
+
+/**
+ * The wallpaper gallery. `swatch` is a Tailwind background utility used for the
+ * solid/pattern previews; snow and sakura are gradients that hint at the
+ * particle overlay. `custom` shows the uploaded image once one is set.
+ */
+const WALLPAPER_KINDS: {
+  kind: WallpaperKind
+  labelKey: string
+  swatch: string
+}[] = [
+  {
+    kind: "pattern",
+    labelKey: "settings.wallpaperDefault",
+    swatch: "bg-[url('/pattern.svg')] bg-cover bg-center",
+  },
+  { kind: "black", labelKey: "settings.wallpaperBlack", swatch: "bg-black" },
+  {
+    kind: "snow",
+    labelKey: "settings.wallpaperSnow",
+    swatch: "bg-gradient-to-b from-[#1b2430] to-[#2a3340]",
+  },
+  {
+    kind: "sakura",
+    labelKey: "settings.wallpaperSakura",
+    swatch: "bg-gradient-to-b from-[#2a1b26] to-[#40283a]",
+  },
+  { kind: "custom", labelKey: "settings.wallpaperCustom", swatch: "bg-elevated" },
+]
+
+/** Preview background for the custom swatch (blank until an image is picked). */
+function wallpaperBg(state: { custom?: string }): string | undefined {
+  return state.custom ? `url("${state.custom}") center / cover no-repeat` : undefined
+}
 
 export function SettingsView({
   user,
@@ -80,6 +133,10 @@ export function SettingsView({
   const [avatarError, setAvatarError] = useState<string>()
   const appearanceState = useStore(appearanceStore)
 
+  const wallpaperState = useStore(wallpaperStore)
+  const wallpaperInput = useRef<HTMLInputElement>(null)
+  const [wallpaperError, setWallpaperError] = useState<string>()
+
   const [launchAtLogin, setLaunchAtLogin] = useState(false)
   const [foldersOpen, setFoldersOpen] = useState(false)
 
@@ -103,6 +160,33 @@ export function SettingsView({
     })
   }
 
+  /**
+   * Reads a picked image into a data URL and stores it as the custom wallpaper.
+   * The image is never uploaded: it lives in localStorage, so the size cap also
+   * guards the storage quota.
+   */
+  function onWallpaperPicked(e: React.ChangeEvent<HTMLInputElement>): void {
+    const file = e.target.files?.[0]
+    e.target.value = ""
+    if (!file) return
+    setWallpaperError(undefined)
+    if (file.size > MAX_WALLPAPER_BYTES) {
+      setWallpaperError(t("settings.wallpaperTooLarge"))
+      return
+    }
+    const reader = new FileReader()
+    reader.onerror = () => setWallpaperError(t("settings.wallpaperTooLarge"))
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : ""
+      if (!dataUrl.startsWith("data:image/")) {
+        setWallpaperError(t("settings.wallpaperTooLarge"))
+        return
+      }
+      wallpaper.setCustom(dataUrl)
+    }
+    reader.readAsDataURL(file)
+  }
+
   useEffect(() => {
     if (!push.pushSupported()) return
     let alive = true
@@ -117,9 +201,9 @@ export function SettingsView({
     setPushBusy(true)
     setPushError(undefined)
     try {
-      const next = pushOn ? await push.disablePush() : await push.enablePush()
-      setPushOn(next)
-      if (!next) setPushError(t("settings.pushError"))
+      const res = pushOn ? await push.disablePush() : await push.enablePush()
+      setPushOn(res.ok)
+      if (!res.ok) setPushError(t(`settings.pushErrors.${res.reason}`))
     } catch {
       setPushError(t("settings.pushError"))
     } finally {
@@ -145,7 +229,7 @@ export function SettingsView({
   }, [])
 
   async function loadSessions(): Promise<SessionInfo[]> {
-    const s = await listSessions()
+    const s = (await listSessions()).filter(isLiveSession)
     setSessions(s)
     return s
   }
@@ -201,9 +285,9 @@ export function SettingsView({
     setSessError(undefined)
     try {
       await revokeSession(s.id)
-      setSessions((prev) =>
-        prev.map((x) => (x.id === s.id ? { ...x, is_revoked: true } : x)),
-      )
+      // The row is gone from the list rather than flipped to a "Signed out"
+      // placeholder, since revoked sessions are no longer rendered at all.
+      setSessions((prev) => prev.filter((x) => x.id !== s.id))
     } catch {
       setSessError(t("settings.errors.revoke"))
     } finally {
@@ -385,6 +469,58 @@ export function SettingsView({
           </section>
 
           <section className="grid gap-3 border-t border-border pt-4">
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.wallpaper")}</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              {WALLPAPER_KINDS.map((k) => (
+                <button
+                  key={k.kind}
+                  type="button"
+                  aria-pressed={wallpaperState.kind === k.kind}
+                  onClick={() => wallpaper.setKind(k.kind)}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                    wallpaperState.kind === k.kind
+                      ? "bg-accent text-accent-ink"
+                      : "bg-elevated text-muted hover:text-text"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-4 w-4 rounded border border-border ${k.swatch}`}
+                    style={k.kind === "custom" ? { backgroundImage: wallpaperBg(wallpaperState) } : undefined}
+                  />
+                  {t(k.labelKey)}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => wallpaperInput.current?.click()}
+                className="flex items-center gap-2 rounded-lg bg-elevated px-3 py-1.5 text-sm font-medium text-muted transition hover:text-text"
+              >
+                <I.PaperclipIcon className="h-4 w-4" />
+                {t("settings.wallpaperUpload")}
+              </button>
+              <input
+                ref={wallpaperInput}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={onWallpaperPicked}
+                aria-label={t("settings.wallpaperUpload")}
+              />
+            </div>
+            {wallpaperState.kind === "custom" && (
+              <button
+                type="button"
+                onClick={() => wallpaper.clearCustom()}
+                className="justify-self-start text-xs text-muted underline transition hover:text-text"
+              >
+                {t("settings.wallpaperDefault")}
+              </button>
+            )}
+            {wallpaperError && <p className="text-sm text-danger">{wallpaperError}</p>}
+          </section>
+
+          <section className="grid gap-3 border-t border-border pt-4">
             <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.language")}</h3>
             <div className="flex flex-wrap items-center gap-2">
               {LOCALES.map((l) => (
@@ -507,21 +643,17 @@ export function SettingsView({
                       )}
                     </p>
                     <p className="truncate text-xs text-muted">
-                      {s.is_revoked
-                        ? t("settings.signedOut")
-                        : `${s.platform} · ${t("settings.lastActive", { time: fmtAgo(s.last_seen_at) })}`}
+                      {`${s.platform} · ${t("settings.lastActive", { time: fmtAgo(s.last_seen_at) })}`}
                     </p>
                   </div>
-                  {!s.is_revoked && (
-                    <button
-                      type="button"
-                      disabled={revoking === s.id}
-                      onClick={() => void revoke(s)}
-                      className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50"
-                    >
-                      {t("common.signOut")}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={revoking === s.id}
+                    onClick={() => void revoke(s)}
+                    className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50"
+                  >
+                    {t("common.signOut")}
+                  </button>
                 </li>
               ))}
             </ul>

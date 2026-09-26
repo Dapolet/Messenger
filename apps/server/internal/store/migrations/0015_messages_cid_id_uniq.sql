@@ -1,0 +1,14 @@
+-- Unique identity for a message, required by the per-message side tables that
+-- land in 0016 (channel post views and comment-thread links).
+--
+-- messages is hash-partitioned by conversation_id, and PostgreSQL requires a
+-- partitioned unique index to contain the partition key — so the index is on
+-- (conversation_id, id) rather than id alone, and the referencing tables carry
+-- both columns. Idempotency of message_keys already guarantees id is unique per
+-- conversation, so this introduces no new constraint on existing data.
+--
+-- Cost note: this builds across all 8 partitions and takes an ACCESS EXCLUSIVE
+-- lock on each, so it serializes against writes for the duration. On a live
+-- large dataset run it during a maintenance window, or build the equivalent
+-- index CONCURRENTLY per partition as a follow-up.
+create unique index if not exists messages_cid_id_uniq on messages (conversation_id, id);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { User } from "@morse/shared"
+import * as api from "./api"
 import * as desktop from "./desktop"
 import * as push from "./push"
 import * as realtime from "./realtime"
@@ -8,6 +9,7 @@ import { chats, chatsStore, folders, session, sessionStore, useStore } from "./s
 import { ChatList } from "./ui/ChatList"
 import { ContactsView } from "./ui/Contacts"
 import { Conversation } from "./ui/Conversation"
+import { JoinNotice } from "./ui/JoinNotice"
 import { Login } from "./ui/Login"
 import { ProfileModal } from "./ui/Profile"
 import { SettingsView } from "./ui/Settings"
@@ -36,6 +38,14 @@ export function App() {
 
   useEffect(() => () => realtime.stopRealtime(), [])
 
+  // Stash join links while there is no session to redeem them with. Subscribe
+  // for the whole lifetime of the app, not just the signed-in shell.
+  useEffect(() => {
+    return desktop.onDeepLink?.(({ joinToken }) => {
+      if (joinToken && !ready) pendingJoinToken = joinToken
+    })
+  }, [ready])
+
   if (phase === "loading") {
     return (
       <div className="flex h-screen items-center justify-center bg-bg text-muted">
@@ -51,6 +61,14 @@ export function App() {
 
 type MainView = "chat" | "contacts" | "settings"
 
+/**
+ * A `bloom://join/...` link can arrive before there is a session: the main
+ * process holds no credentials, so it can only focus the window. The token waits
+ * here until sign-in produces one, instead of being dropped on the floor — a
+ * link clicked in a mail client and then a deliberate sign-in is the normal path.
+ */
+let pendingJoinToken: string | undefined
+
 function Shell({ user }: { user: User }) {
   const { t } = useTranslation()
   const [activeId, setActiveId] = useState<string>()
@@ -58,6 +76,7 @@ function Shell({ user }: { user: User }) {
   const [profilePeer, setProfilePeer] = useState<User>()
   const [focusToken, setFocusToken] = useState(0)
   const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [notice, setNotice] = useState<{ kind: "ok" | "info" | "err"; text: string }>()
   const chatStore = useStore(chatsStore)
   const active = chatStore.items.find((i) => i.id === activeId)
 
@@ -126,12 +145,54 @@ function Shell({ user }: { user: User }) {
     })
   }, [])
 
-  // morse://chat/<id> deep links (single-instance + open-url).
+  // bloom://chat/<id> and bloom://join/<token> (single-instance + open-url).
   useEffect(() => {
-    return desktop.onDeepLink?.(({ chatId }) => {
+    return desktop.onDeepLink?.(({ chatId, joinToken }) => {
       if (chatId) openChatRef.current(chatId)
+      if (joinToken) void redeemJoin(joinToken)
     })
   }, [])
+
+  // A link stashed before sign-in is redeemed now that there is a session.
+  useEffect(() => {
+    if (!pendingJoinToken) return
+    const token = pendingJoinToken
+    pendingJoinToken = undefined
+    void redeemJoin(token)
+  }, [])
+
+  /**
+   * Follows an invite link and lands the user where it leads.
+   *
+   * A redeemed link may join outright, or leave a request pending when the
+   * link is approval-gated. Those are genuinely different outcomes, and the
+   * pending one has no chat to open yet — so it is reported rather than
+   * navigated to, and the request list is where the user can watch it.
+   */
+  async function redeemJoin(token: string): Promise<void> {
+    try {
+      const res = await api.redeemInvite(token)
+      if (res.alreadyMember) {
+        setNotice({ kind: "info", text: t("group.joinAlready") })
+      }
+      if (res.pending) {
+        setNotice({ kind: "ok", text: t("group.joinPending") })
+        return
+      }
+      if (res.chat) {
+        // The server broadcasts to this user's other devices; upserting keeps
+        // this one from waiting for that round trip before showing the chat.
+        chats.upsert(res.chat)
+        setView("chat")
+        setProfilePeer(undefined)
+        setActiveId(res.chatId)
+      }
+    } catch {
+      // The server returns the same error for a dead link as for one the user
+      // was never eligible for, so the message is deliberately non-specific.
+      setNotice({ kind: "err", text: t("group.joinFailed") })
+    }
+  }
 
   useEffect(() => {
     return push.onServiceWorkerMessage((chatId) => {
@@ -193,6 +254,8 @@ function Shell({ user }: { user: User }) {
       {profilePeer && (
         <ProfileModal peer={profilePeer} onClose={() => setProfilePeer(undefined)} onMessage={openChat} />
       )}
+
+      {notice && <JoinNotice notice={notice} onClose={() => setNotice(undefined)} />}
     </div>
   )
 }

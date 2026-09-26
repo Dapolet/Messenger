@@ -1,4 +1,4 @@
-# Morse
+# Bloom
 
 Realtime end-to-end messenger for desktop and web.
 
@@ -40,7 +40,7 @@ client (`apps/client`) and the shared generated protobuf code
 - Optimistic sends with an IndexedDB-backed outbox (`Dexie`) that replays
   pending messages on reconnect — every rich kind included.
 - Paperclip attachment menu: media / file / **location** (GPS share +
-  Open-in-Maps) / **contact** (share a Morse user) / **poll composer**.
+  Open-in-Maps) / **contact** (share a Bloom user) / **poll composer**.
 - Voice messages: press-and-hold microphone → `MediaRecorder` → upload →
   bubble with tap-to-play, seek, and duration.
 - Sticker pack (bundled PNGs) + Unicode emoji picker with cursor insertion.
@@ -97,16 +97,17 @@ This starts five services (+ one init job):
 | `postgres`  | `5432`                | Primary DB (`morse` / `morse:morse`)    | `pg_isready`         |
 | `redis`     | `6379`                | Pub/sub fan-out, presence, sessions    | `redis-cli ping`     |
 | `minio`     | `9000` API / `9001` UI| Object storage for attachments         | `/minio/health/live` |
-| `minio-init`| — (one-shot)          | Creates the `morse-media` bucket        | —                    |
 | `mailpit`   | `1025` SMTP / `8025` UI | Dev SMTP sink for auth emails         | —                    |
 
 ### What happens on first startup
 
 1. `postgres` becomes healthy → the server later applies migrations
    automatically (`go run ./cmd/api` runs embedded migrations at boot).
-2. `minio-init` waits for MinIO, then creates the `morse-media` bucket
-   (`mc mb --ignore-existing`) — you do **not** need to create it by hand.
-3. `mailpit` captures every email the auth service sends (OTP codes).
+2. `mailpit` captures every email the auth service sends (OTP codes).
+3. The **server** creates the `morse-media` bucket on boot if it is missing
+   (`BucketExists` → `MakeBucket` in `internal/storage`), so there is no
+   one-shot init container to wait on and nothing to re-run after a volume
+   reset.
 
 ### Verify everything is up
 
@@ -145,12 +146,11 @@ docker compose down -v     # ALSO delete all named volumes (fresh slate)
 > Data (Postgres/Redis/MinIO volumes) survives `down`; only `down -v` wipes it.
 > `docker compose up -d` re-creates the bucket on its own if volumes were reset.
 
-> **Note:** the `minio-init` job currently sets `morse-media` to anonymous
-> *read/download* (`mc anonymous set download`) — a leftover convenience for
-> direct object URLs. Application downloads are still auth-gated through the
-> server proxy (`GET /v1/files/{id}`). To enforce private bucket ACLs, delete
-> that `anonymous set` line from `docker-compose.yml` and `docker compose up -d`
-> again (server-side authorization does not depend on it).
+> **Note:** the `morse-media` bucket is private. Attachments are read and written
+> only through the server, which authorizes the caller and streams the object
+> (`GET /v1/files/{id}`), so the bucket needs no public-read policy — an earlier
+> `minio-init` job set one and was removed. The MinIO console (below) is the way
+> to inspect objects when debugging.
 
 ## Server configuration
 
@@ -180,7 +180,7 @@ the infrastructure is up.
 | `MOSSE_S3_USE_SSL`         | `false`                                          | TLS for S3 endpoint            |
 | `MOSSE_SMTP_HOST`          | `localhost` (`:1025`)                            | SMTP for auth emails           |
 | `MOSSE_SMTP_PORT`          | `1025`                                           | SMTP port (Mailpit)            |
-| `MOSSE_SMTP_FROM`          | `Morse <noreply@morse.local>`                    | sender address                 |
+| `MOSSE_SMTP_FROM`          | `Bloom <noreply@morse.local>`                    | sender address                 |
 | `MOSSE_SMTP_ENABLE`        | `true`                                           | send mail (else dev print)     |
 
 ## Run the server

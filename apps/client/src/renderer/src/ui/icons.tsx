@@ -101,6 +101,12 @@ export const PinIcon = ({ className }: IconProps) => (
   </Svg>
 )
 
+export const BookmarkIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <path d="M6 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18l-6-4-6 4V4Z" />
+  </Svg>
+)
+
 export const ArchiveIcon = ({ className }: IconProps) => (
   <Svg className={className}>
     <>

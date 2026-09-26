@@ -160,7 +160,7 @@ func TestPinLifecycle(t *testing.T) {
 	}
 
 	// Unpin clears the state.
-	if err := env.messages.Unpin(ctx, chatID); err != nil {
+	if err := env.messages.Unpin(ctx, b.ID, chatID); err != nil {
 		t.Fatalf("Unpin: %v", err)
 	}
 	if msg, ok, err := env.messages.Pinned(ctx, a.ID, chatID); err != nil || ok || msg != nil {

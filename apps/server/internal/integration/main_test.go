@@ -1,9 +1,14 @@
 //go:build integration
 
 // Package integration exercises the store and service layers against the
-// real dockerized PostgreSQL + Redis stack (docker-compose.yml). Tests skip
-// cleanly when the infra is down. A dedicated `morse_test` database and Redis
-// DB 15 are used so day-to-day dev data is never touched.
+// real dockerized PostgreSQL + Redis stack (docker-compose.yml). A dedicated
+// `morse_test` database and Redis DB 15 are used so day-to-day dev data is never
+// touched.
+//
+// The suite skips only when the stack itself is unreachable. It fails loudly
+// when the stack is up but the schema does not apply or the services do not
+// compose — see TestMain, because "ran nothing and exited 0" is the failure mode
+// that makes a suite worthless.
 package integration
 
 import (
@@ -75,50 +80,86 @@ type testEnv struct {
 	files *files.Service
 }
 
+// errInfraUnreachable marks a failure to reach the dockerized stack, as opposed
+// to a failure of our own setup. Only the former is a legitimate reason to skip:
+// see TestMain.
+var errInfraUnreachable = errors.New("infra unreachable")
+
+// TestMain runs the suite against the real stack, and distinguishes two ways
+// that can go wrong.
+//
+// The stack being down is a legitimate skip — a developer without Docker should
+// get a green run of the rest of the repo plus a line saying why. Anything else,
+// most importantly a migration that does not apply, is a real failure and exits
+// non-zero.
+//
+// That distinction is the entire point of this function. When every setup
+// failure skipped, one bad migration took the whole suite out of the run while
+// still exiting 0 and printing "ok" — indistinguishable from passing, and
+// visible only to someone reading the log. A suite that cannot test the thing
+// it exists to test must not report success.
 func TestMain(m *testing.M) {
-	if t := setup(); t != nil {
-		globalTestEnv = t
-		code := m.Run()
-		t.db.Close()
-		t.rdb.Close()
-		os.Exit(code)
+	env, err := setup()
+	switch {
+	case errors.Is(err, errInfraUnreachable):
+		fmt.Printf("integration: %v; skipping suite (run `docker compose up -d`)\n", err)
+		os.Exit(0)
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "integration: setup failed: %v\n", err)
+		os.Exit(1)
 	}
-	fmt.Println("integration: PostgreSQL/Redis unreachable; skipping integration suite")
-	os.Exit(0)
+	globalTestEnv = env
+	code := m.Run()
+	env.db.Close()
+	env.rdb.Close()
+	os.Exit(code)
+}
+
+// infraErr wraps err as an unreachable-infra failure, keeping the underlying
+// message so the skip line says what was actually unreachable.
+func infraErr(err error) error {
+	return fmt.Errorf("%w: %v", errInfraUnreachable, err)
 }
 
 // setup dials PG + Redis, provisions morse_test, and composes the services.
-func setup() *testEnv {
+//
+// Failures up to and including the Redis handshake are reported as
+// errInfraUnreachable. Migrate and everything after it are reported as-is: by
+// then the stack has answered, so a failure is ours, and the caller must not
+// treat it as a reason to skip.
+func setup() (*testEnv, error) {
 	pgURL := getenv("MOSSE_DATABASE_URL", defaultDBURL)
 	redisURL := getenv("MOSSE_REDIS_URL", defaultRedis)
 
 	testURL, err := ensureDatabase(pgURL)
 	if err != nil {
-		return nil
+		return nil, infraErr(fmt.Errorf("postgres: %w", err))
 	}
 
 	db, err := store.Open(ctx, testURL)
 	if err != nil {
-		return nil
+		return nil, infraErr(fmt.Errorf("postgres: %w", err))
 	}
 	if err := db.Migrate(ctx); err != nil {
 		db.Close()
-		return nil
+		return nil, err
 	}
 
 	addr, err := redisAddr(redisURL)
 	if err != nil {
 		db.Close()
-		return nil
+		return nil, infraErr(fmt.Errorf("redis address %q: %w", redisURL, err))
 	}
 	rdb := redis.NewClient(&redis.Options{Addr: addr})
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		db.Close()
-		return nil
+		rdb.Close()
+		return nil, infraErr(fmt.Errorf("redis at %s: %w", addr, err))
 	}
 	if err := rdb.FlushDB(ctx).Err(); err != nil {
 		db.Close()
-		return nil
+		rdb.Close()
+		return nil, infraErr(fmt.Errorf("redis flush at %s: %w", addr, err))
 	}
 
 	metrics := observability.NewMetrics()
@@ -148,7 +189,7 @@ func setup() *testEnv {
 			RefreshTokenTTL: 24 * time.Hour,
 			OTPDevPrint:     false,
 		}, metrics, usersSvc),
-	}
+	}, nil
 }
 
 // openFilesOrStub returns a real files service when MinIO is up, otherwise a
@@ -220,6 +261,118 @@ func (e *testEnv) newDirect(t *testing.T, a, b *store.User) string {
 		t.Fatalf("GetOrCreateDirect: %v", err)
 	}
 	return chat.ID
+}
+
+// newGroup creates a group or channel conversation with one owner (role
+// 'owner') and any number of plain members (role 'member'), and returns its id.
+//
+// It goes through the service rather than writing rows directly, so the tests
+// that use it exercise the same creation path production does and cannot drift
+// from it. The first member id in the list, if any, is left as a plain member;
+// elevation is always a separate, separately authorized act.
+func (e *testEnv) newGroup(t *testing.T, kind, title, ownerID string, memberIDs ...string) string {
+	t.Helper()
+	dto, err := e.chats.CreateGroup(ctx, ownerID, chats.CreateGroupReq{
+		Kind:      kind,
+		Title:     title,
+		MemberIDs: memberIDs,
+	})
+	if err != nil {
+		t.Fatalf("newGroup(%s): %v", kind, err)
+	}
+	return dto.ID
+}
+
+// groupWith creates a group owned by owner containing the given members, which
+// is the starting point for most group, channel, and slow-mode tests.
+func (e *testEnv) groupWith(t *testing.T, ownerID string, memberIDs ...string) *chats.DTO {
+	t.Helper()
+	dto, err := e.chats.CreateGroup(ctx, ownerID, chats.CreateGroupReq{
+		Title:     "Test Group",
+		MemberIDs: memberIDs,
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	return dto
+}
+
+// messageCount counts a chat's messages, used to assert that a refused or
+// rolled-back send left no row behind.
+func (e *testEnv) messageCount(t *testing.T, chatID string) int {
+	t.Helper()
+	var n int
+	if err := e.db.Pool.QueryRow(ctx,
+		`select count(*) from messages where conversation_id = $1::uuid and deleted_at is null`,
+		chatID).Scan(&n); err != nil {
+		t.Fatalf("messageCount: %v", err)
+	}
+	return n
+}
+
+// memberCount reads the denormalized conversations.member_count. It is asserted
+// directly rather than derived from a member listing because the invariant under
+// test is that the stored column is correct, not that a query can count rows.
+func (e *testEnv) memberCount(t *testing.T, chatID string) int {
+	t.Helper()
+	var n int
+	if err := e.db.Pool.QueryRow(ctx,
+		`select member_count from conversations where id = $1::uuid`, chatID).Scan(&n); err != nil {
+		t.Fatalf("memberCount: %v", err)
+	}
+	return n
+}
+
+// setRole changes one member's rank, acting as actorID. It goes through the
+// service so the rank guards are in the path; a test that wants to assert a
+// guard rejects the call uses setRoleErr instead.
+func (e *testEnv) setRole(t *testing.T, chatID, actorID, userID, role string) {
+	t.Helper()
+	if err := e.chats.SetRole(ctx, actorID, chatID, userID, role); err != nil {
+		t.Fatalf("setRole(%s -> %s): %v", userID, role, err)
+	}
+}
+
+// setRoleErr is setRole for the negative cases, returning the error instead of
+// failing the test.
+func (e *testEnv) setRoleErr(chatID, actorID, userID, role string) error {
+	return e.chats.SetRole(ctx, actorID, chatID, userID, role)
+}
+
+// setPerms writes a member's override row through the service, which is the
+// only production caller of perms.ParseKeys and therefore the boundary where
+// unknown keys are rejected.
+func (e *testEnv) setPerms(t *testing.T, chatID, actorID, userID string, grant, revoke []string) {
+	t.Helper()
+	if err := e.chats.SetMemberPerms(ctx, actorID, chatID, userID, grant, revoke); err != nil {
+		t.Fatalf("setPerms: %v", err)
+	}
+}
+
+// setPermsRaw writes an override row directly, bypassing the service.
+//
+// It exists for exactly one test: the one asserting that a row naming a
+// permission this build does not recognize is ignored by the read path instead
+// of widening or collapsing the member's authority. Such a row cannot be
+// produced through the service — SetMemberPerms rejects unknown keys — so the
+// resilience being tested is specifically about a row from outside the service,
+// and using the service here would make the test vacuous.
+func (e *testEnv) setPermsRaw(t *testing.T, chatID, userID string, grant, revoke []string) {
+	t.Helper()
+	if grant == nil {
+		grant = []string{}
+	}
+	if revoke == nil {
+		revoke = []string{}
+	}
+	if _, err := e.db.Pool.Exec(ctx, `
+		insert into conversation_member_permissions (conversation_id, user_id, grant_perms, revoke_perms)
+		values ($1::uuid, $2::uuid, $3::text[], $4::text[])
+		on conflict (conversation_id, user_id)
+		do update set grant_perms = $3, revoke_perms = $4, updated_at = now()`,
+		chatID, userID, grant, revoke); err != nil {
+		t.Fatalf("setPermsRaw: %v", err)
+	}
 }
 
 // textReq builds a valid wire send request.

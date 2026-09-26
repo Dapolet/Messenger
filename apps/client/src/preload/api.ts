@@ -12,11 +12,17 @@ export type NavigationCommand =
   | { type: "nav"; dir: "next" | "prev" }
   | { type: "open-chat"; chatId: string }
 
-/** A `morse://` URL parsed into a navigation target by the main process. */
+/** A `bloom://` URL parsed into a navigation target by the main process. */
 export interface DeepLinkPayload {
   url: string
-  /** Populated for `morse://chat/<id>`. */
+  /** Populated for `bloom://chat/<id>`. */
   chatId?: string
+  /**
+   * Populated for `bloom://join/<token>` — an invite link. The token is carried
+   * through unparsed and redeemed by the renderer, which is the only layer that
+   * holds a session to redeem it with.
+   */
+  joinToken?: string
 }
 
 /** Native notification request, forwarded by the main process. */

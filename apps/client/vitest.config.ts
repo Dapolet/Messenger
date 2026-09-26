@@ -10,7 +10,9 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["src/renderer/src/**/*.test.ts"],
+    // Main-process pure modules are included too: they are plain TS with no
+    // Electron import, so they load under Vitest without a DOM.
+    include: ["src/renderer/src/**/*.test.ts", "src/main/**/*.test.ts"],
     environment: "node",
   },
 })

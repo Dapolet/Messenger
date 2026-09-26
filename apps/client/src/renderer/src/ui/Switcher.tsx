@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { chatsStore, useStore, type ChatItem } from "../stores"
+import i18n from "../i18n"
 import { displayName, msgExcerpt } from "./helpers"
 import { Avatar } from "./Avatar"
 
-function chatName(chat: Pick<ChatItem, "title" | "peer">): string {
+// Saved Messages is peerless, so its localized label is the only name it has.
+function chatName(chat: Pick<ChatItem, "kind" | "title" | "peer">): string {
+  if (chat.kind === "saved") return i18n.t("chats.savedMessages")
   return chat.title ?? displayName(chat.peer)
 }
 
@@ -24,7 +27,7 @@ export function Switcher({ onPick, onClose }: { onPick: (id: string) => void; on
     const q = query.trim().toLowerCase()
     const all = items.filter((c) => !c.isArchived)
     if (!q) return all
-    return all.filter((c) => `${c.title ?? ""} ${c.peer?.username ?? ""}`.toLowerCase().includes(q))
+    return all.filter((c) => `${chatName(c)} ${c.peer?.username ?? ""}`.toLowerCase().includes(q))
   }, [items, query])
 
   useEffect(() => {

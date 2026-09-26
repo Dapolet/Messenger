@@ -9,11 +9,14 @@ import {
   fmtLastSeen,
   initials,
   insertEmojiAtCursor,
+  isMutedUntil,
   isSelf,
   isToday,
+  MAX_MUTE_MS,
   msgExcerpt,
   msgMedia,
   msgText,
+  muteUntilFromDuration,
   pollOf,
   QUICK_REACTIONS,
   recomputePoll,
@@ -299,5 +302,64 @@ describe("msgExcerpt for rich kinds", () => {
     ).toBe("Contact")
     expect(msgExcerpt(pollMsg({ question: "Tea or coffee?" }) as any)).toBe("Tea or coffee?")
     expect(msgExcerpt(pollMsg({}) as any)).toBe("Poll")
+  })
+})
+/**
+ * Regression: "Mute forever" stored `Date.now() + 253_402_300_799_000`, i.e. the
+ * year 10056. `toISOString()` renders that as Go's *extended-year* form
+ * ("+010056-09-25T…"), which the server's `time.Time` cannot unmarshal, so the
+ * mute request 400'd and the optimistic row snapped straight back to unmuted.
+ * The clamp is the whole fix, so the exact ISO string is the assertion.
+ */
+describe("muteUntilFromDuration", () => {
+  const NOW = Date.parse("2026-09-26T12:00:00.000Z")
+
+  it("adds short durations to now", () => {
+    expect(muteUntilFromDuration(3_600_000, NOW).toISOString()).toBe("2026-09-26T13:00:00.000Z")
+    expect(muteUntilFromDuration(8 * 3_600_000, NOW).toISOString()).toBe("2026-09-26T20:00:00.000Z")
+    expect(muteUntilFromDuration(24 * 3_600_000, NOW).toISOString()).toBe("2026-09-27T12:00:00.000Z")
+    expect(muteUntilFromDuration(7 * 24 * 3_600_000, NOW).toISOString()).toBe("2026-10-03T12:00:00.000Z")
+  })
+
+  it("saturates 'forever' at 9999-12-31T23:59:59Z", () => {
+    const until = muteUntilFromDuration(Number.MAX_SAFE_INTEGER, NOW)
+    expect(until.toISOString()).toBe("9999-12-31T23:59:59.000Z")
+  })
+
+  it("never emits an extended-year ISO string", () => {
+    for (const ms of [3_600_000, 86_400_000, Number.MAX_SAFE_INTEGER, 1e15, 1e17]) {
+      expect(muteUntilFromDuration(ms, NOW).toISOString()).not.toMatch(/^\+/)
+    }
+  })
+
+  it("clamps rather than overflowing for absurd durations", () => {
+    expect(muteUntilFromDuration(Number.MAX_SAFE_INTEGER, NOW).getTime()).toBe(MAX_MUTE_MS)
+    expect(muteUntilFromDuration(1e18, NOW).getTime()).toBe(MAX_MUTE_MS)
+  })
+
+  it("is monotonic in the duration", () => {
+    const short = muteUntilFromDuration(3_600_000, NOW).getTime()
+    const long = muteUntilFromDuration(7 * 24 * 3_600_000, NOW).getTime()
+    expect(long).toBeGreaterThan(short)
+  })
+})
+
+describe("isMutedUntil", () => {
+  const NOW = Date.parse("2026-09-26T12:00:00.000Z")
+
+  it("is true only for a future deadline", () => {
+    expect(isMutedUntil(new Date(NOW + 1000), NOW)).toBe(true)
+    expect(isMutedUntil(new Date(NOW - 1000), NOW)).toBe(false)
+    expect(isMutedUntil(new Date(NOW), NOW)).toBe(false)
+  })
+
+  it("is false when unset or unparseable", () => {
+    expect(isMutedUntil(undefined, NOW)).toBe(false)
+    expect(isMutedUntil(null, NOW)).toBe(false)
+    expect(isMutedUntil("not a date", NOW)).toBe(false)
+  })
+
+  it("accepts an ISO string, which is how cached rows are rehydrated", () => {
+    expect(isMutedUntil("9999-12-31T23:59:59.000Z", NOW)).toBe(true)
   })
 })

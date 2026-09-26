@@ -1,4 +1,4 @@
-// Command api runs the Morse chat server (REST + WebSocket gateway).
+// Command api runs the Bloom chat server (REST + WebSocket gateway).
 package main
 
 import (
@@ -100,7 +100,7 @@ func run() error {
 	msgSvc := messages.New(db, metrics, filesSvc)
 	chatsSvc := chats.New(db, usersSvc, presenceSvc)
 	foldersSvc := folders.New(db)
-	pushSvc := push.New(db, presenceSvc, cfg, logger)
+	pushSvc := push.New(db, presenceSvc, metrics, cfg, logger)
 
 	authSvc := auth.New(db, rdb, cfg, metrics, usersSvc)
 
@@ -135,7 +135,7 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("morse server listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv)
+		slog.Info("bloom server listening", "addr", cfg.HTTPAddr, "env", cfg.AppEnv)
 		ln, err := net.Listen("tcp", cfg.HTTPAddr)
 		if err != nil {
 			errCh <- err

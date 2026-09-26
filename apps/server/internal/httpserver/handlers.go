@@ -3,6 +3,7 @@ package httpserver
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -56,6 +57,30 @@ func decodeJSON(r *http.Request, out any) error {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	return dec.Decode(out)
+}
+
+// decodeProtoJSON decodes a protobuf message from its canonical JSON form.
+//
+// This is the counterpart to pbJSON, and it exists because a handler that
+// speaks a protobuf type on the wire must use the same JSON dialect in both
+// directions. Decoding with encoding/json instead would read protoc-gen-go's
+// struct tags, which are the snake_case proto field names, while pbJSON emits
+// the canonical lowerCamelCase names — so a client posting the JSON it just
+// received would be rejected, or silently lose fields, purely because the two
+// halves of one endpoint disagreed on a spelling.
+//
+// Unknown fields are rejected to match decodeJSON, so a typo surfaces as a 400
+// rather than as a default-valued field.
+func decodeProtoJSON(w http.ResponseWriter, r *http.Request, m proto.Message) error {
+	defer r.Body.Close()
+	// Same one-slack-over-the-configured-limit cap the upload path uses: these
+	// bodies are a message envelope plus a caption, never a blob.
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	return protojson.UnmarshalOptions{DiscardUnknown: false}.Unmarshal(body, m)
 }
 
 func parseUintParam(r *http.Request, name string, def uint64) uint64 {
@@ -371,6 +396,21 @@ func (h *Handlers) chatDirect(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto)
 }
 
+// chatSaved get-or-creates the caller's Saved Messages chat. It is idempotent
+// so every device can call it on launch. Other connected devices of the same
+// user are told to refetch their chat list, since the new chat changes it.
+func (h *Handlers) chatSaved(w http.ResponseWriter, r *http.Request) {
+	uid := h.userID(r)
+	dto, err := h.deps.Chats.StartSaved(r.Context(), uid)
+	if err != nil {
+		slog.Warn("chat: start saved", "err", err, "uid", uid)
+		writeError(w, http.StatusInternalServerError, "failed to open saved messages")
+		return
+	}
+	h.broadcastChats(r, uid)
+	writeJSON(w, http.StatusOK, dto)
+}
+
 func (h *Handlers) chatList(w http.ResponseWriter, r *http.Request) {
 	list, err := h.deps.Chats.List(r.Context(), h.userID(r))
 	if err != nil {
@@ -490,7 +530,10 @@ func (h *Handlers) chatMessages(w http.ResponseWriter, r *http.Request) {
 		h.msgErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, messagesJSON(msgs, watermark))
+	// Best-effort: a failure here must not fail the page fetch, it only costs
+	// the caller the initial receipt state (which the live stream restores).
+	peerDelivered, peerRead, _ := h.deps.Messages.PeerWatermarks(r.Context(), chatID, h.userID(r))
+	writeJSON(w, http.StatusOK, chatPageJSON(msgs, watermark, peerDelivered, peerRead))
 }
 
 func (h *Handlers) chatDifference(w http.ResponseWriter, r *http.Request) {
@@ -540,6 +583,21 @@ func messagesJSON(msgs []*rpc.Message, watermark uint64) map[string]any {
 		items = append(items, pbJSON(m))
 	}
 	return map[string]any{"messages": items, "watermark": watermark}
+}
+
+// chatPageJSON is messagesJSON plus the highest (delivered, read) watermarks
+// reached by anyone other than the caller. The client seeds its per-message
+// receipt ticks from these on open, so historical messages keep the read state
+// they already had instead of reverting to "sent" until a new receipt arrives.
+//
+// Only the paginated-open endpoint sends these: the difference and search
+// endpoints hydrate into an already-open conversation, where the live receipt
+// stream is the source of truth.
+func chatPageJSON(msgs []*rpc.Message, watermark, peerDelivered, peerRead uint64) map[string]any {
+	body := messagesJSON(msgs, watermark)
+	body["peer_delivered_seq"] = peerDelivered
+	body["peer_read_seq"] = peerRead
+	return body
 }
 
 // searchKinds maps the client's filter chips onto the stored messages.kind
@@ -637,6 +695,9 @@ func (h *Handlers) chatMessagePin(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, messages.ErrNotFound):
 			writeError(w, http.StatusNotFound, "message not found")
 			return
+		case errors.Is(err, messages.ErrForbidden):
+			writeError(w, http.StatusForbidden, "not permitted in this chat")
+			return
 		case err != nil:
 			writeError(w, http.StatusInternalServerError, "pin failed")
 			return
@@ -652,7 +713,11 @@ func (h *Handlers) chatMessagePin(w http.ResponseWriter, r *http.Request) {
 			}},
 		})
 	} else {
-		if err := h.deps.Messages.Unpin(r.Context(), chatID); err != nil {
+		if err := h.deps.Messages.Unpin(r.Context(), h.userID(r), chatID); err != nil {
+			if errors.Is(err, messages.ErrForbidden) {
+				writeError(w, http.StatusForbidden, "not permitted in this chat")
+				return
+			}
 			writeError(w, http.StatusInternalServerError, "unpin failed")
 			return
 		}

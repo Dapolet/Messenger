@@ -1,6 +1,6 @@
 //go:build e2e
 
-// Package e2e exercises the full Morse stack in-process (real store + real
+// Package e2e exercises the full Bloom stack in-process (real store + real
 // Redis + real gateway + real HTTP router) over an ephemeral httptest server.
 // It reuses the docker-compose infrastructure and skips when it is down.
 package e2e
@@ -20,10 +20,10 @@ import (
 	"testing"
 	"time"
 
+	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/proto"
 
@@ -161,7 +161,7 @@ func boot(t *testing.T) *stack {
 	if err != nil {
 		t.Fatalf("generate vapid keys: %v", err)
 	}
-	pushSvc := push.New(db, presenceSvc, &config.Config{
+	pushSvc := push.New(db, presenceSvc, metrics, &config.Config{
 		VAPIDPublicKey:  vapidPub,
 		VAPIDPrivateKey: vapidPriv,
 		VAPIDSubject:    "mailto:e2e@morse.local",

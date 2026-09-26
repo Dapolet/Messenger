@@ -586,6 +586,7 @@ type ServerEnvelope struct {
 	//	*ServerEnvelope_MessagePinned
 	//	*ServerEnvelope_PollUpdated
 	//	*ServerEnvelope_FoldersUpdated
+	//	*ServerEnvelope_ChatsUpdated
 	Msg           isServerEnvelope_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -788,6 +789,15 @@ func (x *ServerEnvelope) GetFoldersUpdated() *FoldersUpdated {
 	return nil
 }
 
+func (x *ServerEnvelope) GetChatsUpdated() *ChatsUpdated {
+	if x != nil {
+		if x, ok := x.Msg.(*ServerEnvelope_ChatsUpdated); ok {
+			return x.ChatsUpdated
+		}
+	}
+	return nil
+}
+
 type isServerEnvelope_Msg interface {
 	isServerEnvelope_Msg()
 }
@@ -866,6 +876,13 @@ type ServerEnvelope_FoldersUpdated struct {
 	FoldersUpdated *FoldersUpdated `protobuf:"bytes,18,opt,name=folders_updated,json=foldersUpdated,proto3,oneof"`
 }
 
+type ServerEnvelope_ChatsUpdated struct {
+	// The user's chat list changed (e.g. Saved Messages was created on another
+	// device). Payload is intentionally empty: clients refetch GET /v1/chats
+	// for the authoritative state.
+	ChatsUpdated *ChatsUpdated `protobuf:"bytes,19,opt,name=chats_updated,json=chatsUpdated,proto3,oneof"`
+}
+
 func (*ServerEnvelope_Pong) isServerEnvelope_Msg() {}
 
 func (*ServerEnvelope_Hello) isServerEnvelope_Msg() {}
@@ -899,6 +916,8 @@ func (*ServerEnvelope_MessagePinned) isServerEnvelope_Msg() {}
 func (*ServerEnvelope_PollUpdated) isServerEnvelope_Msg() {}
 
 func (*ServerEnvelope_FoldersUpdated) isServerEnvelope_Msg() {}
+
+func (*ServerEnvelope_ChatsUpdated) isServerEnvelope_Msg() {}
 
 type Heartbeat struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2284,6 +2303,45 @@ func (*FoldersUpdated) Descriptor() ([]byte, []int) {
 	return file_morse_proto_rawDescGZIP(), []int{25}
 }
 
+// Server → client notice that the user's chat list changed (a chat was created
+// or removed) on another device or via REST. Carry no payload: the client
+// refetches GET /v1/chats to rebuild its list.
+type ChatsUpdated struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChatsUpdated) Reset() {
+	*x = ChatsUpdated{}
+	mi := &file_morse_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChatsUpdated) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChatsUpdated) ProtoMessage() {}
+
+func (x *ChatsUpdated) ProtoReflect() protoreflect.Message {
+	mi := &file_morse_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChatsUpdated.ProtoReflect.Descriptor instead.
+func (*ChatsUpdated) Descriptor() ([]byte, []int) {
+	return file_morse_proto_rawDescGZIP(), []int{26}
+}
+
 // One emoji summary on a message: how many users reacted and — where the
 // server knows the observer — whether that observer is one of them.
 type Reaction struct {
@@ -2297,7 +2355,7 @@ type Reaction struct {
 
 func (x *Reaction) Reset() {
 	*x = Reaction{}
-	mi := &file_morse_proto_msgTypes[26]
+	mi := &file_morse_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2309,7 +2367,7 @@ func (x *Reaction) String() string {
 func (*Reaction) ProtoMessage() {}
 
 func (x *Reaction) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[26]
+	mi := &file_morse_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2322,7 +2380,7 @@ func (x *Reaction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Reaction.ProtoReflect.Descriptor instead.
 func (*Reaction) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{26}
+	return file_morse_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *Reaction) GetEmoji() string {
@@ -2358,7 +2416,7 @@ type ReadReceipt struct {
 
 func (x *ReadReceipt) Reset() {
 	*x = ReadReceipt{}
-	mi := &file_morse_proto_msgTypes[27]
+	mi := &file_morse_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2370,7 +2428,7 @@ func (x *ReadReceipt) String() string {
 func (*ReadReceipt) ProtoMessage() {}
 
 func (x *ReadReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[27]
+	mi := &file_morse_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2383,7 +2441,7 @@ func (x *ReadReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadReceipt.ProtoReflect.Descriptor instead.
 func (*ReadReceipt) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{27}
+	return file_morse_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ReadReceipt) GetConversationId() string {
@@ -2425,7 +2483,7 @@ type DeliveredReceipt struct {
 
 func (x *DeliveredReceipt) Reset() {
 	*x = DeliveredReceipt{}
-	mi := &file_morse_proto_msgTypes[28]
+	mi := &file_morse_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2437,7 +2495,7 @@ func (x *DeliveredReceipt) String() string {
 func (*DeliveredReceipt) ProtoMessage() {}
 
 func (x *DeliveredReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[28]
+	mi := &file_morse_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2450,7 +2508,7 @@ func (x *DeliveredReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeliveredReceipt.ProtoReflect.Descriptor instead.
 func (*DeliveredReceipt) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{28}
+	return file_morse_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *DeliveredReceipt) GetConversationId() string {
@@ -2484,7 +2542,7 @@ type PresenceChanged struct {
 
 func (x *PresenceChanged) Reset() {
 	*x = PresenceChanged{}
-	mi := &file_morse_proto_msgTypes[29]
+	mi := &file_morse_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2496,7 +2554,7 @@ func (x *PresenceChanged) String() string {
 func (*PresenceChanged) ProtoMessage() {}
 
 func (x *PresenceChanged) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[29]
+	mi := &file_morse_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2509,7 +2567,7 @@ func (x *PresenceChanged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PresenceChanged.ProtoReflect.Descriptor instead.
 func (*PresenceChanged) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{29}
+	return file_morse_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *PresenceChanged) GetUserId() string {
@@ -2535,7 +2593,7 @@ type PresenceSnapshot struct {
 
 func (x *PresenceSnapshot) Reset() {
 	*x = PresenceSnapshot{}
-	mi := &file_morse_proto_msgTypes[30]
+	mi := &file_morse_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2547,7 +2605,7 @@ func (x *PresenceSnapshot) String() string {
 func (*PresenceSnapshot) ProtoMessage() {}
 
 func (x *PresenceSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[30]
+	mi := &file_morse_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2560,7 +2618,7 @@ func (x *PresenceSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PresenceSnapshot.ProtoReflect.Descriptor instead.
 func (*PresenceSnapshot) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{30}
+	return file_morse_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *PresenceSnapshot) GetItems() []*PresenceChanged {
@@ -2582,7 +2640,7 @@ type SyncGap struct {
 
 func (x *SyncGap) Reset() {
 	*x = SyncGap{}
-	mi := &file_morse_proto_msgTypes[31]
+	mi := &file_morse_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2594,7 +2652,7 @@ func (x *SyncGap) String() string {
 func (*SyncGap) ProtoMessage() {}
 
 func (x *SyncGap) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[31]
+	mi := &file_morse_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2607,7 +2665,7 @@ func (x *SyncGap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncGap.ProtoReflect.Descriptor instead.
 func (*SyncGap) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{31}
+	return file_morse_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *SyncGap) GetConversationId() string {
@@ -2635,7 +2693,7 @@ type ServerError struct {
 
 func (x *ServerError) Reset() {
 	*x = ServerError{}
-	mi := &file_morse_proto_msgTypes[32]
+	mi := &file_morse_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2647,7 +2705,7 @@ func (x *ServerError) String() string {
 func (*ServerError) ProtoMessage() {}
 
 func (x *ServerError) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[32]
+	mi := &file_morse_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2660,7 +2718,7 @@ func (x *ServerError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerError.ProtoReflect.Descriptor instead.
 func (*ServerError) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{32}
+	return file_morse_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ServerError) GetRequestId() string {
@@ -2699,7 +2757,7 @@ type User struct {
 
 func (x *User) Reset() {
 	*x = User{}
-	mi := &file_morse_proto_msgTypes[33]
+	mi := &file_morse_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2711,7 +2769,7 @@ func (x *User) String() string {
 func (*User) ProtoMessage() {}
 
 func (x *User) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[33]
+	mi := &file_morse_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2724,7 +2782,7 @@ func (x *User) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use User.ProtoReflect.Descriptor instead.
 func (*User) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{33}
+	return file_morse_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *User) GetId() string {
@@ -2786,7 +2844,7 @@ type Presence struct {
 
 func (x *Presence) Reset() {
 	*x = Presence{}
-	mi := &file_morse_proto_msgTypes[34]
+	mi := &file_morse_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2798,7 +2856,7 @@ func (x *Presence) String() string {
 func (*Presence) ProtoMessage() {}
 
 func (x *Presence) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[34]
+	mi := &file_morse_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2811,7 +2869,7 @@ func (x *Presence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Presence.ProtoReflect.Descriptor instead.
 func (*Presence) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{34}
+	return file_morse_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *Presence) GetOnline() bool {
@@ -2846,15 +2904,29 @@ type Message struct {
 	// Set when this message is a copy of a message from another conversation.
 	ForwardedFrom *ForwardRef `protobuf:"bytes,13,opt,name=forwarded_from,json=forwardedFrom,proto3" json:"forwarded_from,omitempty"`
 	// Set when the message is the conversation's pinned message.
-	PinnedAt      *uint64 `protobuf:"varint,14,opt,name=pinned_at,json=pinnedAt,proto3,oneof" json:"pinned_at,omitempty"`
-	PinnedBy      *string `protobuf:"bytes,15,opt,name=pinned_by,json=pinnedBy,proto3,oneof" json:"pinned_by,omitempty"`
+	PinnedAt *uint64 `protobuf:"varint,14,opt,name=pinned_at,json=pinnedAt,proto3,oneof" json:"pinned_at,omitempty"`
+	PinnedBy *string `protobuf:"bytes,15,opt,name=pinned_by,json=pinnedBy,proto3,oneof" json:"pinned_by,omitempty"`
+	// Channel posts only. How many distinct users have recorded a view. Dedup is
+	// per (post, viewer), so a client that retries its view beacon cannot inflate
+	// the counter. Always 0 in a group, direct, or saved chat.
+	ViewCount uint32 `protobuf:"varint,16,opt,name=view_count,json=viewCount,proto3" json:"view_count,omitempty"`
+	// Channel posts only. Live replies under this post, counted at read time from
+	// the channel's messages rather than denormalized, so it cannot drift. 0 when
+	// nobody has replied.
+	CommentCount uint32 `protobuf:"varint,18,opt,name=comment_count,json=commentCount,proto3" json:"comment_count,omitempty"`
+	// Set when this message is a reply under a channel post, naming that post's
+	// id. Replies are ordinary messages in the channel's own stream; this is the
+	// only thing that makes one a reply. Empty for every non-reply message.
+	//
+	// Never set on a reply to a reply: a discussion is exactly one level deep.
+	ThreadRootId  string `protobuf:"bytes,19,opt,name=thread_root_id,json=threadRootId,proto3" json:"thread_root_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Message) Reset() {
 	*x = Message{}
-	mi := &file_morse_proto_msgTypes[35]
+	mi := &file_morse_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2866,7 +2938,7 @@ func (x *Message) String() string {
 func (*Message) ProtoMessage() {}
 
 func (x *Message) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[35]
+	mi := &file_morse_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2879,7 +2951,7 @@ func (x *Message) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Message.ProtoReflect.Descriptor instead.
 func (*Message) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{35}
+	return file_morse_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *Message) GetId() string {
@@ -2987,6 +3059,27 @@ func (x *Message) GetPinnedBy() string {
 	return ""
 }
 
+func (x *Message) GetViewCount() uint32 {
+	if x != nil {
+		return x.ViewCount
+	}
+	return 0
+}
+
+func (x *Message) GetCommentCount() uint32 {
+	if x != nil {
+		return x.CommentCount
+	}
+	return 0
+}
+
+func (x *Message) GetThreadRootId() string {
+	if x != nil {
+		return x.ThreadRootId
+	}
+	return ""
+}
+
 // Pointer to the original message a forwarded copy was taken from.
 type ForwardRef struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
@@ -3000,7 +3093,7 @@ type ForwardRef struct {
 
 func (x *ForwardRef) Reset() {
 	*x = ForwardRef{}
-	mi := &file_morse_proto_msgTypes[36]
+	mi := &file_morse_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3012,7 +3105,7 @@ func (x *ForwardRef) String() string {
 func (*ForwardRef) ProtoMessage() {}
 
 func (x *ForwardRef) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[36]
+	mi := &file_morse_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3025,7 +3118,7 @@ func (x *ForwardRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardRef.ProtoReflect.Descriptor instead.
 func (*ForwardRef) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{36}
+	return file_morse_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ForwardRef) GetConversationId() string {
@@ -3077,7 +3170,7 @@ type File struct {
 
 func (x *File) Reset() {
 	*x = File{}
-	mi := &file_morse_proto_msgTypes[37]
+	mi := &file_morse_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3089,7 +3182,7 @@ func (x *File) String() string {
 func (*File) ProtoMessage() {}
 
 func (x *File) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[37]
+	mi := &file_morse_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3102,7 +3195,7 @@ func (x *File) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use File.ProtoReflect.Descriptor instead.
 func (*File) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{37}
+	return file_morse_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *File) GetId() string {
@@ -3179,7 +3272,7 @@ type MediaContent struct {
 
 func (x *MediaContent) Reset() {
 	*x = MediaContent{}
-	mi := &file_morse_proto_msgTypes[38]
+	mi := &file_morse_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3191,7 +3284,7 @@ func (x *MediaContent) String() string {
 func (*MediaContent) ProtoMessage() {}
 
 func (x *MediaContent) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[38]
+	mi := &file_morse_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3204,7 +3297,7 @@ func (x *MediaContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MediaContent.ProtoReflect.Descriptor instead.
 func (*MediaContent) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{38}
+	return file_morse_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *MediaContent) GetFile() *File {
@@ -3239,7 +3332,7 @@ type MessageContent struct {
 
 func (x *MessageContent) Reset() {
 	*x = MessageContent{}
-	mi := &file_morse_proto_msgTypes[39]
+	mi := &file_morse_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3251,7 +3344,7 @@ func (x *MessageContent) String() string {
 func (*MessageContent) ProtoMessage() {}
 
 func (x *MessageContent) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[39]
+	mi := &file_morse_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3264,7 +3357,7 @@ func (x *MessageContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MessageContent.ProtoReflect.Descriptor instead.
 func (*MessageContent) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{39}
+	return file_morse_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *MessageContent) GetType() isMessageContent_Type {
@@ -3395,7 +3488,7 @@ type VoiceContent struct {
 
 func (x *VoiceContent) Reset() {
 	*x = VoiceContent{}
-	mi := &file_morse_proto_msgTypes[40]
+	mi := &file_morse_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3407,7 +3500,7 @@ func (x *VoiceContent) String() string {
 func (*VoiceContent) ProtoMessage() {}
 
 func (x *VoiceContent) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[40]
+	mi := &file_morse_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3420,7 +3513,7 @@ func (x *VoiceContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VoiceContent.ProtoReflect.Descriptor instead.
 func (*VoiceContent) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{40}
+	return file_morse_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *VoiceContent) GetFile() *File {
@@ -3449,7 +3542,7 @@ type StickerContent struct {
 
 func (x *StickerContent) Reset() {
 	*x = StickerContent{}
-	mi := &file_morse_proto_msgTypes[41]
+	mi := &file_morse_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3461,7 +3554,7 @@ func (x *StickerContent) String() string {
 func (*StickerContent) ProtoMessage() {}
 
 func (x *StickerContent) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[41]
+	mi := &file_morse_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3474,7 +3567,7 @@ func (x *StickerContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StickerContent.ProtoReflect.Descriptor instead.
 func (*StickerContent) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{41}
+	return file_morse_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *StickerContent) GetFile() *File {
@@ -3504,7 +3597,7 @@ type LocationContent struct {
 
 func (x *LocationContent) Reset() {
 	*x = LocationContent{}
-	mi := &file_morse_proto_msgTypes[42]
+	mi := &file_morse_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3516,7 +3609,7 @@ func (x *LocationContent) String() string {
 func (*LocationContent) ProtoMessage() {}
 
 func (x *LocationContent) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[42]
+	mi := &file_morse_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3529,7 +3622,7 @@ func (x *LocationContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocationContent.ProtoReflect.Descriptor instead.
 func (*LocationContent) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{42}
+	return file_morse_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *LocationContent) GetLatitude() float64 {
@@ -3565,7 +3658,7 @@ type ContactContent struct {
 
 func (x *ContactContent) Reset() {
 	*x = ContactContent{}
-	mi := &file_morse_proto_msgTypes[43]
+	mi := &file_morse_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3577,7 +3670,7 @@ func (x *ContactContent) String() string {
 func (*ContactContent) ProtoMessage() {}
 
 func (x *ContactContent) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[43]
+	mi := &file_morse_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3590,7 +3683,7 @@ func (x *ContactContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContactContent.ProtoReflect.Descriptor instead.
 func (*ContactContent) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{43}
+	return file_morse_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *ContactContent) GetUserId() string {
@@ -3611,7 +3704,7 @@ type PollContent struct {
 
 func (x *PollContent) Reset() {
 	*x = PollContent{}
-	mi := &file_morse_proto_msgTypes[44]
+	mi := &file_morse_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3623,7 +3716,7 @@ func (x *PollContent) String() string {
 func (*PollContent) ProtoMessage() {}
 
 func (x *PollContent) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[44]
+	mi := &file_morse_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3636,7 +3729,7 @@ func (x *PollContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollContent.ProtoReflect.Descriptor instead.
 func (*PollContent) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{44}
+	return file_morse_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *PollContent) GetPoll() *Poll {
@@ -3662,7 +3755,7 @@ type Poll struct {
 
 func (x *Poll) Reset() {
 	*x = Poll{}
-	mi := &file_morse_proto_msgTypes[45]
+	mi := &file_morse_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3674,7 +3767,7 @@ func (x *Poll) String() string {
 func (*Poll) ProtoMessage() {}
 
 func (x *Poll) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[45]
+	mi := &file_morse_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3687,7 +3780,7 @@ func (x *Poll) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Poll.ProtoReflect.Descriptor instead.
 func (*Poll) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{45}
+	return file_morse_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *Poll) GetQuestion() string {
@@ -3742,7 +3835,7 @@ type PollOption struct {
 
 func (x *PollOption) Reset() {
 	*x = PollOption{}
-	mi := &file_morse_proto_msgTypes[46]
+	mi := &file_morse_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3754,7 +3847,7 @@ func (x *PollOption) String() string {
 func (*PollOption) ProtoMessage() {}
 
 func (x *PollOption) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[46]
+	mi := &file_morse_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3767,7 +3860,7 @@ func (x *PollOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollOption.ProtoReflect.Descriptor instead.
 func (*PollOption) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{46}
+	return file_morse_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *PollOption) GetText() string {
@@ -3815,7 +3908,7 @@ type TextContent struct {
 
 func (x *TextContent) Reset() {
 	*x = TextContent{}
-	mi := &file_morse_proto_msgTypes[47]
+	mi := &file_morse_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3827,7 +3920,7 @@ func (x *TextContent) String() string {
 func (*TextContent) ProtoMessage() {}
 
 func (x *TextContent) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[47]
+	mi := &file_morse_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3840,7 +3933,7 @@ func (x *TextContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextContent.ProtoReflect.Descriptor instead.
 func (*TextContent) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{47}
+	return file_morse_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *TextContent) GetText() string {
@@ -3870,7 +3963,7 @@ type TextEntity struct {
 
 func (x *TextEntity) Reset() {
 	*x = TextEntity{}
-	mi := &file_morse_proto_msgTypes[48]
+	mi := &file_morse_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3882,7 +3975,7 @@ func (x *TextEntity) String() string {
 func (*TextEntity) ProtoMessage() {}
 
 func (x *TextEntity) ProtoReflect() protoreflect.Message {
-	mi := &file_morse_proto_msgTypes[48]
+	mi := &file_morse_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3895,7 +3988,7 @@ func (x *TextEntity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextEntity.ProtoReflect.Descriptor instead.
 func (*TextEntity) Descriptor() ([]byte, []int) {
-	return file_morse_proto_rawDescGZIP(), []int{48}
+	return file_morse_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *TextEntity) GetType() EntityType {
@@ -3959,7 +4052,7 @@ const file_morse_proto_rawDesc = "" +
 	"\fvote_message\x18\x0e \x01(\v2\x15.morse.v1.VoteMessageH\x00R\vvoteMessage\x124\n" +
 	"\n" +
 	"close_poll\x18\x0f \x01(\v2\x13.morse.v1.ClosePollH\x00R\tclosePollB\x05\n" +
-	"\x03msg\"\x9b\b\n" +
+	"\x03msg\"\xda\b\n" +
 	"\x0eServerEnvelope\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12$\n" +
@@ -3980,7 +4073,8 @@ const file_morse_proto_rawDesc = "" +
 	"\x0fmessage_reacted\x18\x0f \x01(\v2\x18.morse.v1.MessageReactedH\x00R\x0emessageReacted\x12@\n" +
 	"\x0emessage_pinned\x18\x10 \x01(\v2\x17.morse.v1.MessagePinnedH\x00R\rmessagePinned\x12:\n" +
 	"\fpoll_updated\x18\x11 \x01(\v2\x15.morse.v1.PollUpdatedH\x00R\vpollUpdated\x12C\n" +
-	"\x0ffolders_updated\x18\x12 \x01(\v2\x18.morse.v1.FoldersUpdatedH\x00R\x0efoldersUpdatedB\x05\n" +
+	"\x0ffolders_updated\x18\x12 \x01(\v2\x18.morse.v1.FoldersUpdatedH\x00R\x0efoldersUpdated\x12=\n" +
+	"\rchats_updated\x18\x13 \x01(\v2\x16.morse.v1.ChatsUpdatedH\x00R\fchatsUpdatedB\x05\n" +
 	"\x03msg\"\v\n" +
 	"\tHeartbeat\"\x88\x01\n" +
 	"\tSyncQuery\x12>\n" +
@@ -4084,7 +4178,8 @@ const file_morse_proto_rawDesc = "" +
 	"\tpinned_by\x18\x03 \x01(\tR\bpinnedBy\x12\x0e\n" +
 	"\x02at\x18\x04 \x01(\x04R\x02at\x12+\n" +
 	"\amessage\x18\x05 \x01(\v2\x11.morse.v1.MessageR\amessage\"\x10\n" +
-	"\x0eFoldersUpdated\"J\n" +
+	"\x0eFoldersUpdated\"\x0e\n" +
+	"\fChatsUpdated\"J\n" +
 	"\bReaction\x12\x14\n" +
 	"\x05emoji\x18\x01 \x01(\tR\x05emoji\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\rR\x05count\x12\x12\n" +
@@ -4124,7 +4219,7 @@ const file_morse_proto_rawDesc = "" +
 	"\bPresence\x12\x16\n" +
 	"\x06online\x18\x01 \x01(\bR\x06online\x12 \n" +
 	"\flast_seen_at\x18\x02 \x01(\x04R\n" +
-	"lastSeenAt\"\x85\x05\n" +
+	"lastSeenAt\"\xf5\x05\n" +
 	"\aMessage\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12'\n" +
 	"\x0fconversation_id\x18\x02 \x01(\tR\x0econversationId\x12\x10\n" +
@@ -4144,7 +4239,11 @@ const file_morse_proto_rawDesc = "" +
 	"\treactions\x18\f \x03(\v2\x12.morse.v1.ReactionR\treactions\x12;\n" +
 	"\x0eforwarded_from\x18\r \x01(\v2\x14.morse.v1.ForwardRefR\rforwardedFrom\x12 \n" +
 	"\tpinned_at\x18\x0e \x01(\x04H\x03R\bpinnedAt\x88\x01\x01\x12 \n" +
-	"\tpinned_by\x18\x0f \x01(\tH\x04R\bpinnedBy\x88\x01\x01B\x0f\n" +
+	"\tpinned_by\x18\x0f \x01(\tH\x04R\bpinnedBy\x88\x01\x01\x12\x1d\n" +
+	"\n" +
+	"view_count\x18\x10 \x01(\rR\tviewCount\x12#\n" +
+	"\rcomment_count\x18\x12 \x01(\rR\fcommentCount\x12$\n" +
+	"\x0ethread_root_id\x18\x13 \x01(\tR\fthreadRootIdB\x0f\n" +
 	"\r_reply_to_seqB\f\n" +
 	"\n" +
 	"_edited_atB\r\n" +
@@ -4152,7 +4251,7 @@ const file_morse_proto_rawDesc = "" +
 	"\n" +
 	"_pinned_atB\f\n" +
 	"\n" +
-	"_pinned_by\"\x83\x01\n" +
+	"_pinned_byJ\x04\b\x11\x10\x12\"\x83\x01\n" +
 	"\n" +
 	"ForwardRef\x12'\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x1d\n" +
@@ -4271,7 +4370,7 @@ func file_morse_proto_rawDescGZIP() []byte {
 }
 
 var file_morse_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_morse_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
+var file_morse_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
 var file_morse_proto_goTypes = []any{
 	(MessageKind)(0),          // 0: morse.v1.MessageKind
 	(MediaKind)(0),            // 1: morse.v1.MediaKind
@@ -4303,30 +4402,31 @@ var file_morse_proto_goTypes = []any{
 	(*PollUpdated)(nil),       // 27: morse.v1.PollUpdated
 	(*MessagePinned)(nil),     // 28: morse.v1.MessagePinned
 	(*FoldersUpdated)(nil),    // 29: morse.v1.FoldersUpdated
-	(*Reaction)(nil),          // 30: morse.v1.Reaction
-	(*ReadReceipt)(nil),       // 31: morse.v1.ReadReceipt
-	(*DeliveredReceipt)(nil),  // 32: morse.v1.DeliveredReceipt
-	(*PresenceChanged)(nil),   // 33: morse.v1.PresenceChanged
-	(*PresenceSnapshot)(nil),  // 34: morse.v1.PresenceSnapshot
-	(*SyncGap)(nil),           // 35: morse.v1.SyncGap
-	(*ServerError)(nil),       // 36: morse.v1.ServerError
-	(*User)(nil),              // 37: morse.v1.User
-	(*Presence)(nil),          // 38: morse.v1.Presence
-	(*Message)(nil),           // 39: morse.v1.Message
-	(*ForwardRef)(nil),        // 40: morse.v1.ForwardRef
-	(*File)(nil),              // 41: morse.v1.File
-	(*MediaContent)(nil),      // 42: morse.v1.MediaContent
-	(*MessageContent)(nil),    // 43: morse.v1.MessageContent
-	(*VoiceContent)(nil),      // 44: morse.v1.VoiceContent
-	(*StickerContent)(nil),    // 45: morse.v1.StickerContent
-	(*LocationContent)(nil),   // 46: morse.v1.LocationContent
-	(*ContactContent)(nil),    // 47: morse.v1.ContactContent
-	(*PollContent)(nil),       // 48: morse.v1.PollContent
-	(*Poll)(nil),              // 49: morse.v1.Poll
-	(*PollOption)(nil),        // 50: morse.v1.PollOption
-	(*TextContent)(nil),       // 51: morse.v1.TextContent
-	(*TextEntity)(nil),        // 52: morse.v1.TextEntity
-	nil,                       // 53: morse.v1.SyncQuery.LastSeqsEntry
+	(*ChatsUpdated)(nil),      // 30: morse.v1.ChatsUpdated
+	(*Reaction)(nil),          // 31: morse.v1.Reaction
+	(*ReadReceipt)(nil),       // 32: morse.v1.ReadReceipt
+	(*DeliveredReceipt)(nil),  // 33: morse.v1.DeliveredReceipt
+	(*PresenceChanged)(nil),   // 34: morse.v1.PresenceChanged
+	(*PresenceSnapshot)(nil),  // 35: morse.v1.PresenceSnapshot
+	(*SyncGap)(nil),           // 36: morse.v1.SyncGap
+	(*ServerError)(nil),       // 37: morse.v1.ServerError
+	(*User)(nil),              // 38: morse.v1.User
+	(*Presence)(nil),          // 39: morse.v1.Presence
+	(*Message)(nil),           // 40: morse.v1.Message
+	(*ForwardRef)(nil),        // 41: morse.v1.ForwardRef
+	(*File)(nil),              // 42: morse.v1.File
+	(*MediaContent)(nil),      // 43: morse.v1.MediaContent
+	(*MessageContent)(nil),    // 44: morse.v1.MessageContent
+	(*VoiceContent)(nil),      // 45: morse.v1.VoiceContent
+	(*StickerContent)(nil),    // 46: morse.v1.StickerContent
+	(*LocationContent)(nil),   // 47: morse.v1.LocationContent
+	(*ContactContent)(nil),    // 48: morse.v1.ContactContent
+	(*PollContent)(nil),       // 49: morse.v1.PollContent
+	(*Poll)(nil),              // 50: morse.v1.Poll
+	(*PollOption)(nil),        // 51: morse.v1.PollOption
+	(*TextContent)(nil),       // 52: morse.v1.TextContent
+	(*TextEntity)(nil),        // 53: morse.v1.TextEntity
+	nil,                       // 54: morse.v1.SyncQuery.LastSeqsEntry
 }
 var file_morse_proto_depIdxs = []int32{
 	6,  // 0: morse.v1.ClientEnvelope.heartbeat:type_name -> morse.v1.Heartbeat
@@ -4349,54 +4449,55 @@ var file_morse_proto_depIdxs = []int32{
 	23, // 17: morse.v1.ServerEnvelope.new_messages:type_name -> morse.v1.NewMessages
 	24, // 18: morse.v1.ServerEnvelope.message_updated:type_name -> morse.v1.MessageUpdated
 	25, // 19: morse.v1.ServerEnvelope.message_deleted:type_name -> morse.v1.MessageDeleted
-	31, // 20: morse.v1.ServerEnvelope.read_receipt:type_name -> morse.v1.ReadReceipt
-	32, // 21: morse.v1.ServerEnvelope.delivered_receipt:type_name -> morse.v1.DeliveredReceipt
+	32, // 20: morse.v1.ServerEnvelope.read_receipt:type_name -> morse.v1.ReadReceipt
+	33, // 21: morse.v1.ServerEnvelope.delivered_receipt:type_name -> morse.v1.DeliveredReceipt
 	17, // 22: morse.v1.ServerEnvelope.typing:type_name -> morse.v1.Typing
-	33, // 23: morse.v1.ServerEnvelope.presence_changed:type_name -> morse.v1.PresenceChanged
-	34, // 24: morse.v1.ServerEnvelope.presence_snapshot:type_name -> morse.v1.PresenceSnapshot
-	35, // 25: morse.v1.ServerEnvelope.sync_gap:type_name -> morse.v1.SyncGap
-	36, // 26: morse.v1.ServerEnvelope.error:type_name -> morse.v1.ServerError
+	34, // 23: morse.v1.ServerEnvelope.presence_changed:type_name -> morse.v1.PresenceChanged
+	35, // 24: morse.v1.ServerEnvelope.presence_snapshot:type_name -> morse.v1.PresenceSnapshot
+	36, // 25: morse.v1.ServerEnvelope.sync_gap:type_name -> morse.v1.SyncGap
+	37, // 26: morse.v1.ServerEnvelope.error:type_name -> morse.v1.ServerError
 	26, // 27: morse.v1.ServerEnvelope.message_reacted:type_name -> morse.v1.MessageReacted
 	28, // 28: morse.v1.ServerEnvelope.message_pinned:type_name -> morse.v1.MessagePinned
 	27, // 29: morse.v1.ServerEnvelope.poll_updated:type_name -> morse.v1.PollUpdated
 	29, // 30: morse.v1.ServerEnvelope.folders_updated:type_name -> morse.v1.FoldersUpdated
-	53, // 31: morse.v1.SyncQuery.last_seqs:type_name -> morse.v1.SyncQuery.LastSeqsEntry
-	43, // 32: morse.v1.SendMessage.content:type_name -> morse.v1.MessageContent
-	43, // 33: morse.v1.EditMessage.content:type_name -> morse.v1.MessageContent
-	37, // 34: morse.v1.Hello.self:type_name -> morse.v1.User
-	39, // 35: morse.v1.NewMessages.messages:type_name -> morse.v1.Message
-	39, // 36: morse.v1.MessageUpdated.message:type_name -> morse.v1.Message
-	30, // 37: morse.v1.MessageReacted.reactions:type_name -> morse.v1.Reaction
-	49, // 38: morse.v1.PollUpdated.poll:type_name -> morse.v1.Poll
-	39, // 39: morse.v1.MessagePinned.message:type_name -> morse.v1.Message
-	38, // 40: morse.v1.PresenceChanged.presence:type_name -> morse.v1.Presence
-	33, // 41: morse.v1.PresenceSnapshot.items:type_name -> morse.v1.PresenceChanged
-	3,  // 42: morse.v1.ServerError.code:type_name -> morse.v1.ErrorCode
-	38, // 43: morse.v1.User.presence:type_name -> morse.v1.Presence
-	0,  // 44: morse.v1.Message.kind:type_name -> morse.v1.MessageKind
-	43, // 45: morse.v1.Message.content:type_name -> morse.v1.MessageContent
-	30, // 46: morse.v1.Message.reactions:type_name -> morse.v1.Reaction
-	40, // 47: morse.v1.Message.forwarded_from:type_name -> morse.v1.ForwardRef
-	1,  // 48: morse.v1.File.kind:type_name -> morse.v1.MediaKind
-	41, // 49: morse.v1.MediaContent.file:type_name -> morse.v1.File
-	51, // 50: morse.v1.MessageContent.text:type_name -> morse.v1.TextContent
-	42, // 51: morse.v1.MessageContent.media:type_name -> morse.v1.MediaContent
-	44, // 52: morse.v1.MessageContent.voice:type_name -> morse.v1.VoiceContent
-	45, // 53: morse.v1.MessageContent.sticker:type_name -> morse.v1.StickerContent
-	46, // 54: morse.v1.MessageContent.location:type_name -> morse.v1.LocationContent
-	47, // 55: morse.v1.MessageContent.contact:type_name -> morse.v1.ContactContent
-	48, // 56: morse.v1.MessageContent.poll:type_name -> morse.v1.PollContent
-	41, // 57: morse.v1.VoiceContent.file:type_name -> morse.v1.File
-	41, // 58: morse.v1.StickerContent.file:type_name -> morse.v1.File
-	49, // 59: morse.v1.PollContent.poll:type_name -> morse.v1.Poll
-	50, // 60: morse.v1.Poll.options:type_name -> morse.v1.PollOption
-	52, // 61: morse.v1.TextContent.entities:type_name -> morse.v1.TextEntity
-	2,  // 62: morse.v1.TextEntity.type:type_name -> morse.v1.EntityType
-	63, // [63:63] is the sub-list for method output_type
-	63, // [63:63] is the sub-list for method input_type
-	63, // [63:63] is the sub-list for extension type_name
-	63, // [63:63] is the sub-list for extension extendee
-	0,  // [0:63] is the sub-list for field type_name
+	30, // 31: morse.v1.ServerEnvelope.chats_updated:type_name -> morse.v1.ChatsUpdated
+	54, // 32: morse.v1.SyncQuery.last_seqs:type_name -> morse.v1.SyncQuery.LastSeqsEntry
+	44, // 33: morse.v1.SendMessage.content:type_name -> morse.v1.MessageContent
+	44, // 34: morse.v1.EditMessage.content:type_name -> morse.v1.MessageContent
+	38, // 35: morse.v1.Hello.self:type_name -> morse.v1.User
+	40, // 36: morse.v1.NewMessages.messages:type_name -> morse.v1.Message
+	40, // 37: morse.v1.MessageUpdated.message:type_name -> morse.v1.Message
+	31, // 38: morse.v1.MessageReacted.reactions:type_name -> morse.v1.Reaction
+	50, // 39: morse.v1.PollUpdated.poll:type_name -> morse.v1.Poll
+	40, // 40: morse.v1.MessagePinned.message:type_name -> morse.v1.Message
+	39, // 41: morse.v1.PresenceChanged.presence:type_name -> morse.v1.Presence
+	34, // 42: morse.v1.PresenceSnapshot.items:type_name -> morse.v1.PresenceChanged
+	3,  // 43: morse.v1.ServerError.code:type_name -> morse.v1.ErrorCode
+	39, // 44: morse.v1.User.presence:type_name -> morse.v1.Presence
+	0,  // 45: morse.v1.Message.kind:type_name -> morse.v1.MessageKind
+	44, // 46: morse.v1.Message.content:type_name -> morse.v1.MessageContent
+	31, // 47: morse.v1.Message.reactions:type_name -> morse.v1.Reaction
+	41, // 48: morse.v1.Message.forwarded_from:type_name -> morse.v1.ForwardRef
+	1,  // 49: morse.v1.File.kind:type_name -> morse.v1.MediaKind
+	42, // 50: morse.v1.MediaContent.file:type_name -> morse.v1.File
+	52, // 51: morse.v1.MessageContent.text:type_name -> morse.v1.TextContent
+	43, // 52: morse.v1.MessageContent.media:type_name -> morse.v1.MediaContent
+	45, // 53: morse.v1.MessageContent.voice:type_name -> morse.v1.VoiceContent
+	46, // 54: morse.v1.MessageContent.sticker:type_name -> morse.v1.StickerContent
+	47, // 55: morse.v1.MessageContent.location:type_name -> morse.v1.LocationContent
+	48, // 56: morse.v1.MessageContent.contact:type_name -> morse.v1.ContactContent
+	49, // 57: morse.v1.MessageContent.poll:type_name -> morse.v1.PollContent
+	42, // 58: morse.v1.VoiceContent.file:type_name -> morse.v1.File
+	42, // 59: morse.v1.StickerContent.file:type_name -> morse.v1.File
+	50, // 60: morse.v1.PollContent.poll:type_name -> morse.v1.Poll
+	51, // 61: morse.v1.Poll.options:type_name -> morse.v1.PollOption
+	53, // 62: morse.v1.TextContent.entities:type_name -> morse.v1.TextEntity
+	2,  // 63: morse.v1.TextEntity.type:type_name -> morse.v1.EntityType
+	64, // [64:64] is the sub-list for method output_type
+	64, // [64:64] is the sub-list for method input_type
+	64, // [64:64] is the sub-list for extension type_name
+	64, // [64:64] is the sub-list for extension extendee
+	0,  // [0:64] is the sub-list for field type_name
 }
 
 func init() { file_morse_proto_init() }
@@ -4438,12 +4539,13 @@ func file_morse_proto_init() {
 		(*ServerEnvelope_MessagePinned)(nil),
 		(*ServerEnvelope_PollUpdated)(nil),
 		(*ServerEnvelope_FoldersUpdated)(nil),
+		(*ServerEnvelope_ChatsUpdated)(nil),
 	}
 	file_morse_proto_msgTypes[4].OneofWrappers = []any{}
 	file_morse_proto_msgTypes[8].OneofWrappers = []any{}
-	file_morse_proto_msgTypes[35].OneofWrappers = []any{}
-	file_morse_proto_msgTypes[37].OneofWrappers = []any{}
-	file_morse_proto_msgTypes[39].OneofWrappers = []any{
+	file_morse_proto_msgTypes[36].OneofWrappers = []any{}
+	file_morse_proto_msgTypes[38].OneofWrappers = []any{}
+	file_morse_proto_msgTypes[40].OneofWrappers = []any{
 		(*MessageContent_Text)(nil),
 		(*MessageContent_Media)(nil),
 		(*MessageContent_Voice)(nil),
@@ -4452,14 +4554,14 @@ func file_morse_proto_init() {
 		(*MessageContent_Contact)(nil),
 		(*MessageContent_Poll)(nil),
 	}
-	file_morse_proto_msgTypes[46].OneofWrappers = []any{}
+	file_morse_proto_msgTypes[47].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_morse_proto_rawDesc), len(file_morse_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   50,
+			NumMessages:   51,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

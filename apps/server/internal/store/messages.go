@@ -27,17 +27,31 @@ type MessageRow struct {
 	// ForwardedFrom is the jsonb ForwardRef of the source message when this row
 	// is a forward, nil otherwise.
 	ForwardedFrom []byte
+	// ViewCount is the denormalized view total for a channel post. Always 0 in a
+	// group, direct, or saved chat — views are a channel concept, and the counter
+	// is maintained by the same statement that inserts the view row.
+	ViewCount int
+	// ThreadRootID names the post this message is a reply to, or nil for an
+	// ordinary message. Only ever set in a channel: a reply is a message in the
+	// channel's own stream that additionally says what it is answering, so it
+	// inherits the channel's sequence, paging and fan-out unchanged.
+	//
+	// A reply's own ThreadRootID is never another reply, which is what keeps a
+	// discussion exactly one level deep and makes this a plain equality lookup
+	// rather than a recursive walk.
+	ThreadRootID *string
 }
 
 const messageColumns = `m.conversation_id::text, m.id::text, m.seq, m.sender_id::text,
 	m.client_message_id::text, m.kind, m.content, m.reply_to_seq, m.edited_at, m.deleted_at, m.created_at,
-	m.forwarded_from`
+	m.forwarded_from, m.view_count, m.thread_root_id::text`
 
 func scanMessageRow(row pgx.Row) (*MessageRow, error) {
 	var m MessageRow
 	err := row.Scan(&m.ConversationID, &m.ID, &m.Seq, &m.SenderID,
 		&m.ClientMessageID, &m.Kind, &m.Content, &m.ReplyToSeq,
-		&m.EditedAt, &m.DeletedAt, &m.CreatedAt, &m.ForwardedFrom)
+		&m.EditedAt, &m.DeletedAt, &m.CreatedAt, &m.ForwardedFrom, &m.ViewCount,
+		&m.ThreadRootID)
 	if err != nil {
 		return nil, err
 	}
@@ -138,8 +152,14 @@ func (db *DB) MessageByID(ctx context.Context, chatID, messageID string) (*Messa
 // The claim works because handlers always run while holding the conversation
 // row lock (the same `select ... for update` that serializes seq allocation),
 // so two concurrent sends from the same sender cannot both pass the key check.
+//
+// threadRootID is nil for an ordinary message and names the post being answered
+// for a channel discussion reply. It rides the same insert as everything else
+// rather than getting a follow-up update, so a reply is never briefly visible as
+// a top-level channel post.
 func (db *DB) InsertMessageTx(ctx context.Context, tx pgx.Tx,
 	chatID, senderID, clientMsgID, kind string, content []byte, replyToSeq *int64, forwardedFrom []byte,
+	threadRootID *string,
 ) (created bool, m *MessageRow, err error) {
 
 	if _, err := tx.Exec(ctx,
@@ -199,11 +219,12 @@ func (db *DB) InsertMessageTx(ctx context.Context, tx pgx.Tx,
 		Content:         content,
 		ReplyToSeq:      replyToSeq,
 		ForwardedFrom:   forwardedFrom,
+		ThreadRootID:    threadRootID,
 	}
 	err = tx.QueryRow(ctx, `
-		insert into messages (id, conversation_id, seq, sender_id, client_message_id, kind, content, reply_to_seq, forwarded_from)
-		values ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6, $7::jsonb, $8, $9::jsonb)
-		returning created_at`, msgID, chatID, seq, senderID, clientMsgID, kind, content, replyToSeq, forwardedFrom).
+		insert into messages (id, conversation_id, seq, sender_id, client_message_id, kind, content, reply_to_seq, forwarded_from, thread_root_id)
+		values ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, $6, $7::jsonb, $8, $9::jsonb, $10::uuid)
+		returning created_at`, msgID, chatID, seq, senderID, clientMsgID, kind, content, replyToSeq, forwardedFrom, threadRootID).
 		Scan(&m.CreatedAt)
 	if err != nil {
 		return false, nil, err
@@ -335,5 +356,28 @@ func (db *DB) ReadState(ctx context.Context, chatID, userID string) (int64, int6
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, ErrNotFound
 	}
+	return delivered, read, err
+}
+
+// PeerReadState returns the highest (delivered, read) watermarks reached by any
+// member other than excludeUserID. The client needs this to seed the per-message
+// receipt ticks when a conversation is opened: without it every historical
+// message would hydrate as "sent" until a *new* receipt happened to arrive over
+// the socket, since the live path only ever raises the watermarks monotonically.
+//
+// max() over the other members gives "someone in this chat has read it", which
+// is the right semantic for a direct chat (one peer) and for groups. A lone
+// member (Saved Messages) or a chat with no one else yields 0,0 rather than an
+// error: "nobody else has read anything" is the correct answer, not a failure.
+//
+// The aggregate always returns exactly one row, so there is no ErrNoRows case
+// and no empty-set handling is needed.
+func (db *DB) PeerReadState(ctx context.Context, chatID, excludeUserID string) (int64, int64, error) {
+	var delivered, read int64
+	err := db.Pool.QueryRow(ctx, `
+		select coalesce(max(last_delivered_seq), 0), coalesce(max(last_read_seq), 0)
+		from conversation_members
+		where conversation_id = $1::uuid and user_id <> $2::uuid`, chatID, excludeUserID).
+		Scan(&delivered, &read)
 	return delivered, read, err
 }

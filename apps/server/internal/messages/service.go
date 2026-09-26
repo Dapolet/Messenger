@@ -8,13 +8,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"morse/server/internal/observability"
+	"morse/server/internal/perms"
 	"morse/server/internal/rpc"
 	"morse/server/internal/store"
 )
@@ -34,7 +37,17 @@ const (
 var (
 	ErrInvalid  = errors.New("messages: invalid input")
 	ErrNotFound = errors.New("messages: not found")
-	ErrNotOwned = errors.New("messages: can only edit/delete own messages")
+	// ErrNotOwned is for resources whose identity is the sender's and cannot be
+	// delegated (a poll's creator, who alone may close it). Moderating someone
+	// else's message is governed by permissions and reports ErrForbidden.
+	ErrNotOwned  = errors.New("messages: resource belongs to another member")
+	ErrForbidden = errors.New("messages: not permitted in this conversation")
+	// ErrDiscussionsDisabled is returned when a reply is attempted in a channel
+	// whose discussions an admin has switched off. It is deliberately distinct
+	// from ErrForbidden: the user may well hold CanComment, and the difference
+	// decides whether a client says "an admin turned this off" or "you cannot
+	// do this", which are different things to the person reading them.
+	ErrDiscussionsDisabled = errors.New("messages: discussions are disabled in this channel")
 )
 
 // MediaResolver resolves a file reference to its authoritative wire form. The
@@ -48,11 +61,83 @@ type Service struct {
 	db      *store.DB
 	metrics *observability.Metrics
 	files   MediaResolver
+
+	// now is the clock, indirected so slow mode can be tested against a
+	// 30-second window without a 30-second test. Production always reads
+	// time.Now; nothing else may set it.
+	now func() time.Time
 }
 
 func New(db *store.DB, metrics *observability.Metrics, files MediaResolver) *Service {
-	return &Service{db: db, metrics: metrics, files: files}
+	return &Service{db: db, metrics: metrics, files: files, now: time.Now}
 }
+
+// authorize resolves the caller's permission set in a conversation.
+//
+// Every conversation-scoped entry point runs it, so the service enforces its own
+// invariant instead of trusting whichever transport called in: the HTTP
+// handlers check Chats.Access on each request, but the WebSocket gateway
+// authorizes from the chatIDs snapshot taken at connect time, which is never
+// refreshed. A live DB check here keeps a stale snapshot (or a future caller
+// with no handler-level check) from being able to read or mutate a thread the
+// user has left.
+//
+// It resolves a full permission set rather than testing membership so a group
+// or channel's rules live in one place (perms) instead of being re-derived at
+// every call site, and so a caller that needs to make a decision against
+// another member's id — editing or deleting someone's message — can ask the
+// set instead of getting a bare yes/no back.
+//
+// A non-member gets ErrNotFound rather than a distinct "forbidden" error so
+// the response does not confirm that the conversation exists. A member who
+// lacks the permission gets ErrForbidden, which does confirm membership and so
+// is only ever returned to someone who already knows the chat exists.
+func (s *Service) authorize(ctx context.Context, userID, chatID string, need perms.Permission) (perms.Set, error) {
+	if chatID == "" {
+		return nil, fmt.Errorf("%w: conversation_id required", ErrInvalid)
+	}
+	row, err := s.db.MemberAuthz(ctx, userID, chatID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("messages: membership check: %w", err)
+	}
+	set := perms.EffectiveFromKeys(row.Kind, perms.Role(row.Role), row.Grant, row.Revoke)
+	if need != "" && !set.Has(need) {
+		return nil, fmt.Errorf("%w: %s", ErrForbidden, need)
+	}
+	return set, nil
+}
+
+// requireMember asserts only that the caller is a member. Reads and the
+// participation actions that are not a post (reactions, poll votes, read
+// receipts) have no permission of their own — a member of a channel can react
+// to a post without being allowed to publish one.
+func (s *Service) requireMember(ctx context.Context, userID, chatID string) error {
+	_, err := s.authorize(ctx, userID, chatID, "")
+	return err
+}
+
+// SlowModeError reports that a member tried to post inside their slow-mode
+// window. It carries the remaining wait so a client can show a countdown and
+// re-enable its composer, rather than a client guessing a fixed delay and
+// failing again.
+type SlowModeError struct {
+	RetryAfter time.Duration
+}
+
+func (e *SlowModeError) Error() string {
+	return fmt.Sprintf("messages: slow mode, retry in %s", e.RetryAfter.Round(time.Second))
+}
+
+// Is lets errors.Is(err, ErrSlowMode) match, matching how the rest of this
+// package's sentinel errors are tested.
+func (e *SlowModeError) Is(target error) bool { return target == ErrSlowMode }
+
+// ErrSlowMode is the sentinel for a slow-mode rejection; use errors.As to read
+// the remaining wait from the SlowModeError itself.
+var ErrSlowMode = errors.New("messages: slow mode active")
 
 // Send persists a message and returns created=false when the supplied
 // client_message_id was already accepted (idempotent retry).
@@ -66,6 +151,10 @@ func (s *Service) Send(ctx context.Context, senderID string, req *rpc.SendMessag
 	if _, err := uuid.Parse(req.ClientMessageId); err != nil {
 		return nil, false, fmt.Errorf("%w: malformed client_message_id", ErrInvalid)
 	}
+	set, err := s.authorize(ctx, senderID, req.ConversationId, perms.CanPost)
+	if err != nil {
+		return nil, false, err
+	}
 	contentBytes, kind, err := s.resolveContent(ctx, senderID, req.GetContent())
 	if err != nil {
 		return nil, false, err
@@ -78,11 +167,40 @@ func (s *Service) Send(ctx context.Context, senderID string, req *rpc.SendMessag
 
 	var created bool
 	var row *store.MessageRow
+	// One instant for the whole attempt. Reading the clock twice would let a
+	// send straddle a tick and be measured against a different "now" than the
+	// timestamp it records, which is the kind of drift that only shows up as a
+	// user reporting slow mode that is off by a second.
+	now := s.now()
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		// Slow mode is the first statement of the transaction, and it takes the
+		// conversation row lock itself, so two rapid sends into one chat are
+		// serialized and cannot both pass the window. exempt is CanEditChat
+		// because that is precisely the permission whose business is the chat's
+		// settings including slow mode: anyone who could turn it off is not
+		// governed by it, so a moderator is never stuck unable to post in a
+		// group they moderate.
+		state, err := s.db.CheckSlowModeTx(ctx, tx, req.ConversationId, senderID,
+			req.ClientMessageId, set.Has(perms.CanEditChat), now)
+		if err != nil {
+			return err
+		}
+		if state.Blocked {
+			return &SlowModeError{RetryAfter: state.RetryAfter}
+		}
 		c, r, err := s.db.InsertMessageTx(ctx, tx,
-			req.ConversationId, senderID, req.ClientMessageId, kind, contentBytes, replyPtr, nil)
+			req.ConversationId, senderID, req.ClientMessageId, kind, contentBytes, replyPtr, nil, nil)
+		if err != nil {
+			return err
+		}
 		created, row = c, r
-		return err
+		if !created {
+			// An idempotent retry: the message already exists, so stamping a send
+			// would extend the sender's window for a message they did not just
+			// post.
+			return nil
+		}
+		return s.db.RecordSendTx(ctx, tx, req.ConversationId, senderID, now)
 	})
 	if err != nil {
 		return nil, false, err
@@ -120,21 +238,14 @@ func (s *Service) Forward(ctx context.Context, senderID string, req *rpc.Forward
 		return nil, false, fmt.Errorf("%w: malformed source_message_id", ErrInvalid)
 	}
 	// The forwarder must be able to read the source (source-chat membership)
-	// and place the copy (target-chat membership).
-
-	ok, err := s.db.IsMember(ctx, senderID, req.SourceConversationId)
-	if err != nil {
+	// and place the copy — which in a channel is a permission, not just a
+	// membership, so forwarding into a broadcast-only channel is refused for a
+	// subscriber even though they can read it.
+	if err := s.requireMember(ctx, senderID, req.SourceConversationId); err != nil {
 		return nil, false, err
 	}
-	if !ok {
-		return nil, false, ErrNotFound
-	}
-	ok, err = s.db.IsMember(ctx, senderID, req.ConversationId)
-	if err != nil {
+	if _, err := s.authorize(ctx, senderID, req.ConversationId, perms.CanPost); err != nil {
 		return nil, false, err
-	}
-	if !ok {
-		return nil, false, ErrNotFound
 	}
 	src, err := s.db.MessageByID(ctx, req.SourceConversationId, req.SourceMessageId)
 	if errors.Is(err, store.ErrNotFound) {
@@ -164,7 +275,7 @@ func (s *Service) Forward(ctx context.Context, senderID string, req *rpc.Forward
 	var row *store.MessageRow
 	err = s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		c, r, err := s.db.InsertMessageTx(ctx, tx,
-			req.ConversationId, senderID, req.ClientMessageId, src.Kind, src.Content, replyPtr, ref)
+			req.ConversationId, senderID, req.ClientMessageId, src.Kind, src.Content, replyPtr, ref, nil)
 		created, row = c, r
 		return err
 	})
@@ -183,15 +294,28 @@ func (s *Service) Forward(ctx context.Context, senderID string, req *rpc.Forward
 	return out, created, nil
 }
 
-// Edit updates an owned message's content. Text messages stay text; media
-// messages may only change the caption (the file reference is immutable).
+// Edit updates a message's content. The caller must be allowed to edit it: the
+// author always may, and a member holding CanDeleteOthers may moderate anyone
+// else's. Text messages stay text; media messages may only change the caption
+// (the file reference is immutable).
+//
+// The message is loaded before the permission is decided, because the decision
+// depends on who sent it. Both reads are member-gated, so a non-member cannot
+// use the difference in error to probe for a message's existence.
 func (s *Service) Edit(ctx context.Context, senderID, chatID, msgID string, newContent *rpc.MessageContent) (*rpc.Message, error) {
 	if _, err := uuid.Parse(msgID); err != nil {
 		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
 	}
-	row, err := s.owned(ctx, chatID, msgID, senderID)
+	set, err := s.authorize(ctx, senderID, chatID, "")
 	if err != nil {
 		return nil, err
+	}
+	row, err := s.load(ctx, chatID, msgID)
+	if err != nil {
+		return nil, err
+	}
+	if !set.CanEdit(senderID, row.SenderID) {
+		return nil, fmt.Errorf("%w: cannot edit this message", ErrForbidden)
 	}
 	contentBytes, err := s.resolveContentForRow(ctx, senderID, row, newContent)
 	if err != nil {
@@ -211,15 +335,24 @@ func (s *Service) Edit(ctx context.Context, senderID, chatID, msgID string, newC
 	return out, nil
 }
 
-// DeleteForEveryone tombstones a message owned by the caller.
+// DeleteForEveryone tombstones a message. As with Edit, the author may always
+// delete their own, and a member holding CanDeleteOthers may remove anyone's.
 func (s *Service) DeleteForEveryone(ctx context.Context, senderID, chatID, msgID string) (*rpc.Message, error) {
 	if _, err := uuid.Parse(msgID); err != nil {
 		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
 	}
-	if _, err := s.owned(ctx, chatID, msgID, senderID); err != nil {
+	set, err := s.authorize(ctx, senderID, chatID, "")
+	if err != nil {
 		return nil, err
 	}
-	row, err := s.db.SoftDeleteMessage(ctx, chatID, msgID)
+	row, err := s.load(ctx, chatID, msgID)
+	if err != nil {
+		return nil, err
+	}
+	if !set.CanDelete(senderID, row.SenderID) {
+		return nil, fmt.Errorf("%w: cannot delete this message", ErrForbidden)
+	}
+	deleted, err := s.db.SoftDeleteMessage(ctx, chatID, msgID)
 	if err != nil {
 		return nil, err
 	}
@@ -228,11 +361,13 @@ func (s *Service) DeleteForEveryone(ctx context.Context, senderID, chatID, msgID
 	if _, err := s.db.ClearPinIfMessage(ctx, chatID, msgID); err != nil {
 		return nil, err
 	}
-	return Proto(row), nil
+	return Proto(deleted), nil
 }
 
-// owned loads a message and asserts the caller is its sender.
-func (s *Service) owned(ctx context.Context, chatID, msgID, senderID string) (*store.MessageRow, error) {
+// load reads a message for mutation. A tombstoned message reads as missing, so
+// a delete of an already-deleted message is indistinguishable from a delete of
+// one that never existed.
+func (s *Service) load(ctx context.Context, chatID, msgID string) (*store.MessageRow, error) {
 	row, err := s.db.MessageByID(ctx, chatID, msgID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, ErrNotFound
@@ -240,20 +375,47 @@ func (s *Service) owned(ctx context.Context, chatID, msgID, senderID string) (*s
 	if err != nil {
 		return nil, err
 	}
-	if row.SenderID != senderID {
-		return nil, ErrNotOwned
+	if row.DeletedAt != nil {
+		return nil, ErrNotFound
 	}
 	return row, nil
 }
 
 // MarkRead raises the caller's read watermark, returning the effective seq.
 func (s *Service) MarkRead(ctx context.Context, userID, chatID string, seq int64) (int64, error) {
+	if err := s.requireMember(ctx, userID, chatID); err != nil {
+		return 0, err
+	}
 	return s.db.MarkRead(ctx, chatID, userID, seq)
 }
 
 // MarkDelivered raises the caller's delivery watermark.
 func (s *Service) MarkDelivered(ctx context.Context, userID, chatID string, seq int64) (int64, error) {
+	if err := s.requireMember(ctx, userID, chatID); err != nil {
+		return 0, err
+	}
 	return s.db.MarkDelivered(ctx, chatID, userID, seq)
+}
+
+// PeerWatermarks returns the highest (delivered, read) seq reached by anyone
+// other than the observer, so a freshly opened conversation can render the
+// correct per-message receipt ticks instead of resetting every historical
+// message to "sent" until a new receipt arrives.
+func (s *Service) PeerWatermarks(ctx context.Context, chatID, observer string) (uint64, uint64, error) {
+	if err := s.requireMember(ctx, observer, chatID); err != nil {
+		return 0, 0, err
+	}
+	delivered, read, err := s.db.PeerReadState(ctx, chatID, observer)
+	if err != nil {
+		return 0, 0, err
+	}
+	if delivered < 0 {
+		delivered = 0
+	}
+	if read < 0 {
+		read = 0
+	}
+	return uint64(delivered), uint64(read), nil
 }
 
 const maxEmojiLen = 16
@@ -268,6 +430,9 @@ func (s *Service) React(ctx context.Context, userID, chatID, msgID, emoji string
 	}
 	if len([]rune(emoji)) > maxEmojiLen {
 		return nil, fmt.Errorf("%w: emoji too long", ErrInvalid)
+	}
+	if err := s.requireMember(ctx, userID, chatID); err != nil {
+		return nil, err
 	}
 	row, err := s.db.MessageByID(ctx, chatID, msgID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -306,6 +471,9 @@ func (s *Service) React(ctx context.Context, userID, chatID, msgID, emoji string
 func (s *Service) Vote(ctx context.Context, userID, chatID, msgID string, optionID uint32, remove bool) (*rpc.Poll, error) {
 	if _, err := uuid.Parse(msgID); err != nil {
 		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
+	}
+	if err := s.requireMember(ctx, userID, chatID); err != nil {
+		return nil, err
 	}
 	row, err := s.db.MessageByID(ctx, chatID, msgID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -356,6 +524,9 @@ func (s *Service) projectPolicy(ctx context.Context, chatID, msgID string, base 
 func (s *Service) ClosePollMessage(ctx context.Context, userID, chatID, msgID string) (*rpc.Poll, error) {
 	if _, err := uuid.Parse(msgID); err != nil {
 		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
+	}
+	if err := s.requireMember(ctx, userID, chatID); err != nil {
+		return nil, err
 	}
 	row, err := s.db.MessageByID(ctx, chatID, msgID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -944,10 +1115,20 @@ func (s *Service) toProtoList(ctx context.Context, chatID string, rows []store.M
 	if err != nil {
 		return nil, err
 	}
+	// Reply counts resolve for the whole page in one query, alongside reactions
+	// and the pin. A reply is a message in the channel tagged with the post it
+	// answers, so the count is counted from those messages rather than stored on
+	// the post — which is why it cannot drift, and why it is safe to recompute on
+	// every read.
+	replyCounts, err := store.AttachReplyCounts(ctx, s.db.Pool, chatID, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]*rpc.Message, 0, len(rows))
 	for i := range rows {
 		m := Proto(&rows[i])
 		m.Reactions = reactionsToProto(reacts[rows[i].ID])
+		m.CommentCount = uint32(replyCounts[rows[i].ID])
 		if pin != nil && pin.MessageID == rows[i].ID {
 			stampPinned(m, pin)
 		}
@@ -988,10 +1169,18 @@ func Proto(row *store.MessageRow) *rpc.Message {
 		ClientMessageId: row.ClientMessageID,
 		Kind:            kindFromRow(row.Kind),
 		CreatedAt:       uint64(row.CreatedAt.UnixMilli()),
+		ViewCount:       uint32(row.ViewCount),
 	}
 	if row.ReplyToSeq != nil {
 		v := uint64(*row.ReplyToSeq)
 		m.ReplyToSeq = &v
+	}
+	// thread_root_id is the reply's link to its post. It is carried explicitly
+	// rather than left to a client to infer from sequence adjacency, because a
+	// reply's position in the channel stream has nothing to do with which post
+	// it belongs to: 40 messages can land between a post and its first reply.
+	if row.ThreadRootID != nil {
+		m.ThreadRootId = *row.ThreadRootID
 	}
 	if row.EditedAt != nil {
 		v := uint64(row.EditedAt.UnixMilli())
@@ -1005,33 +1194,38 @@ func Proto(row *store.MessageRow) *rpc.Message {
 		var content rpc.MessageContent
 		if err := protojson.Unmarshal(row.Content, &content); err == nil {
 			m.Content = &content
+		} else {
+			// One malformed row must not fail the whole page, so this degrades
+			// to an empty body rather than erroring — but it is never silent:
+			// the stored bytes are unreadable, which needs investigating.
+			slog.Warn("messages: message content unmarshal failed", "err", err, "message_id", row.ID)
 		}
 	}
 	if len(row.ForwardedFrom) > 0 {
 		var ref rpc.ForwardRef
 		if err := protojson.Unmarshal(row.ForwardedFrom, &ref); err == nil {
 			m.ForwardedFrom = &ref
+		} else {
+			// The message itself still renders; only the source pointer is lost.
+			slog.Warn("messages: forward ref unmarshal failed", "err", err, "message_id", row.ID)
 		}
 	}
 	return m
 }
 
-// Pin sets the conversation's pinned message. Any member may pin; pinning a
-// new message replaces the previous pin (single-pin policy). The returned
-// message carries the pinned_at/pinned_by stamp.
+// Pin sets the conversation's pinned message. Pinning a new message replaces
+// the previous pin (single-pin policy). The returned message carries the
+// pinned_at/pinned_by stamp.
 func (s *Service) Pin(ctx context.Context, userID, chatID, msgID string) (*rpc.Message, error) {
 	if _, err := uuid.Parse(msgID); err != nil {
 		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
 	}
-	row, err := s.db.MessageByID(ctx, chatID, msgID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
+	if _, err := s.authorize(ctx, userID, chatID, perms.CanPinMessages); err != nil {
 		return nil, err
 	}
-	if row.DeletedAt != nil {
-		return nil, ErrNotFound
+	row, err := s.load(ctx, chatID, msgID)
+	if err != nil {
+		return nil, err
 	}
 	pin, err := s.db.SetPin(ctx, chatID, msgID, userID)
 	if err != nil {
@@ -1043,7 +1237,10 @@ func (s *Service) Pin(ctx context.Context, userID, chatID, msgID string) (*rpc.M
 }
 
 // Unpin clears the conversation's pinned message.
-func (s *Service) Unpin(ctx context.Context, chatID string) error {
+func (s *Service) Unpin(ctx context.Context, userID, chatID string) error {
+	if _, err := s.authorize(ctx, userID, chatID, perms.CanPinMessages); err != nil {
+		return err
+	}
 	return s.db.ClearPin(ctx, chatID)
 }
 

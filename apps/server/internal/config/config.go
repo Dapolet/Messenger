@@ -1,4 +1,4 @@
-// Package config loads the Morse server configuration from the environment.
+// Package config loads the Bloom server configuration from the environment.
 // Everything is optional-in-development: every key falls back to a sane
 // localhost default so that `go run ./cmd/api` works with docker-compose as
 // the only prerequisite.
@@ -77,7 +77,7 @@ func Load() (*Config, error) {
 		SMTP: SMTP{
 			Host:   getenv("MOSSE_SMTP_HOST", "localhost"),
 			Port:   mustInt(getenv("MOSSE_SMTP_PORT", "1025")),
-			From:   getenv("MOSSE_SMTP_FROM", "Morse <noreply@morse.local>"),
+			From:   getenv("MOSSE_SMTP_FROM", "Bloom <noreply@morse.local>"),
 			Enable: getenvBool("MOSSE_SMTP_ENABLE", true),
 		},
 		VAPIDPublicKey:  getenv("MOSSE_VAPID_PUBLIC_KEY", ""),
@@ -96,7 +96,7 @@ func Load() (*Config, error) {
 
 // AfterInit logs the effective non-secret settings for debugging.
 func (c *Config) AfterInit() {
-	slog.Info("morse server config",
+	slog.Info("bloom server config",
 		"env", c.AppEnv, "http_addr", c.HTTPAddr,
 		"access_ttl", c.AccessTokenTTL, "refresh_ttl", c.RefreshTokenTTL,
 		"smtp_enabled", c.SMTP.Enable && c.SMTP.Host != "",

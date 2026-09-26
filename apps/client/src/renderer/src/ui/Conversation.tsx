@@ -7,6 +7,7 @@ import type { User, File as FileShape } from "@morse/shared"
 import { MediaKind, PollOptionSchema, PollSchema } from "@morse/shared"
 import * as realtime from "../realtime"
 import {
+  chatInfo,
   chats,
   chatsStore,
   conversation,
@@ -15,9 +16,14 @@ import {
   typingStore,
   useStore,
   ViewMessage,
+  wallpaperStore,
+  wallpaperStyle,
 } from "../stores"
 import type { ChatItem } from "../stores"
 import { Avatar } from "./Avatar"
+import { FallingEffect } from "./Effects"
+import { GroupInfoDialog } from "./GroupInfo"
+import { ChannelPostFooter } from "./ChannelPost"
 import {
   displayName,
   fmtBytes,
@@ -43,15 +49,75 @@ import type { TextEntityInput } from "../morse"
 import { downloadAttachment, uploadAttachment, uploadStickerImage, uploadVoice } from "./media"
 import * as I from "./icons"
 
-// Curated emoji grid for the picker. The set is intentionally small — every
-// entry is also a valid Unicode emoji reaction.
+// Emoji offered by the picker, in the order they are shown: the everyday ones
+// first so the common cases are one tap from the top, then themed runs that a
+// user scrolls to deliberately.
+//
+// Two constraints shape the list. Every entry must be usable as a reaction, not
+// just as message text, because the same strings back the reaction bar. And
+// every entry must stay inside the server's 16-rune cap (maxEmojiLen in
+// internal/messages) — which rules out the long ZWJ sequences (family and
+// profession emoji) that are well past it and that platforms also render
+// inconsistently, so a reaction would either be refused or look unlike the
+// button that sent it.
+//
+// The grid is a fixed 8 columns in a scrolling box, so length costs a scroll and
+// not layout.
 const PICKER_EMOJI = [
-  "😀", "😁", "😂", "🤣", "😊", "😍", "🥰", "😘",
-  "😎", "🤩", "🥳", "😇", "🙃", "😴", "🤔", "🤯",
-  "🙂", "🤗", "🤫", "🤥", "😢", "😭", "😤", "😡",
-  "🫡", "🤝", "🙌", "👏", "👍", "👎", "👊", "✌️",
-  "🤞", "🖤", "❤️", "💙", "💚", "💛", "🧡", "💜",
-  "🎉", "🎊", "🔥", "✨", "💯", "⭐", "🌈", "🚀",
+  // The first two rows are the ones a user reaches for constantly, and they are
+  // the only ones visible without scrolling — so they are ordered by how often
+  // they get sent rather than grouped by theme. Everything after them is a
+  // themed run to scroll to on purpose.
+  "😂", "😭", "😍", "🥰", "🥳", "😎", "😁", "🤣",
+  "😊", "😘", "😇", "🤩", "🤗", "😀", "🙂", "🤔",
+  // The rest of the faces and feelings.
+  "🤯", "🫠", "🫡", "🤫", "🤥", "🥲", "😌", "😴",
+  "😢", "😤", "😡", "🤠", "😈", "💀", "🤡", "👻",
+  // Gestures and people.
+  "👍", "👎", "👌", "✌️", "🤞", "🤟", "🤘", "👊",
+  "✊", "🤛", "🤜", "👏", "🙌", "👐", "🤲", "🙏",
+  "💪", "👋", "🤝", "🫶", "👀", "🧠", "👶", "🧑‍💻",
+  // Hearts and symbols of affection.
+  "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍",
+  "🤎", "💔", "❣️", "💕", "💞", "💓", "💗", "💖",
+  // Hands and approval.
+  "✅", "❌", "❗", "❓", "⚠️", "🚫", "🔞", "♻️",
+  // Celebration and emphasis. 👏 is the applause gesture and appears once, with
+  // the other gestures above.
+  "🎉", "🎊", "🔥", "✨", "💯", "⭐", "🌟", "💫",
+  "🎈", "🎁", "🏆", "🥇", "🎯", "🎵", "🎶", "💃",
+  // Nature and weather.
+  "🌈", "☀️", "🌤️", "⛅", "🌧️", "⛈️", "❄️", "☃️",
+  "🌊", "🍀", "🌸", "🌺", "🌻", "🌹", "🌷", "🌿",
+  "🍂", "🌙", "🌍", "🌎", "🌏", "🌞", "🪐", "☄️",
+  // Animals.
+  "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼",
+  "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐔",
+  "🐧", "🐦", "🦆", "🦉", "🦇", "🐺", "🐗", "🐴",
+  "🦄", "🐝", "🦋", "🐌", "🐞", "🐢", "🐙", "🦀",
+  "🐠", "🐟", "🐬", "🐳", "🦈", "🌵", "🌲", "🌴",
+  // Food and drink.
+  "🍏", "🍎", "🍐", "🍊", "🍋", "🍌", "🍉", "🍇",
+  "🍓", "🫐", "🍈", "🍒", "🍑", "🥭", "🍍", "🥥",
+  "🥝", "🍅", "🥑", "🥦", "🥕", "🌽", "🌶️", "🥔",
+  "🍞", "🥐", "🧀", "🍳", "🥓", "🍔", "🍟", "🍕",
+  "🌭", "🌮", "🌯", "🥗", "🍝", "🍜", "🍲", "🍣",
+  "🍰", "🎂", "🍪", "🍩", "🍫", "🍬", "☕", "🍵",
+  "🧋", "🥤", "🍺", "🍻", "🥂", "🍷", "🍸", "🧃",
+  // Activity and travel.
+  "⚽", "🏀", "🏈", "⚾", "🎾", "🏐", "🏉", "🎱",
+  "🏓", "🏸", "🥅", "⛳", "🏹", "🎣", "🥊", "🛹",
+  "🚴", "🏃", "🧗", "🏊", "🤸", "🧘", "🎿", "⛷️",
+  "🏂", "🏋️", "🚗", "🚕", "🚌", "🚎", "🏎️", "🚓",
+  "🚑", "🚒", "✈️", "🚀", "🛸", "🚁", "⛵", "🚢",
+  "🚂", "🗺️", "🏔️", "🏕️", "🏖️", "🏝️", "🗼", "🗽",
+  // Objects and work.
+  "⌚", "📱", "💻", "⌨️", "🖥️", "🖨️", "🖲️", "💾",
+  "💿", "📷", "📹", "🎥", "📞", "☎️", "📺", "📻",
+  "⏰", "⌛", "🔋", "🔌", "💡", "🔦", "📔", "📚",
+  "📝", "✏️", "📌", "📎", "✂️", "🔑", "🔒", "🔓",
+  "🛠️", "⚙️", "🧰", "🧲", "⚖️", "🔧", "🔨", "🧪",
+  "💊", "💉", "🩺", "🧬", "🔬", "🔭", "📡", "🕯️",
 ]
 
 // Bundled client-side sticker artworks (simple PNGs; served via the upload
@@ -90,9 +156,29 @@ export function Conversation({
   const { items, loading, loadingOlder, hasMore, error, pinned } = useStore(messagesStore)
   const { map: presenceMap } = useStore(presenceStore)
   const { map: typingMap } = useStore(typingStore)
+  // Global (per-device) chat wallpaper: background paint plus, for snow and
+  // sakura, the particle overlay drawn behind the messages.
+  const wallpaperCss = wallpaperStyle(useStore(wallpaperStore))
   const { t } = useTranslation()
   const peer = chat.peer
-  const peerName = displayName(peer)
+  // Saved Messages has no peer, so the conversation title (or its localized
+  // equivalent) is the only name available.
+  const isSaved = chat.kind === "saved"
+  // Groups and channels have no peer, so their header opens the admin panel
+  // instead of a profile, and the composer is gated on what the server says the
+  // caller may do rather than on the chat kind alone.
+  const isGroup = chat.kind === "group" || chat.kind === "channel"
+  const isChannel = chat.kind === "channel"
+  const [infoOpen, setInfoOpen] = useState(false)
+  const [myPermissions, setMyPermissions] = useState<string[] | undefined>(undefined)
+  const [discussionsEnabled, setDiscussionsEnabled] = useState(true)
+  const canPost = myPermissions?.includes("can_post") ?? !isChannel
+  // can_comment is separate from can_post on purpose. A channel holds can_post at
+  // admin so it stays broadcast, but everyone may reply under a post — that is
+  // the entire reason a subscriber would be there. Reading the two from separate
+  // keys is what keeps the composer and the reply box from drifting together.
+  const canReply = myPermissions?.includes("can_comment") ?? false
+  const peerName = isSaved ? t("chats.savedMessages") : (chat.title ?? displayName(peer))
   const presence = peer ? presenceMap[peer.id] : undefined
   const peerTyping = peer ? typingMap[peer.id] === true : false
 
@@ -110,6 +196,16 @@ export function Conversation({
     cancel: () => void
   }>()
   const [uploadError, setUploadError] = useState<string>()
+  // Location has its own status rather than borrowing the upload banner. The two
+  // used to share one error slot, so a geolocation failure would surface as
+  // "Upload failed: Could not retrieve your location" against an upload that had
+  // actually succeeded.
+  const [locating, setLocating] = useState(false)
+  const [locationError, setLocationError] = useState<string>()
+  // getCurrentPosition can reply up to 10s later, by which point the user may
+  // have switched chats or closed the view. Bumping this token invalidates any
+  // in-flight reply so a stale fix cannot be posted into the wrong conversation.
+  const geoTokenRef = useRef(0)
   const [galleryIndex, setGalleryIndex] = useState<number>()
   const [dragOver, setDragOver] = useState(false)
   const typingTimerRef = useRef<number | undefined>(undefined)
@@ -152,6 +248,14 @@ export function Conversation({
     })
   }
 
+  // The panel loads on open rather than with the conversation, so opening a
+  // group does not pay for the member list, the invite links, and the join queue
+  // of a chat the user may never administer.
+  function openInfo(): void {
+    setInfoOpen(true)
+    void chatInfo.load(chat.id)
+  }
+
   function scheduleDraftSave(text: string): void {
     if (draftTimerRef.current) window.clearTimeout(draftTimerRef.current)
     draftTimerRef.current = window.setTimeout(() => {
@@ -173,6 +277,10 @@ export function Conversation({
     return () => {
       if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current)
       realtime.sendTyping(chat.id, false)
+      // Drop any in-flight location lookup: its callback would otherwise post a
+      // pin into whichever chat this view has since been reused for.
+      geoTokenRef.current++
+      setLocating(false)
       // Flush any un-sent draft so the chat list keeps the last keystrokes.
       if (draftTimerRef.current) {
         window.clearTimeout(draftTimerRef.current)
@@ -182,6 +290,37 @@ export function Conversation({
       }
     }
   }, [chat.id, user.id])
+
+  // A channel's composer is gated on the caller's effective permissions rather
+  // than on the kind alone: a member of a broadcast channel can read and reply
+  // but not post, and only the server knows which of those applies. The fetch
+  // races nothing — until it lands the composer stays hidden, so a member is
+  // never briefly offered a send the server will refuse.
+  //
+  // The channel's discussions switch comes back on the same request, so the
+  // reply affordance appears already-correct rather than flashing in and then
+  // vanishing for a member of a quiet channel.
+  useEffect(() => {
+    if (!isGroup) {
+      setMyPermissions(undefined)
+      return
+    }
+    let live = true
+    setMyPermissions(undefined)
+    void api
+      .getChatInfo(chat.id)
+      .then((info) => {
+        if (!live) return
+        setMyPermissions(info.myPermissions)
+        setDiscussionsEnabled(info.discussionsEnabled)
+      })
+      .catch(() => {
+        if (live) setMyPermissions([])
+      })
+    return () => {
+      live = false
+    }
+  }, [chat.id, isGroup])
 
   // Scroll to the newest message on open and whenever new content arrives
   // while the user is pinned to the bottom.
@@ -498,6 +637,7 @@ export function Conversation({
     const controller = new AbortController()
     setUploading({ name: file.name, percent: 0, stage: "upload", cancel: () => controller.abort() })
     setUploadError(undefined)
+    setLocationError(undefined)
     // The microphone path records/upload via uploadVoice; everything else from
     // the paperclip Media/File entry goes through the photo-or-file pipeline.
     if (file.type.startsWith("audio/")) {
@@ -548,12 +688,20 @@ export function Conversation({
 
   function shareLocation(): void {
     setAttachOpen(false)
+    setLocationError(undefined)
+    // Whichever action started most recently owns the banner, so starting a
+    // location lookup clears a stale upload error and vice versa.
+    setUploadError(undefined)
     if (!("geolocation" in navigator)) {
-      setUploadError(t("conv.locationUnavailable"))
+      setLocationError(t("conv.locationUnavailable"))
       return
     }
+    const token = ++geoTokenRef.current
+    setLocating(true)
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if (token !== geoTokenRef.current) return
+        setLocating(false)
         const clientMessageId = uuid()
         conversation.enqueueLocation(pos.coords.latitude, pos.coords.longitude, "", clientMessageId, user.id)
         if (!realtime.sendLocation(chat.id, clientMessageId, pos.coords.latitude, pos.coords.longitude, "")) {
@@ -561,7 +709,16 @@ export function Conversation({
         }
         stickRef.current = true
       },
-      () => setUploadError(t("conv.locationUnavailable")),
+      (err) => {
+        if (token !== geoTokenRef.current) return
+        setLocating(false)
+        // PERMISSION_DENIED, POSITION_UNAVAILABLE and TIMEOUT are distinct causes
+        // that all resolve to the same recovery step, so they share one message.
+        // The code is logged because once it lands in the banner nothing else
+        // tells them apart, and they need different fixes.
+        console.warn("[location] getCurrentPosition failed", err.code, err.message)
+        setLocationError(t("conv.locationUnavailable"))
+      },
       { enableHighAccuracy: true, timeout: 10_000 },
     )
   }
@@ -759,12 +916,24 @@ export function Conversation({
       ? presence.online
         ? t("common.online")
         : fmtLastSeen(presence.lastSeenAt)
-      : peerName
+      : isSaved
+        ? t("chats.savedHint")
+        : peerName
+
+  // A reply is an ordinary message in its channel's stream, so it arrives here
+  // interleaved with the posts. It is shown under the post it belongs to, not as
+  // a post of its own, so the timeline is filtered before anything else indexes
+  // into it — otherwise the unread divider could land on a row that is not
+  // rendered and scroll to the wrong place.
+  //
+  // Only channels can have replies, so this is unconditional: a group or direct
+  // chat never sets thread_root_id and nothing is filtered.
+  const timeline = useMemo(() => items.filter((i) => !i.msg.threadRootId), [items])
 
   // First message newer than the pre-open read boundary — the unread divider
   // sits directly above it.
-  const unreadIndex = items.findIndex((i) => i.msg.seq > 0n && i.msg.seq > unreadBoundary)
-  const rows = buildRows(items, unreadIndex)
+  const unreadIndex = timeline.findIndex((i) => i.msg.seq > 0n && i.msg.seq > unreadBoundary)
+  const rows = buildRows(timeline, unreadIndex)
   const rowsRef = useRef(rows)
   rowsRef.current = rows
 
@@ -842,10 +1011,10 @@ export function Conversation({
           <I.BackIcon />
         </button>
         <button
-          onClick={() => peer && onOpenProfile(peer)}
+          onClick={() => (isGroup ? openInfo() : peer && onOpenProfile(peer))}
           className="flex min-w-0 items-center gap-3 rounded-lg p-1 text-left transition hover:bg-elevated/60"
-          disabled={!peer}
-          aria-label={t("conv.viewProfile", { name: peerName })}
+          disabled={!isGroup && !peer}
+          aria-label={isGroup ? t("group.settings") : t("conv.viewProfile", { name: peerName })}
         >
           <Avatar name={peerName} online={presence?.online} size="sm" />
           <div className="min-w-0">
@@ -855,14 +1024,35 @@ export function Conversation({
             </div>
           </div>
         </button>
+        {isGroup && (
+          <button
+            onClick={() => openInfo()}
+            className="ml-auto rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
+            aria-label={t("group.settings")}
+          >
+            <I.GearIcon />
+          </button>
+        )}
       </header>
 
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="flex-1 overflow-y-auto px-4 py-4"
+        className="relative flex-1 overflow-y-auto px-4 py-4"
         data-conversation-scroll
+        style={{
+          ...wallpaperCss,
+          ...(wallpaperCss.backgroundImage
+            ? { backgroundSize: "cover", backgroundPosition: "center", backgroundRepeat: "no-repeat" }
+            : {}),
+        }}
       >
+        {wallpaperCss.effect && (
+          <div className="pointer-events-none absolute inset-0 z-0" aria-hidden="true">
+            <FallingEffect kind={wallpaperCss.effect} />
+          </div>
+        )}
+        <div className="relative z-10">
         {loading && items.length === 0 && (
           <p className="py-8 text-center text-sm text-muted">{t("conv.loading")}</p>
         )}
@@ -923,6 +1113,7 @@ export function Conversation({
                 ref={virtualizer.measureElement}
                 className="absolute left-0 top-0 w-full"
                 style={{ transform: `translateY(${vi.start}px)` }}
+                id={isChannel ? `post-${row.view.msg.id}` : undefined}
               >
                 <Bubble
                   view={row.view}
@@ -946,14 +1137,25 @@ export function Conversation({
                   onVotePoll={onVotePoll}
                   onClosePoll={onClosePoll}
                 />
+                {isChannel && !row.view.msg.deletedAt && (
+                  <ChannelPostFooter
+                    chatId={chat.id}
+                    post={row.view.msg}
+                    canReply={canReply}
+                    discussionsEnabled={discussionsEnabled}
+                    onDiscussionsDisabled={() => setDiscussionsEnabled(false)}
+                  />
+                )}
               </li>
             )
           })}
         </ul>
+        </div>
       </div>
 
+      {canPost && (
       <footer className="border-t border-border px-4 py-3">
-        {(uploading || uploadError) && (
+        {(uploading || uploadError || locating || locationError) && (
           <div className="mb-2 flex items-center gap-2 rounded-xl bg-panel px-3 py-1.5 text-xs">
             {uploading ? (
               <>
@@ -978,6 +1180,10 @@ export function Conversation({
                   </button>
                 )}
               </>
+            ) : locationError ? (
+              <span className="shrink-0 text-danger">{locationError}</span>
+            ) : locating ? (
+              <span className="shrink-0 animate-pulse text-muted">{t("conv.locating")}</span>
             ) : (
               <span className="shrink-0 text-danger">
                 {t("conv.uploadFailed", { error: uploadError })}
@@ -1037,7 +1243,7 @@ export function Conversation({
           <div className="relative">
             <button
               onClick={() => setAttachOpen((o) => !o)}
-              disabled={!!uploading}
+              disabled={!!uploading || locating}
               className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
               aria-label={t("conv.attach")}
               aria-expanded={attachOpen}
@@ -1102,7 +1308,7 @@ export function Conversation({
           <div className="relative">
             <button
               onClick={() => setPickerOpen((o) => !o)}
-              disabled={!!uploading}
+              disabled={!!uploading || locating}
               className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
               aria-label={t("conv.emojiTab")}
               aria-expanded={pickerOpen}
@@ -1257,6 +1463,17 @@ export function Conversation({
           </button>
         </div>
       </footer>
+      )}
+
+      {!canPost && (
+        <footer className="border-t border-border px-4 py-3 text-center text-xs text-muted">
+          {/* A channel subscriber can read and comment but not post. Saying so is
+              better than an empty box that silently refuses every send. */}
+          {t("group.cannotPost")}
+        </footer>
+      )}
+
+      {infoOpen && isGroup && <GroupInfoDialog onClose={() => setInfoOpen(false)} />}
 
       {contactShareOpen && (
         <ContactShareModal

@@ -3,6 +3,7 @@ package wsgateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"morse/server/internal/messages"
@@ -56,7 +57,15 @@ func (g *Gateway) handleSyncQuery(c *Client, reqID string, q *rpc.SyncQuery) {
 	for k, v := range q.GetLastSeqs() {
 		cursors[k] = v
 	}
-	gaps, err := g.sync.Gaps(c.ctx, c.chatIDs, cursors)
+	// Live membership, not the snapshot: Gaps intersects the entitlement set
+	// with the client's cursors, and a snapshot that still listed a
+	// conversation the user has left would disclose that thread's watermark.
+	membership, err := g.db.ChatIDsForUser(c.ctx, c.userID)
+	if err != nil {
+		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_INTERNAL, "sync unavailable")
+		return
+	}
+	gaps, err := g.sync.Gaps(c.ctx, membership, cursors)
 	if err != nil {
 		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_INTERNAL, "sync unavailable")
 		return
@@ -323,7 +332,16 @@ func (g *Gateway) handleDelivered(c *Client, req *rpc.DeliveredUpTo) {
 }
 
 func (g *Gateway) handleTyping(c *Client, req *rpc.Typing) {
-	if _, ok := c.chatIDs[req.GetConversationId()]; !ok {
+	// Live check: the typing service has no database handle of its own, so the
+	// snapshot guard below is the only thing standing between a stale socket
+	// and a departed member injecting typing indicators into the thread.
+	if !g.requireMember(c.ctx, c.userID, req.GetConversationId()) {
+		return
+	}
+	g.mu.RLock()
+	entitled := c.hasChat(req.GetConversationId())
+	g.mu.RUnlock()
+	if !entitled {
 		return
 	}
 	if req.GetIsTyping() && req.UserId != c.userID {
@@ -402,6 +420,22 @@ func (g *Gateway) sendMessageError(c *Client, reqID string, err error) {
 		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "invalid message")
 	case errors.Is(err, messages.ErrNotFound):
 		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_NOT_FOUND, "message not found")
+	case errors.Is(err, messages.ErrSlowMode):
+		// Rate-limited rather than forbidden: the message was well-formed and the
+		// sender is allowed to post, just not yet. The remaining wait is in the
+		// message so the client can schedule a retry instead of surfacing a
+		// generic failure on a bubble the user can see is legitimate.
+		var sm *messages.SlowModeError
+		retry := 0
+		if errors.As(err, &sm) {
+			retry = int(sm.RetryAfter.Round(time.Second) / time.Second)
+		}
+		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_RATE_LIMITED,
+			fmt.Sprintf("slow mode: retry in %ds", retry))
+	case errors.Is(err, messages.ErrForbidden):
+		// Distinct from not-found: the client is a member and needs to know the
+		// difference, so it can disable the composer instead of retrying.
+		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_FORBIDDEN, "not permitted in this chat")
 	case errors.Is(err, messages.ErrNotOwned):
 		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_FORBIDDEN, "not your message")
 	default:

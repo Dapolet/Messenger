@@ -2,11 +2,11 @@ import { app, BrowserWindow } from "electron"
 import { join, resolve } from "node:path"
 import { registerIpc } from "./ipc"
 import { registerPermissions } from "./permissions"
+import { DEEP_LINK_SCHEMES, parseDeepLink } from "./deeplink"
 import { registerAppProtocol, registerAppSchemePrivileges } from "./protocol"
 import { createTray } from "./tray"
 import { attachShortcuts } from "./shortcuts"
 import { initUpdater } from "./updater"
-import type { DeepLinkPayload } from "../preload/api"
 
 // Must run before the app is ready so `app://` is a privileged (secure,
 // standard) scheme by the time any window loads.
@@ -29,15 +29,6 @@ function focusMainWindow(): void {
   win.focus()
 }
 
-/** morse://chat/<id> → an open-chat target; anything else just focuses. */
-function parseDeepLink(url: string): DeepLinkPayload {
-  const payload: DeepLinkPayload = { url }
-  if (!url.startsWith("morse://")) return payload
-  const parts = url.slice("morse://".length).split("/").filter(Boolean)
-  if (parts[0]?.toLowerCase() === "chat" && parts[1]) payload.chatId = parts[1]
-  return payload
-}
-
 function handleDeepLink(url: string): void {
   const payload = parseDeepLink(url)
   sendToWindow("morse:deep-link", payload)
@@ -48,7 +39,7 @@ function createWindow(): void {
   win = new BrowserWindow({
     width: 1200,
     height: 800,
-    title: "Morse",
+    title: "Bloom",
     webPreferences: {
       preload: join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
@@ -72,17 +63,23 @@ function createWindow(): void {
   }
 }
 
-// ---- morse:// deep links + single instance (register before ready) --------
+// ---- bloom:// deep links + single instance (register before ready) --------
 // macOS delivers protocol opens through "open-url"; Windows/Linux re-invoke
 // the binary with the URL in argv, which the single-instance lock funnels to
-// the running instance's second-instance handler.
+// the running instance's second-instance handler. Every scheme in
+// DEEP_LINK_SCHEMES is registered, not just the current one, so invite links
+// shared under the old name still resolve to this app.
 if (process.defaultApp) {
   const entry = process.argv[1]
   if (entry) {
-    app.setAsDefaultProtocolClient("morse", process.execPath, [resolve(entry)])
+    for (const scheme of DEEP_LINK_SCHEMES) {
+      app.setAsDefaultProtocolClient(scheme, process.execPath, [resolve(entry)])
+    }
   }
 } else {
-  app.setAsDefaultProtocolClient("morse")
+  for (const scheme of DEEP_LINK_SCHEMES) {
+    app.setAsDefaultProtocolClient(scheme)
+  }
 }
 
 const gotLock = app.requestSingleInstanceLock()
@@ -91,7 +88,7 @@ if (!gotLock) {
 } else {
   app.on("second-instance", (_event, argv) => {
     focusMainWindow()
-    const url = argv.find((arg) => arg.startsWith("morse://"))
+    const url = argv.find((arg) => DEEP_LINK_SCHEMES.some((s) => arg.startsWith(`${s}://`)))
     if (url) handleDeepLink(url)
   })
   app.on("open-url", (event, url) => {

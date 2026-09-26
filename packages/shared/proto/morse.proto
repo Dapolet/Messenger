@@ -76,6 +76,10 @@ message ServerEnvelope {
     // or reordered). Payload is intentionally empty: clients refetch
     // GET /v1/folders for the authoritative state.
     FoldersUpdated folders_updated = 18;
+    // The user's chat list changed (e.g. Saved Messages was created on another
+    // device). Payload is intentionally empty: clients refetch GET /v1/chats
+    // for the authoritative state.
+    ChatsUpdated chats_updated = 19;
   }
 }
 
@@ -257,6 +261,11 @@ message MessagePinned {
 // payload: the client refetches GET /v1/folders to rebuild its list.
 message FoldersUpdated {}
 
+// Server → client notice that the user's chat list changed (a chat was created
+// or removed) on another device or via REST. Carry no payload: the client
+// refetches GET /v1/chats to rebuild its list.
+message ChatsUpdated {}
+
 // One emoji summary on a message: how many users reacted and — where the
 // server knows the observer — whether that observer is one of them.
 message Reaction {
@@ -339,6 +348,21 @@ message Message {
   // Set when the message is the conversation's pinned message.
   optional uint64 pinned_at = 14;
   optional string pinned_by = 15;
+  // Channel posts only. How many distinct users have recorded a view. Dedup is
+  // per (post, viewer), so a client that retries its view beacon cannot inflate
+  // the counter. Always 0 in a group, direct, or saved chat.
+  uint32 view_count = 16;
+  reserved 17;  // was thread_conversation_id, a discussion's own conversation id
+  // Channel posts only. Live replies under this post, counted at read time from
+  // the channel's messages rather than denormalized, so it cannot drift. 0 when
+  // nobody has replied.
+  uint32 comment_count = 18;
+  // Set when this message is a reply under a channel post, naming that post's
+  // id. Replies are ordinary messages in the channel's own stream; this is the
+  // only thing that makes one a reply. Empty for every non-reply message.
+  //
+  // Never set on a reply to a reply: a discussion is exactly one level deep.
+  string thread_root_id = 19;
 }
 
 // Pointer to the original message a forwarded copy was taken from.
