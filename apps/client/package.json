@@ -40,7 +40,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "electron": "^33.2.0",
-    "electron-builder": "^24.13.3",
+    "electron-builder": "^26.17.0",
     "electron-vite": "^2.3.0",
     "fake-indexeddb": "^6.2.5",
     "jsdom": "^25.0.1",
@@ -52,11 +52,18 @@
   "build": {
     "appId": "com.bloom.messenger",
     "productName": "Bloom",
+    "executableName": "Bloom",
     "directories": {
       "output": "out-dist"
     },
     "files": [
       "out/**"
+    ],
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/Dapolet/Messenger/releases/latest/download"
+      }
     ],
     "protocols": [
       {
@@ -84,6 +91,9 @@
       "target": [
         "nsis"
       ]
+    },
+    "nsis": {
+      "artifactName": "${productName}-${version}-Setup.${ext}"
     },
     "linux": {
       "icon": "build/icon.png",

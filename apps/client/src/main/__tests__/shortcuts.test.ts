@@ -60,6 +60,12 @@ function fakeWindow(): {
 let platform: string
 beforeEach(() => {
   platform = process.platform
+  // The cases below are written in ⌘ terms, which only work out on a Mac, so
+  // the suite pins the platform rather than inheriting the runner's. Without
+  // this the whole file passes on a laptop and fails on Linux CI, where
+  // shortcuts.ts reads input.control instead of input.meta. The platform cases
+  // further down override this with asPlatform().
+  asPlatform("darwin")
 })
 afterEach(() => {
   Object.defineProperty(process, "platform", { value: platform, configurable: true })

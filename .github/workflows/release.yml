@@ -1,0 +1,258 @@
+name: Release
+
+# A v* tag is the single source of truth for the version: the tag supplies
+# apps/client's version for this build and becomes the GitHub Release the
+# auto-update feed points at.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Never cancel a release halfway: a partially uploaded set of installers is
+  # worse than a slow one, and the updater would see a version with no payload.
+  cancel-in-progress: false
+
+# The Windows runner's default shell is PowerShell, and PowerShell cannot run
+# the bash the steps below are written in. Pinning bash everywhere keeps one
+# script per step instead of one per platform; Git Bash ships on the image.
+defaults:
+  run:
+    shell: bash
+
+env:
+  NODE_VERSION: "24"
+  # The macOS leg builds unsigned. Without this, electron-builder goes looking
+  # for an identity on the runner, and a machine that happens to have one would
+  # produce an artifact nobody can reproduce. Note that CSC_LINK must stay unset
+  # rather than empty: v26 reads an empty value as a path to a certificate and
+  # fails with "not a file". Adding CSC_LINK + CSC_KEY_PASSWORD as repo secrets
+  # switches signing on without touching this file.
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # One macOS leg, not two. electron-updater's channel file for darwin is
+          # a flat "latest-mac.yml" (Provider.getChannelFilePrefix has no arch
+          # suffix, unlike linux), so separate arm64 and x64 builds would
+          # overwrite each other's metadata and hand one architecture the other
+          # architecture's build. A universal binary is the shape this feed
+          # actually supports.
+          - name: macOS (universal)
+            os: macos-26
+            args: --universal
+          - name: Windows (x64)
+            os: windows-latest
+            args: ""
+          - name: Linux (x64)
+            os: ubuntu-latest
+            args: ""
+    env:
+      # Every leg pulls a ~100 MB Electron build, and the defaults live in
+      # per-OS directories that are awkward to cache. Pointing them at one
+      # workspace path makes a single cache entry work on all three runners.
+      ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+    steps:
+      - uses: actions/checkout@v7
+
+      # No pnpm version here on purpose: the action reads the `packageManager`
+      # pin (pnpm@12.5.1) out of the root package.json, so the two cannot drift.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            .cache/electron
+            .cache/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # electron-builder takes the target list from build.mac/win/linux in
+      # apps/client/package.json, the architecture from the host, and the extra
+      # args from the matrix row, so nothing needs restating per leg.
+      - name: Set version from tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          echo "Building Bloom $version"
+          cd apps/client
+          current=$(node -p "require('./package.json').version")
+          if [ "$version" != "$current" ]; then
+            echo "::notice::apps/client/package.json says $current; the tag wins for this build"
+          fi
+          npm pkg set version="$version"
+
+      - name: Build (main, preload, renderer)
+        run: pnpm --filter @bloom/client build
+
+      # --publish never keeps electron-builder from writing to a release itself;
+      # the metadata it emits (latest*.yml) is uploaded with the artifacts below.
+      # That metadata matters as much as the installers: it is what a shipped
+      # app fetches to discover a newer version exists.
+      - name: Package
+        run: pnpm --filter @bloom/client exec electron-builder --publish never ${{ matrix.args }}
+        env:
+          GH_TOKEN: ""
+
+      - name: List artifacts
+        run: ls -la apps/client/out-dist
+
+      # No merge-multiple: each leg lands in its own directory so the collect
+      # step below can detect a name collision instead of silently losing an asset.
+      # download-artifact v8 stopped force-unzipping and decides by Content-Type,
+      # which is what upload-artifact v7 is built to pair with; the collect step
+      # globs for files, so a layout change here fails the metadata gate below
+      # rather than publishing an empty release.
+      # Only the release files, not the unpacked app directories electron-builder
+      # leaves behind: uploading out-dist whole shipped ~920 MB per leg for a
+      # ~365 MB release. builder-debug.yml is named by every leg and is not a
+      # release asset, so a *.yml glob would have all three legs collide on it.
+      # The remaining *.yml is whatever updater metadata electron-builder wrote,
+      # which is named after the tag's release channel and so is not known here.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bloom-${{ matrix.name }}
+          path: |
+            apps/client/out-dist/*.dmg
+            apps/client/out-dist/*.zip
+            apps/client/out-dist/*.exe
+            apps/client/out-dist/*.AppImage
+            apps/client/out-dist/*.blockmap
+            apps/client/out-dist/*.yml
+            !apps/client/out-dist/builder-debug.yml
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      # gh resolves the target repo from the git remote, and --generate-notes
+      # diffs commits, so this job needs a checkout even though it compiles
+      # nothing. Full history so the notes cover the tag, not just its last commit.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+
+      # Blockmaps ride along: they are small, and without them electron-updater
+      # falls back to a full download on every release.
+      - name: Collect assets
+        run: |
+          mkdir -p assets
+          for dir in dist/*/; do
+            for file in "$dir"*; do
+              [ -f "$file" ] || continue
+              name=$(basename "$file")
+              if [ -e "assets/$name" ]; then
+                echo "::error::two build legs produced the same asset name: $name"
+                exit 1
+              fi
+              cp "$file" assets/
+            done
+          done
+          ls -la assets
+
+      # A release with installers but no metadata ships users an app that can
+      # never see the next version, so this is checked rather than trusted.
+      - name: Verify update metadata
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          # electron-builder names updater metadata after the release channel: the
+          # first prerelease identifier, else "latest". A v0.1.0-rc.1 tag writes
+          # rc-mac.yml, and electron-updater's getChannelFilePrefix has a client
+          # on that version ask for exactly that name, so the gate has to check
+          # the channel this tag built rather than assume a stable one.
+          if [[ "$version" == *-* ]]; then
+            channel="${version#*-}"
+            channel="${channel%%.*}"
+          else
+            channel="latest"
+          fi
+          echo "version=$version channel=$channel"
+          missing=0
+          for want in "$channel-mac.yml" "$channel.yml" "$channel-linux.yml"; do
+            if [ ! -f "assets/$want" ]; then
+              echo "::error::missing update metadata: $want (version $version, channel $channel)"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(ls -1 assets | wc -l | tr -d ' ')
+          echo "::notice::$count assets ready to publish"
+
+      # GitHub rewrites spaces in asset filenames to dots on upload. The
+      # updater metadata keeps the name electron-builder wrote, so a spaced
+      # asset publishes successfully and then 404s on every update check -
+      # exactly what "Bloom Setup <v>.exe" did. A whitespace-free name is one
+      # GitHub cannot rewrite, so reject them here rather than ship them.
+      - name: Reject asset names GitHub would rewrite
+        run: |
+          bad=0
+          for file in assets/*; do
+            name=$(basename "$file")
+            case "$name" in
+              *[[:space:]]*)
+                echo "::error::asset name has whitespace, GitHub would rename it: $name"
+                bad=1
+                ;;
+            esac
+          done
+          if [ "$bad" -ne 0 ]; then
+            exit 1
+          fi
+
+      # `gh` ships with the runner image, so this needs no third-party action.
+      # Re-running a tag replaces assets in place instead of failing.
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" assets/* --clobber
+          else
+            gh release create "$TAG" assets/* \
+              --verify-tag \
+              --title "Bloom $TAG" \
+              --generate-notes
+          fi
+
+      - name: Summarise
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo "### Release ${{ github.ref_name }}"
+            echo
+            echo '```'
+            gh release view "${{ github.ref_name }}" --json assets \
+              --jq '.assets[] | "\(.name)  \(.size) bytes"'
+            echo '```'
+            echo
+            echo "Auto-update feed: https://github.com/${{ github.repository }}/releases/latest/download"
+          } >> "$GITHUB_STEP_SUMMARY"

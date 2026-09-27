@@ -53,6 +53,8 @@ export function msgExcerpt(msg: Message): string {
   if (poll) return poll.question ? collapse(poll.question) : i18n.t("helper.poll")
   const content = msg.content
   switch (content?.type.case) {
+    case "video":
+      return i18n.t("helper.videoMessage")
     case "voice":
       return i18n.t("helper.voiceMessage")
     case "sticker":

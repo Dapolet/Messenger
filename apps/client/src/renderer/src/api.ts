@@ -571,6 +571,35 @@ export async function chatSearch(
 }
 
 /**
+ * Global full-text search across every conversation the caller belongs to,
+ * newest first. `kind` narrows to a stored row kind ("" = any) and matches the
+ * server's accepted set exactly, so an unsupported value fails loudly rather
+ * than silently returning nothing.
+ *
+ * Pagination is an opaque (beforeTs, beforeId) cursor taken from the last hit,
+ * because global results are ordered by (created_at, id) rather than by the
+ * per-chat seq that chatSearch pages on.
+ */
+export async function globalSearch(
+  query: string,
+  kind = "",
+  beforeTs = 0n,
+  beforeId = "",
+  limit = 50,
+): Promise<MessageShape[]> {
+  const params = new URLSearchParams({ q: query, limit: String(limit) })
+  if (kind) params.set("kind", kind)
+  if (beforeTs > 0n) {
+    params.set("before_ts", beforeTs.toString())
+    if (beforeId) params.set("before_id", beforeId)
+  }
+  const raw = await request<{ messages: { [k: string]: unknown }[] }>(`/v1/search/messages?${params}`, {
+    auth: true,
+  })
+  return raw.messages.map((m) => fromJson(MessageSchema, m as never))
+}
+
+/**
  * Persists the caller's draft for a conversation. Sending an empty string
  * clears it on the server (kept in sync with the chat-list DTO).
  */

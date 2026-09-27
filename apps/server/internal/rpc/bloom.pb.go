@@ -41,21 +41,25 @@ const (
 	MessageKind_MESSAGE_KIND_CONTACT  MessageKind = 7
 	MessageKind_MESSAGE_KIND_POLL     MessageKind = 8
 	MessageKind_MESSAGE_KIND_SERVICE  MessageKind = 9
+	// Appended rather than slotted into the gap at 5 (GIF, never implemented):
+	// wire values are already sent, so a new kind takes the next free number.
+	MessageKind_MESSAGE_KIND_VIDEO MessageKind = 10
 )
 
 // Enum value maps for MessageKind.
 var (
 	MessageKind_name = map[int32]string{
-		0: "MESSAGE_KIND_TEXT",
-		1: "MESSAGE_KIND_MEDIA",
-		2: "MESSAGE_KIND_FILE",
-		3: "MESSAGE_KIND_VOICE",
-		4: "MESSAGE_KIND_STICKER",
-		5: "MESSAGE_KIND_GIF",
-		6: "MESSAGE_KIND_LOCATION",
-		7: "MESSAGE_KIND_CONTACT",
-		8: "MESSAGE_KIND_POLL",
-		9: "MESSAGE_KIND_SERVICE",
+		0:  "MESSAGE_KIND_TEXT",
+		1:  "MESSAGE_KIND_MEDIA",
+		2:  "MESSAGE_KIND_FILE",
+		3:  "MESSAGE_KIND_VOICE",
+		4:  "MESSAGE_KIND_STICKER",
+		5:  "MESSAGE_KIND_GIF",
+		6:  "MESSAGE_KIND_LOCATION",
+		7:  "MESSAGE_KIND_CONTACT",
+		8:  "MESSAGE_KIND_POLL",
+		9:  "MESSAGE_KIND_SERVICE",
+		10: "MESSAGE_KIND_VIDEO",
 	}
 	MessageKind_value = map[string]int32{
 		"MESSAGE_KIND_TEXT":     0,
@@ -68,6 +72,7 @@ var (
 		"MESSAGE_KIND_CONTACT":  7,
 		"MESSAGE_KIND_POLL":     8,
 		"MESSAGE_KIND_SERVICE":  9,
+		"MESSAGE_KIND_VIDEO":    10,
 	}
 )
 
@@ -3325,6 +3330,7 @@ type MessageContent struct {
 	//	*MessageContent_Location
 	//	*MessageContent_Contact
 	//	*MessageContent_Poll
+	//	*MessageContent_Video
 	Type          isMessageContent_Type `protobuf_oneof:"type"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3430,6 +3436,15 @@ func (x *MessageContent) GetPoll() *PollContent {
 	return nil
 }
 
+func (x *MessageContent) GetVideo() *VideoContent {
+	if x != nil {
+		if x, ok := x.Type.(*MessageContent_Video); ok {
+			return x.Video
+		}
+	}
+	return nil
+}
+
 type isMessageContent_Type interface {
 	isMessageContent_Type()
 }
@@ -3462,6 +3477,10 @@ type MessageContent_Poll struct {
 	Poll *PollContent `protobuf:"bytes,7,opt,name=poll,proto3,oneof"`
 }
 
+type MessageContent_Video struct {
+	Video *VideoContent `protobuf:"bytes,8,opt,name=video,proto3,oneof"`
+}
+
 func (*MessageContent_Text) isMessageContent_Type() {}
 
 func (*MessageContent_Media) isMessageContent_Type() {}
@@ -3475,6 +3494,8 @@ func (*MessageContent_Location) isMessageContent_Type() {}
 func (*MessageContent_Contact) isMessageContent_Type() {}
 
 func (*MessageContent_Poll) isMessageContent_Type() {}
+
+func (*MessageContent_Video) isMessageContent_Type() {}
 
 // A voice message: an audio recording sent via the composer's mic. Rendered
 // as a playable clip with the sender-recorded duration.
@@ -3530,6 +3551,62 @@ func (x *VoiceContent) GetDurationMs() uint32 {
 	return 0
 }
 
+// A short video recorded in the composer ("round video"): vertical footage
+// rendered in a circle, capped server-side at maxVideoDurationMs. Carries its
+// own duration because unlike MediaContent there is no caption to anchor the
+// length, and the cap has to be enforceable rather than client-only.
+type VideoContent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	File          *File                  `protobuf:"bytes,1,opt,name=file,proto3" json:"file,omitempty"`
+	DurationMs    uint32                 `protobuf:"varint,2,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VideoContent) Reset() {
+	*x = VideoContent{}
+	mi := &file_bloom_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VideoContent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VideoContent) ProtoMessage() {}
+
+func (x *VideoContent) ProtoReflect() protoreflect.Message {
+	mi := &file_bloom_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VideoContent.ProtoReflect.Descriptor instead.
+func (*VideoContent) Descriptor() ([]byte, []int) {
+	return file_bloom_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *VideoContent) GetFile() *File {
+	if x != nil {
+		return x.File
+	}
+	return nil
+}
+
+func (x *VideoContent) GetDurationMs() uint32 {
+	if x != nil {
+		return x.DurationMs
+	}
+	return 0
+}
+
 // A pre-made graphic sent from the sticker picker. Clients render the file
 // full-size; emoji is informational (the sticker it depicts).
 type StickerContent struct {
@@ -3542,7 +3619,7 @@ type StickerContent struct {
 
 func (x *StickerContent) Reset() {
 	*x = StickerContent{}
-	mi := &file_bloom_proto_msgTypes[42]
+	mi := &file_bloom_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3554,7 +3631,7 @@ func (x *StickerContent) String() string {
 func (*StickerContent) ProtoMessage() {}
 
 func (x *StickerContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[42]
+	mi := &file_bloom_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3567,7 +3644,7 @@ func (x *StickerContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StickerContent.ProtoReflect.Descriptor instead.
 func (*StickerContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{42}
+	return file_bloom_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *StickerContent) GetFile() *File {
@@ -3597,7 +3674,7 @@ type LocationContent struct {
 
 func (x *LocationContent) Reset() {
 	*x = LocationContent{}
-	mi := &file_bloom_proto_msgTypes[43]
+	mi := &file_bloom_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3609,7 +3686,7 @@ func (x *LocationContent) String() string {
 func (*LocationContent) ProtoMessage() {}
 
 func (x *LocationContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[43]
+	mi := &file_bloom_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3622,7 +3699,7 @@ func (x *LocationContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocationContent.ProtoReflect.Descriptor instead.
 func (*LocationContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{43}
+	return file_bloom_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *LocationContent) GetLatitude() float64 {
@@ -3658,7 +3735,7 @@ type ContactContent struct {
 
 func (x *ContactContent) Reset() {
 	*x = ContactContent{}
-	mi := &file_bloom_proto_msgTypes[44]
+	mi := &file_bloom_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3670,7 +3747,7 @@ func (x *ContactContent) String() string {
 func (*ContactContent) ProtoMessage() {}
 
 func (x *ContactContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[44]
+	mi := &file_bloom_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3683,7 +3760,7 @@ func (x *ContactContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContactContent.ProtoReflect.Descriptor instead.
 func (*ContactContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{44}
+	return file_bloom_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ContactContent) GetUserId() string {
@@ -3704,7 +3781,7 @@ type PollContent struct {
 
 func (x *PollContent) Reset() {
 	*x = PollContent{}
-	mi := &file_bloom_proto_msgTypes[45]
+	mi := &file_bloom_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3716,7 +3793,7 @@ func (x *PollContent) String() string {
 func (*PollContent) ProtoMessage() {}
 
 func (x *PollContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[45]
+	mi := &file_bloom_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3729,7 +3806,7 @@ func (x *PollContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollContent.ProtoReflect.Descriptor instead.
 func (*PollContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{45}
+	return file_bloom_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *PollContent) GetPoll() *Poll {
@@ -3755,7 +3832,7 @@ type Poll struct {
 
 func (x *Poll) Reset() {
 	*x = Poll{}
-	mi := &file_bloom_proto_msgTypes[46]
+	mi := &file_bloom_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3767,7 +3844,7 @@ func (x *Poll) String() string {
 func (*Poll) ProtoMessage() {}
 
 func (x *Poll) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[46]
+	mi := &file_bloom_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3780,7 +3857,7 @@ func (x *Poll) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Poll.ProtoReflect.Descriptor instead.
 func (*Poll) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{46}
+	return file_bloom_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *Poll) GetQuestion() string {
@@ -3835,7 +3912,7 @@ type PollOption struct {
 
 func (x *PollOption) Reset() {
 	*x = PollOption{}
-	mi := &file_bloom_proto_msgTypes[47]
+	mi := &file_bloom_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3847,7 +3924,7 @@ func (x *PollOption) String() string {
 func (*PollOption) ProtoMessage() {}
 
 func (x *PollOption) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[47]
+	mi := &file_bloom_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3860,7 +3937,7 @@ func (x *PollOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollOption.ProtoReflect.Descriptor instead.
 func (*PollOption) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{47}
+	return file_bloom_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *PollOption) GetText() string {
@@ -3908,7 +3985,7 @@ type TextContent struct {
 
 func (x *TextContent) Reset() {
 	*x = TextContent{}
-	mi := &file_bloom_proto_msgTypes[48]
+	mi := &file_bloom_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3920,7 +3997,7 @@ func (x *TextContent) String() string {
 func (*TextContent) ProtoMessage() {}
 
 func (x *TextContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[48]
+	mi := &file_bloom_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3933,7 +4010,7 @@ func (x *TextContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextContent.ProtoReflect.Descriptor instead.
 func (*TextContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{48}
+	return file_bloom_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *TextContent) GetText() string {
@@ -3963,7 +4040,7 @@ type TextEntity struct {
 
 func (x *TextEntity) Reset() {
 	*x = TextEntity{}
-	mi := &file_bloom_proto_msgTypes[49]
+	mi := &file_bloom_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3975,7 +4052,7 @@ func (x *TextEntity) String() string {
 func (*TextEntity) ProtoMessage() {}
 
 func (x *TextEntity) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[49]
+	mi := &file_bloom_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3988,7 +4065,7 @@ func (x *TextEntity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextEntity.ProtoReflect.Descriptor instead.
 func (*TextEntity) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{49}
+	return file_bloom_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *TextEntity) GetType() EntityType {
@@ -4274,7 +4351,7 @@ const file_bloom_proto_rawDesc = "" +
 	"\x12_thumbnail_file_id\"L\n" +
 	"\fMediaContent\x12\"\n" +
 	"\x04file\x18\x01 \x01(\v2\x0e.bloom.v1.FileR\x04file\x12\x18\n" +
-	"\acaption\x18\x02 \x01(\tR\acaption\"\xf7\x02\n" +
+	"\acaption\x18\x02 \x01(\tR\acaption\"\xa7\x03\n" +
 	"\x0eMessageContent\x12+\n" +
 	"\x04text\x18\x01 \x01(\v2\x15.bloom.v1.TextContentH\x00R\x04text\x12.\n" +
 	"\x05media\x18\x02 \x01(\v2\x16.bloom.v1.MediaContentH\x00R\x05media\x12.\n" +
@@ -4282,9 +4359,14 @@ const file_bloom_proto_rawDesc = "" +
 	"\asticker\x18\x04 \x01(\v2\x18.bloom.v1.StickerContentH\x00R\asticker\x127\n" +
 	"\blocation\x18\x05 \x01(\v2\x19.bloom.v1.LocationContentH\x00R\blocation\x124\n" +
 	"\acontact\x18\x06 \x01(\v2\x18.bloom.v1.ContactContentH\x00R\acontact\x12+\n" +
-	"\x04poll\x18\a \x01(\v2\x15.bloom.v1.PollContentH\x00R\x04pollB\x06\n" +
+	"\x04poll\x18\a \x01(\v2\x15.bloom.v1.PollContentH\x00R\x04poll\x12.\n" +
+	"\x05video\x18\b \x01(\v2\x16.bloom.v1.VideoContentH\x00R\x05videoB\x06\n" +
 	"\x04type\"S\n" +
 	"\fVoiceContent\x12\"\n" +
+	"\x04file\x18\x01 \x01(\v2\x0e.bloom.v1.FileR\x04file\x12\x1f\n" +
+	"\vduration_ms\x18\x02 \x01(\rR\n" +
+	"durationMs\"S\n" +
+	"\fVideoContent\x12\"\n" +
 	"\x04file\x18\x01 \x01(\v2\x0e.bloom.v1.FileR\x04file\x12\x1f\n" +
 	"\vduration_ms\x18\x02 \x01(\rR\n" +
 	"durationMs\"J\n" +
@@ -4323,7 +4405,7 @@ const file_bloom_proto_rawDesc = "" +
 	"\x06offset\x18\x02 \x01(\rR\x06offset\x12\x16\n" +
 	"\x06length\x18\x03 \x01(\rR\x06length\x12\x10\n" +
 	"\x03url\x18\x04 \x01(\tR\x03url\x12\x17\n" +
-	"\auser_id\x18\x05 \x01(\tR\x06userId*\x81\x02\n" +
+	"\auser_id\x18\x05 \x01(\tR\x06userId*\x99\x02\n" +
 	"\vMessageKind\x12\x15\n" +
 	"\x11MESSAGE_KIND_TEXT\x10\x00\x12\x16\n" +
 	"\x12MESSAGE_KIND_MEDIA\x10\x01\x12\x15\n" +
@@ -4334,7 +4416,9 @@ const file_bloom_proto_rawDesc = "" +
 	"\x15MESSAGE_KIND_LOCATION\x10\x06\x12\x18\n" +
 	"\x14MESSAGE_KIND_CONTACT\x10\a\x12\x15\n" +
 	"\x11MESSAGE_KIND_POLL\x10\b\x12\x18\n" +
-	"\x14MESSAGE_KIND_SERVICE\x10\t*b\n" +
+	"\x14MESSAGE_KIND_SERVICE\x10\t\x12\x16\n" +
+	"\x12MESSAGE_KIND_VIDEO\x10\n" +
+	"*b\n" +
 	"\tMediaKind\x12\x13\n" +
 	"\x0fMEDIA_KIND_FILE\x10\x00\x12\x14\n" +
 	"\x10MEDIA_KIND_PHOTO\x10\x01\x12\x14\n" +
@@ -4370,7 +4454,7 @@ func file_bloom_proto_rawDescGZIP() []byte {
 }
 
 var file_bloom_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_bloom_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
+var file_bloom_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
 var file_bloom_proto_goTypes = []any{
 	(MessageKind)(0),          // 0: bloom.v1.MessageKind
 	(MediaKind)(0),            // 1: bloom.v1.MediaKind
@@ -4418,15 +4502,16 @@ var file_bloom_proto_goTypes = []any{
 	(*MediaContent)(nil),      // 43: bloom.v1.MediaContent
 	(*MessageContent)(nil),    // 44: bloom.v1.MessageContent
 	(*VoiceContent)(nil),      // 45: bloom.v1.VoiceContent
-	(*StickerContent)(nil),    // 46: bloom.v1.StickerContent
-	(*LocationContent)(nil),   // 47: bloom.v1.LocationContent
-	(*ContactContent)(nil),    // 48: bloom.v1.ContactContent
-	(*PollContent)(nil),       // 49: bloom.v1.PollContent
-	(*Poll)(nil),              // 50: bloom.v1.Poll
-	(*PollOption)(nil),        // 51: bloom.v1.PollOption
-	(*TextContent)(nil),       // 52: bloom.v1.TextContent
-	(*TextEntity)(nil),        // 53: bloom.v1.TextEntity
-	nil,                       // 54: bloom.v1.SyncQuery.LastSeqsEntry
+	(*VideoContent)(nil),      // 46: bloom.v1.VideoContent
+	(*StickerContent)(nil),    // 47: bloom.v1.StickerContent
+	(*LocationContent)(nil),   // 48: bloom.v1.LocationContent
+	(*ContactContent)(nil),    // 49: bloom.v1.ContactContent
+	(*PollContent)(nil),       // 50: bloom.v1.PollContent
+	(*Poll)(nil),              // 51: bloom.v1.Poll
+	(*PollOption)(nil),        // 52: bloom.v1.PollOption
+	(*TextContent)(nil),       // 53: bloom.v1.TextContent
+	(*TextEntity)(nil),        // 54: bloom.v1.TextEntity
+	nil,                       // 55: bloom.v1.SyncQuery.LastSeqsEntry
 }
 var file_bloom_proto_depIdxs = []int32{
 	6,  // 0: bloom.v1.ClientEnvelope.heartbeat:type_name -> bloom.v1.Heartbeat
@@ -4461,14 +4546,14 @@ var file_bloom_proto_depIdxs = []int32{
 	27, // 29: bloom.v1.ServerEnvelope.poll_updated:type_name -> bloom.v1.PollUpdated
 	29, // 30: bloom.v1.ServerEnvelope.folders_updated:type_name -> bloom.v1.FoldersUpdated
 	30, // 31: bloom.v1.ServerEnvelope.chats_updated:type_name -> bloom.v1.ChatsUpdated
-	54, // 32: bloom.v1.SyncQuery.last_seqs:type_name -> bloom.v1.SyncQuery.LastSeqsEntry
+	55, // 32: bloom.v1.SyncQuery.last_seqs:type_name -> bloom.v1.SyncQuery.LastSeqsEntry
 	44, // 33: bloom.v1.SendMessage.content:type_name -> bloom.v1.MessageContent
 	44, // 34: bloom.v1.EditMessage.content:type_name -> bloom.v1.MessageContent
 	38, // 35: bloom.v1.Hello.self:type_name -> bloom.v1.User
 	40, // 36: bloom.v1.NewMessages.messages:type_name -> bloom.v1.Message
 	40, // 37: bloom.v1.MessageUpdated.message:type_name -> bloom.v1.Message
 	31, // 38: bloom.v1.MessageReacted.reactions:type_name -> bloom.v1.Reaction
-	50, // 39: bloom.v1.PollUpdated.poll:type_name -> bloom.v1.Poll
+	51, // 39: bloom.v1.PollUpdated.poll:type_name -> bloom.v1.Poll
 	40, // 40: bloom.v1.MessagePinned.message:type_name -> bloom.v1.Message
 	39, // 41: bloom.v1.PresenceChanged.presence:type_name -> bloom.v1.Presence
 	34, // 42: bloom.v1.PresenceSnapshot.items:type_name -> bloom.v1.PresenceChanged
@@ -4480,24 +4565,26 @@ var file_bloom_proto_depIdxs = []int32{
 	41, // 48: bloom.v1.Message.forwarded_from:type_name -> bloom.v1.ForwardRef
 	1,  // 49: bloom.v1.File.kind:type_name -> bloom.v1.MediaKind
 	42, // 50: bloom.v1.MediaContent.file:type_name -> bloom.v1.File
-	52, // 51: bloom.v1.MessageContent.text:type_name -> bloom.v1.TextContent
+	53, // 51: bloom.v1.MessageContent.text:type_name -> bloom.v1.TextContent
 	43, // 52: bloom.v1.MessageContent.media:type_name -> bloom.v1.MediaContent
 	45, // 53: bloom.v1.MessageContent.voice:type_name -> bloom.v1.VoiceContent
-	46, // 54: bloom.v1.MessageContent.sticker:type_name -> bloom.v1.StickerContent
-	47, // 55: bloom.v1.MessageContent.location:type_name -> bloom.v1.LocationContent
-	48, // 56: bloom.v1.MessageContent.contact:type_name -> bloom.v1.ContactContent
-	49, // 57: bloom.v1.MessageContent.poll:type_name -> bloom.v1.PollContent
-	42, // 58: bloom.v1.VoiceContent.file:type_name -> bloom.v1.File
-	42, // 59: bloom.v1.StickerContent.file:type_name -> bloom.v1.File
-	50, // 60: bloom.v1.PollContent.poll:type_name -> bloom.v1.Poll
-	51, // 61: bloom.v1.Poll.options:type_name -> bloom.v1.PollOption
-	53, // 62: bloom.v1.TextContent.entities:type_name -> bloom.v1.TextEntity
-	2,  // 63: bloom.v1.TextEntity.type:type_name -> bloom.v1.EntityType
-	64, // [64:64] is the sub-list for method output_type
-	64, // [64:64] is the sub-list for method input_type
-	64, // [64:64] is the sub-list for extension type_name
-	64, // [64:64] is the sub-list for extension extendee
-	0,  // [0:64] is the sub-list for field type_name
+	47, // 54: bloom.v1.MessageContent.sticker:type_name -> bloom.v1.StickerContent
+	48, // 55: bloom.v1.MessageContent.location:type_name -> bloom.v1.LocationContent
+	49, // 56: bloom.v1.MessageContent.contact:type_name -> bloom.v1.ContactContent
+	50, // 57: bloom.v1.MessageContent.poll:type_name -> bloom.v1.PollContent
+	46, // 58: bloom.v1.MessageContent.video:type_name -> bloom.v1.VideoContent
+	42, // 59: bloom.v1.VoiceContent.file:type_name -> bloom.v1.File
+	42, // 60: bloom.v1.VideoContent.file:type_name -> bloom.v1.File
+	42, // 61: bloom.v1.StickerContent.file:type_name -> bloom.v1.File
+	51, // 62: bloom.v1.PollContent.poll:type_name -> bloom.v1.Poll
+	52, // 63: bloom.v1.Poll.options:type_name -> bloom.v1.PollOption
+	54, // 64: bloom.v1.TextContent.entities:type_name -> bloom.v1.TextEntity
+	2,  // 65: bloom.v1.TextEntity.type:type_name -> bloom.v1.EntityType
+	66, // [66:66] is the sub-list for method output_type
+	66, // [66:66] is the sub-list for method input_type
+	66, // [66:66] is the sub-list for extension type_name
+	66, // [66:66] is the sub-list for extension extendee
+	0,  // [0:66] is the sub-list for field type_name
 }
 
 func init() { file_bloom_proto_init() }
@@ -4553,15 +4640,16 @@ func file_bloom_proto_init() {
 		(*MessageContent_Location)(nil),
 		(*MessageContent_Contact)(nil),
 		(*MessageContent_Poll)(nil),
+		(*MessageContent_Video)(nil),
 	}
-	file_bloom_proto_msgTypes[47].OneofWrappers = []any{}
+	file_bloom_proto_msgTypes[48].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bloom_proto_rawDesc), len(file_bloom_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   51,
+			NumMessages:   52,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

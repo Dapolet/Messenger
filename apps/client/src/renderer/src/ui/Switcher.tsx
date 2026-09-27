@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { chatsStore, useStore, type ChatItem } from "../stores"
+import { chatsStore, jump, useStore, type ChatItem } from "../stores"
+import type { Message } from "@bloom/shared"
 import i18n from "../i18n"
-import { displayName, msgExcerpt } from "./helpers"
+import * as api from "../api"
+import { displayName, fmtChatTime, msgExcerpt } from "./helpers"
 import { Avatar } from "./Avatar"
 
 // Saved Messages is peerless, so its localized label is the only name it has.
@@ -11,33 +13,122 @@ function chatName(chat: Pick<ChatItem, "kind" | "title" | "peer">): string {
   return chat.title ?? displayName(chat.peer)
 }
 
+interface MessageHit {
+  msg: Message
+  chatId: string
+  chatName: string
+}
+
+/**
+ * Debounce for the message query.
+ *
+ * The palette queries a membership-gated full-text index on every keystroke
+ * otherwise, which is a round trip per character. 220ms is short enough to feel
+ * live while typing and long enough that a normal word is one request.
+ */
+const SEARCH_DEBOUNCE_MS = 220
+
 /**
  * Command-palette style chat switcher (Cmd/Ctrl+K). Lists non-archived chats,
  * filters live as you type, and opens on Enter. Arrow keys move the highlight.
  * Everything here is UI-only; selection is delegated to the Shell.
+ *
+ * Past a short threshold the palette also queries full-text message search, so
+ * one box finds both a chat by name and a message by its words — including
+ * attachment filenames, which the server indexes. Message hits carry their own
+ * conversation id and seq, so picking one opens the chat and scrolls to it.
  */
-export function Switcher({ onPick, onClose }: { onPick: (id: string) => void; onClose: () => void }) {
+export function Switcher({
+  onPick,
+  onPickMessage,
+  onClose,
+}: {
+  onPick: (id: string) => void
+  onPickMessage: (chatId: string, seq: bigint) => void
+  onClose: () => void
+}) {
   const { t } = useTranslation()
   const { items } = useStore(chatsStore)
   const [query, setQuery] = useState("")
   const [highlight, setHighlight] = useState(0)
+  const [hits, setHits] = useState<MessageHit[]>([])
+  const [searching, setSearching] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
+  const q = query.trim()
   const matches = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const needle = q.toLowerCase()
     const all = items.filter((c) => !c.isArchived)
-    if (!q) return all
-    return all.filter((c) => `${chatName(c)} ${c.peer?.username ?? ""}`.toLowerCase().includes(q))
-  }, [items, query])
+    if (!needle) return all
+    return all.filter((c) => `${chatName(c)} ${c.peer?.username ?? ""}`.toLowerCase().includes(needle))
+  }, [items, q])
+
+  // Only message-search once the query is too long to be a chat name, and never
+  // while the user is still typing a word: below the threshold the chat list
+  // alone is the better answer and the request is pure latency.
+  const searchMessages = q.length >= 3
+
+  useEffect(() => {
+    if (!searchMessages) {
+      setHits([])
+      setSearching(false)
+      return
+    }
+    let alive = true
+    setSearching(true)
+    const timer = window.setTimeout(() => {
+      void api
+        .globalSearch(q)
+        .then((messages) => {
+          if (!alive) return
+          const byId = new Map(items.map((c) => [c.id, c]))
+          setHits(
+            messages
+              .filter((m) => m.conversationId)
+              .map((msg) => {
+                const chat = byId.get(msg.conversationId)
+                return {
+                  msg,
+                  chatId: msg.conversationId,
+                  // A hit in an archived chat still has to be labelled, so fall
+                  // back to the id rather than rendering a blank row.
+                  chatName: chat ? chatName(chat) : msg.conversationId.slice(0, 8),
+                }
+              }),
+          )
+        })
+        .catch(() => {
+          if (alive) setHits([])
+        })
+        .finally(() => {
+          if (alive) setSearching(false)
+        })
+    }, SEARCH_DEBOUNCE_MS)
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [q, searchMessages, items])
 
   useEffect(() => {
     inputRef.current?.focus()
   }, [])
 
-  useEffect(() => setHighlight(0), [query])
+  useEffect(() => setHighlight(0), [query, hits.length])
 
-  function pick(id?: string): void {
+  const total = matches.length + hits.length
+
+  function pickChat(id?: string): void {
     if (id) onPick(id)
+    onClose()
+  }
+
+  function pickHit(hit?: MessageHit): void {
+    if (!hit) return
+    // The jump is requested before the chat is switched so the conversation
+    // finds the request waiting for it the moment it mounts.
+    jump.request(hit.chatId, hit.msg.seq)
+    onPickMessage(hit.chatId, hit.msg.seq)
     onClose()
   }
 
@@ -45,15 +136,27 @@ export function Switcher({ onPick, onClose }: { onPick: (id: string) => void; on
     if (e.key === "Escape") {
       e.preventDefault()
       onClose()
-    } else if (e.key === "ArrowDown") {
+      return
+    }
+    if (e.key === "ArrowDown") {
       e.preventDefault()
-      setHighlight((h) => Math.min(h + 1, matches.length - 1))
-    } else if (e.key === "ArrowUp") {
+      setHighlight((h) => Math.min(h + 1, total - 1))
+      return
+    }
+    if (e.key === "ArrowUp") {
       e.preventDefault()
       setHighlight((h) => Math.max(h - 1, 0))
-    } else if (e.key === "Enter") {
+      return
+    }
+    if (e.key === "Enter") {
       e.preventDefault()
-      pick(matches[highlight]?.id ?? matches[0]?.id)
+      // Chats come first so the common case — typing a name — needs no arrow
+      // keys; message hits are reachable by arrowing past the chat list.
+      if (highlight < matches.length) {
+        pickChat(matches[highlight]?.id ?? matches[0]?.id)
+        return
+      }
+      pickHit(hits[highlight - matches.length] ?? hits[0])
     }
   }
 
@@ -80,38 +183,70 @@ export function Switcher({ onPick, onClose }: { onPick: (id: string) => void; on
           />
         </div>
         <div className="max-h-80 overflow-y-auto py-1">
-          {matches.length === 0 ? (
-            <p className="px-4 py-3 text-sm text-muted">{t("switcher.empty")}</p>
+          {matches.length === 0 && hits.length === 0 ? (
+            <p className="px-4 py-3 text-sm text-muted">
+              {searching ? t("switcher.searching") : t("switcher.empty")}
+            </p>
           ) : (
-            matches.map((chat, i) => {
-              const name = chatName(chat)
-              const active = i === highlight
-              return (
-                <button
-                  key={chat.id}
-                  onMouseEnter={() => setHighlight(i)}
-                  onClick={() => pick(chat.id)}
-                  className={`flex w-full items-center gap-3 px-4 py-2.5 text-left ${
-                    active ? "bg-elevated" : ""
-                  }`}
-                  aria-selected={active}
-                  role="option"
-                >
-                  <Avatar name={name} size="sm" />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm text-text">{name}</div>
-                    {chat.lastMessage && (
-                      <div className="truncate text-xs text-muted">{msgExcerpt(chat.lastMessage)}</div>
+            <>
+              {matches.map((chat, i) => {
+                const name = chatName(chat)
+                const active = i === highlight
+                return (
+                  <button
+                    key={chat.id}
+                    onMouseEnter={() => setHighlight(i)}
+                    onClick={() => pickChat(chat.id)}
+                    className={`flex w-full items-center gap-3 px-4 py-2.5 text-left ${
+                      active ? "bg-elevated" : ""
+                    }`}
+                    aria-selected={active}
+                    role="option"
+                  >
+                    <Avatar name={name} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm text-text">{name}</div>
+                      {chat.lastMessage && (
+                        <div className="truncate text-xs text-muted">{msgExcerpt(chat.lastMessage)}</div>
+                      )}
+                    </div>
+                    {Number(chat.unreadCount) > 0 && (
+                      <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-accent-ink">
+                        {Number(chat.unreadCount) > 99 ? "99+" : Number(chat.unreadCount)}
+                      </span>
                     )}
+                  </button>
+                )
+              })}
+              {hits.length > 0 && (
+                <>
+                  <div className="px-4 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted">
+                    {t("switcher.messages")}
                   </div>
-                  {Number(chat.unreadCount) > 0 && (
-                    <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-accent-ink">
-                      {Number(chat.unreadCount) > 99 ? "99+" : Number(chat.unreadCount)}
-                    </span>
-                  )}
-                </button>
-              )
-            })
+                  {hits.map((hit, i) => {
+                    const index = matches.length + i
+                    const active = index === highlight
+                    return (
+                      <button
+                        key={hit.msg.id}
+                        onMouseEnter={() => setHighlight(index)}
+                        onClick={() => pickHit(hit)}
+                        className={`flex w-full flex-col gap-0.5 px-4 py-2 text-left ${
+                          active ? "bg-elevated" : ""
+                        }`}
+                        aria-selected={active}
+                        role="option"
+                      >
+                        <span className="truncate text-sm text-text">{msgExcerpt(hit.msg)}</span>
+                        <span className="truncate text-xs text-muted">
+                          {hit.chatName} · {fmtChatTime(new Date(Number(hit.msg.createdAt)))}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </>
+              )}
+            </>
           )}
         </div>
       </div>

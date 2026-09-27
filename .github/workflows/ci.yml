@@ -1,0 +1,163 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A superseded PR commit has no value; a main/tag run does, so it is allowed to
+  # finish (and its infra lane to keep its containers).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: "24"
+
+jobs:
+  client:
+    name: Client (typecheck, vitest, builds)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # No version here on purpose: pnpm/action-setup reads the `packageManager`
+      # pin (pnpm@12.5.1) out of the root package.json, so the two cannot drift.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # pnpm-workspace.yaml declares allowBuilds and the app-builder-bin override,
+      # so nothing here waits on an interactive build-script approval.
+
+      - name: Typecheck
+        run: pnpm --filter @bloom/client typecheck
+
+      - name: Unit tests
+        run: pnpm test:client
+
+      - name: Build (main, preload, renderer)
+        run: pnpm --filter @bloom/client build
+
+      # The desktop release does not ship this bundle, but it is built from the
+      # same renderer sources with a different pipeline, and a break there would
+      # otherwise only surface in someone's browser.
+      - name: Build (web smoke)
+        run: pnpm --filter @bloom/client build:web
+
+  server:
+    name: Server (vet, unit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/server
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/server/go.mod
+          cache-dependency-path: apps/server/go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      # The untagged suites need no infrastructure.
+      - name: Unit tests
+        run: go test -race -count=1 ./...
+
+  package-smoke:
+    name: Desktop packaging smoke
+    runs-on: ubuntu-latest
+    env:
+      ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            .cache/electron
+            .cache/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build (main, preload, renderer)
+        run: pnpm --filter @bloom/client build
+
+      # --dir stops after the unpacked app, so this costs one Electron download
+      # and catches appId/targets/files/arch breakage without producing an
+      # installer. The release workflow is what actually builds artifacts.
+      - name: Package (unpacked only)
+        run: pnpm --filter @bloom/client desktop:package
+
+  server-integration:
+    name: Server (integration + e2e)
+    # Postgres/Redis/object storage cost several minutes of runner time and buy nothing on
+    # a PR that is about to be superseded; main and release tags run them.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # No job-level working-directory: the compose steps below must run from the
+    # repository root, where docker-compose.yml lives, while the go steps need
+    # apps/server as their module root. Both are stated per step instead.
+    env:
+      # The e2e harness reads OTP codes out of the server log, and the docs say
+      # the suite does not need Mailpit; this makes the send a no-op so a missing
+      # SMTP sink cannot fail a request-code call.
+      BLOOM_SMTP_ENABLE: "false"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/server/go.mod
+          cache-dependency-path: apps/server/go.sum
+
+      # The repo's own compose file, so CI runs against the same images, ports
+      # and credentials as a laptop. --wait blocks on the healthchecks, which is
+      # what keeps the suites from failing on a cold Postgres.
+      - name: Start infrastructure
+        run: docker compose up -d --wait postgres redis objectstore
+
+      # Deliberately not setting BLOOM_SKIP_WITHOUT_INFRA=1: a build-tagged run
+      # that finds no infrastructure has tested nothing, and skipping would exit
+      # 0 — indistinguishable from green.
+      - name: Integration
+        working-directory: apps/server
+        run: go test -race -tags integration -count=1 ./internal/integration/...
+
+      - name: End-to-end
+        working-directory: apps/server
+        run: go test -race -tags e2e -count=1 ./e2e/...
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --no-color --tail 200
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

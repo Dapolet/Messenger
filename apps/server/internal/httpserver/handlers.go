@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -604,8 +605,21 @@ func chatPageJSON(msgs []*rpc.Message, watermark, peerDelivered, peerRead uint64
 // column. "" means "no filter". Unknown values make the handler 400.
 var searchKinds = map[string]string{
 	"": "", "text": "text", "media": "media", "file": "file",
-	"voice": "voice", "sticker": "sticker", "location": "location",
-	"contact": "contact", "poll": "poll",
+	"voice": "voice", "video": "video", "sticker": "sticker",
+	"location": "location", "contact": "contact", "poll": "poll",
+}
+
+// searchKindList renders searchKinds' accepted values for error messages, so
+// the 400 stays in step with the map instead of drifting from a hand-kept list.
+func searchKindList() string {
+	kinds := make([]string, 0, len(searchKinds))
+	for k := range searchKinds {
+		if k != "" {
+			kinds = append(kinds, k)
+		}
+	}
+	sort.Strings(kinds)
+	return strings.Join(kinds, ", ")
 }
 
 // messageSearchGlobal runs a membership-gated full-text query across every
@@ -621,7 +635,7 @@ func (h *Handlers) messageSearchGlobal(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := r.URL.Query().Get("kind")
 	if _, ok := searchKinds[kind]; !ok {
-		writeError(w, http.StatusBadRequest, "kind must be one of text, media, file, voice, sticker, location, contact, poll")
+		writeError(w, http.StatusBadRequest, "kind must be one of "+searchKindList())
 		return
 	}
 	var beforeTS int64

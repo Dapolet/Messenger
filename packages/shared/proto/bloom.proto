@@ -384,6 +384,9 @@ enum MessageKind {
   MESSAGE_KIND_CONTACT = 7;
   MESSAGE_KIND_POLL = 8;
   MESSAGE_KIND_SERVICE = 9;
+  // Appended rather than slotted into the gap at 5 (GIF, never implemented):
+  // wire values are already sent, so a new kind takes the next free number.
+  MESSAGE_KIND_VIDEO = 10;
 }
 
 enum MediaKind {
@@ -424,12 +427,22 @@ message MessageContent {
     LocationContent location = 5;
     ContactContent contact = 6;
     PollContent poll = 7;
+    VideoContent video = 8;
   }
 }
 
 // A voice message: an audio recording sent via the composer's mic. Rendered
 // as a playable clip with the sender-recorded duration.
 message VoiceContent {
+  File file = 1;
+  uint32 duration_ms = 2;
+}
+
+// A short video recorded in the composer ("round video"): vertical footage
+// rendered in a circle, capped server-side at maxVideoDurationMs. Carries its
+// own duration because unlike MediaContent there is no caption to anchor the
+// length, and the cap has to be enforceable rather than client-only.
+message VideoContent {
   File file = 1;
   uint32 duration_ms = 2;
 }

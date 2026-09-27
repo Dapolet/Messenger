@@ -4,13 +4,10 @@ packages:
 
 # pnpm v12: build-script approval moved here under the NEW key name.
 # onlyBuiltDependencies (list) no longer exists; use allowBuilds (map).
+# electron downloads its binary, esbuild its platform shim, and
+# electron-winstaller is pulled in by electron-builder for the NSIS target.
 allowBuilds:
   electron: true
   esbuild: true
   electron-builder: true
-  app-builder-bin: true
-
-# electron-builder 24's bundled app-builder-bin 4.0.0 crashes on arm64 macOS
-# (Go runtime panic); override to the 4.2.x binary which fixes it.
-overrides:
-  app-builder-bin: 4.2.0
+  electron-winstaller: true

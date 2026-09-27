@@ -98,6 +98,9 @@ class FakeSocket {
   sendVoice(...a: unknown[]): void {
     this.record("sendVoice", ...a)
   }
+  sendVideo(...a: unknown[]): void {
+    this.record("sendVideo", ...a)
+  }
   sendSticker(...a: unknown[]): void {
     this.record("sendSticker", ...a)
   }
@@ -1156,6 +1159,20 @@ describe("flushOutbox", () => {
     await rt.flushOutbox()
 
     expect(callsTo("forwardMessage")).toEqual([])
+  })
+
+  it("replays a video row", async () => {
+    // A video queued while offline has to go back out as a video; replaying it
+    // as media would post a bubble the recipient cannot play.
+    const { rt } = await load()
+    cacheMock.listOutbox.mockResolvedValue([
+      { kind: "video", chatId: "chat-a", clientMessageId: "c1", file: { fileId: "f1" }, durationMs: 4200 },
+    ])
+
+    await rt.flushOutbox()
+
+    expect(callsTo("sendVideo")[0]).toEqual(["chat-a", "c1", { fileId: "f1" }, 4200, undefined])
+    expect(callsTo("sendMedia")).toEqual([])
   })
 
   it("replays a voice row", async () => {

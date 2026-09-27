@@ -251,6 +251,13 @@ export const MicIcon = ({ className }: IconProps) => (
   </Svg>
 )
 
+export const VideoIcon = ({ className }: IconProps) => (
+  <Svg className={className}>
+    <rect x="2" y="6" width="13" height="12" rx="2.5" />
+    <path d="m15 10.5 6-3.2v9.4l-6-3.2z" />
+  </Svg>
+)
+
 export const MapPinIcon = ({ className }: IconProps) => (
   <Svg className={className}>
     <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />

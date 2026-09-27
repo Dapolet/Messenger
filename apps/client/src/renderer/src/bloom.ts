@@ -25,6 +25,7 @@ import {
   StickerContentSchema,
   SyncQuerySchema,
   TypingSchema,
+  VideoContentSchema,
   VoiceContentSchema,
   VoteMessageSchema,
 } from "@bloom/shared"
@@ -203,6 +204,30 @@ export class BloomSocket {
           type: {
             case: "media",
             value: create(MediaContentSchema, { file, caption }),
+          },
+        },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
+  sendVideo(
+    conversationId: string,
+    clientMessageId: string,
+    file: FileShape,
+    durationMs: number,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "video",
+            value: create(VideoContentSchema, { file, durationMs }),
           },
         },
         replyToSeq,

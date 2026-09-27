@@ -355,6 +355,8 @@ export async function flushOutbox(): Promise<void> {
           row.sourceMessageId,
           row.replyToSeq,
         )
+      } else if (row.kind === "video" && row.file) {
+        socket.sendVideo(row.chatId, row.clientMessageId, row.file, row.durationMs ?? 0, row.replyToSeq)
       } else if (row.kind === "voice" && row.file) {
         socket.sendVoice(row.chatId, row.clientMessageId, row.file, row.durationMs ?? 0, row.replyToSeq)
       } else if (row.kind === "sticker" && row.file) {
@@ -408,6 +410,18 @@ export function sendMedia(
 ): boolean {
   if (!selfId) return false
   if (socket?.isOpen()) socket.sendMedia(chatId, clientMessageId, file, caption, replyToSeq)
+  return true
+}
+
+export function sendVideo(
+  chatId: string,
+  clientMessageId: string,
+  file: FileShape,
+  durationMs: number,
+  replyToSeq?: bigint,
+): boolean {
+  if (!selfId) return false
+  if (socket?.isOpen()) socket.sendVideo(chatId, clientMessageId, file, durationMs, replyToSeq)
   return true
 }
 

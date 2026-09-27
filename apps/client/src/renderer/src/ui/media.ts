@@ -206,6 +206,124 @@ export async function downloadAttachment(file: FileShape): Promise<void> {
   }
 }
 
+/** Poster frames are 256px on the long edge: they render inside a small circle. */
+const POSTER_MAX = 256
+
+/**
+ * Uploads a round-video clip as kind=video and links a client-side poster frame
+ * to it, so a collapsed bubble has something to show before the clip's bytes
+ * are fetched.
+ *
+ * The poster is captured from the same <video> element the user just recorded,
+ * which is why it needs no server-side transcoding: one seek plus one
+ * canvas.drawImage. A frame that cannot be taken is not fatal — the clip is
+ * still sent and the bubble falls back to a play glyph — because losing the
+ * whole message over a missing preview would be a worse trade than losing the
+ * preview.
+ */
+export async function uploadRoundVideo(
+  clip: File,
+  poster: File | undefined,
+  onProgress: (p: UploadProgress) => void,
+  signal?: AbortSignal,
+): Promise<FileShape> {
+  const push = (sent: number, total: number, stage: UploadStage) =>
+    onProgress({ sent, total, percent: total ? Math.round((sent / total) * 100) : 0, stage })
+  const file = await uploadAny(clip, "video", push, signal, "upload")
+  if (!poster) return file
+  push(0, 1, "thumbnail")
+  const thumb = await api.uploadFile(poster, "thumb", undefined, false, signal)
+  push(1, 1, "thumbnail")
+  try {
+    return await api.linkThumbnail(file.id, thumb.id)
+  } catch {
+    // The clip is already stored; a failed preview link must not fail the send.
+    return file
+  }
+}
+
+/**
+ * Grabs a poster frame from a recorded clip's object URL.
+ *
+ * Returns undefined rather than throwing: a browser that refuses to decode the
+ * blob, a zero-dimension video, or a tainted canvas all end up here, and in
+ * every case the caller should still send the clip.
+ */
+export async function capturePosterFrame(
+  url: string,
+  maxEdge: number = POSTER_MAX,
+): Promise<File | undefined> {
+  const video = document.createElement("video")
+  try {
+    video.muted = true
+    video.playsInline = true
+    video.preload = "auto"
+    video.src = url
+    await waitFor(video, "loadedmetadata")
+    // A zero-length seek is not seekable in some engines and lands on frame 0
+    // anyway, so only seek when there is somewhere to seek to.
+    if (video.duration && Number.isFinite(video.duration) && video.duration > 0) {
+      video.currentTime = Math.min(0.1, video.duration / 2)
+      await waitFor(video, "seeked")
+    }
+    const w = video.videoWidth
+    const h = video.videoHeight
+    if (!w || !h) return undefined
+    const scale = Math.min(1, maxEdge / Math.max(w, h))
+    const canvas = document.createElement("canvas")
+    canvas.width = Math.max(1, Math.round(w * scale))
+    canvas.height = Math.max(1, Math.round(h * scale))
+    const ctx = canvas.getContext("2d")
+    if (!ctx) return undefined
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+    const blob = await canvasToBlob(canvas)
+    if (!blob) return undefined
+    return new File([blob], "poster.jpg", { type: "image/jpeg" })
+  } catch {
+    return undefined
+  } finally {
+    video.removeAttribute("src")
+    video.load()
+  }
+}
+
+function waitFor(video: HTMLVideoElement, event: "loadedmetadata" | "seeked"): Promise<void> {
+  return new Promise((resolve, reject) => {
+    // A recorder can hand back a blob the engine reports as unseekable, in which
+    // case neither event ever fires and the promise would hang. A short timeout
+    // turns that into the "no poster" path instead of a stuck send.
+    const timer = window.setTimeout(() => {
+      cleanup()
+      reject(new Error(`video ${event} timed out`))
+    }, 3000)
+    const ok = () => {
+      cleanup()
+      resolve()
+    }
+    const cleanup = () => {
+      window.clearTimeout(timer)
+      video.removeEventListener(event, ok)
+      video.removeEventListener("error", fail)
+    }
+    const fail = () => {
+      cleanup()
+      reject(new Error("video decode failed"))
+    }
+    video.addEventListener(event, ok, { once: true })
+    video.addEventListener("error", fail, { once: true })
+  })
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob | undefined> {
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((b) => resolve(b ?? undefined), "image/jpeg", 0.82)
+    } catch {
+      resolve(undefined)
+    }
+  })
+}
+
 function uploadAny(
   file: File,
   kind: "photo" | "file" | "audio" | "video",

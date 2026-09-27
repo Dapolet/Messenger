@@ -126,13 +126,30 @@ describe("in a dev or web build", () => {
 })
 
 describe("in a packaged build", () => {
-  it("warns and stays quiet without a feed", async () => {
+  it("falls back to this repository's releases when no feed is configured", async () => {
+    // A packaged .app launched from Finder inherits a near-empty environment, so
+    // an env-only feed would leave every shipped build unable to update itself.
     const { initUpdater } = await load()
 
     initUpdater()
 
+    expect(updater.state.feedUrl).toEqual({
+      provider: "generic",
+      url: "https://github.com/Dapolet/Messenger/releases/latest/download",
+    })
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("warns and stays quiet when the feed is explicitly emptied", async () => {
+    // The escape hatch now that a default exists: set the variable to nothing to
+    // opt a machine out of updating.
+    const { initUpdater } = await load()
+    process.env.BLOOM_UPDATE_URL = ""
+
+    initUpdater()
+
     expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("BLOOM_UPDATE_URL not set"),
+      expect.stringContaining("BLOOM_UPDATE_URL is empty"),
     )
     expect(updater.state.feedUrl).toBeNull()
     expect(updater.state.checks).toBe(0)

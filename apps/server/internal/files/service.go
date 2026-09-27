@@ -205,9 +205,15 @@ func (s *Service) OwnedFile(ctx context.Context, ownerID, fileID string) (*store
 	return row, err
 }
 
-// LinkThumbnail points parentID (a photo owned by the caller) at thumbID (a
-// thumb the caller uploaded). Both must exist and belong to ownerID; the thumb
-// must not already be linked elsewhere. Returns the updated parent row.
+// LinkThumbnail points parentID (a photo or video owned by the caller) at
+// thumbID (a thumb the caller uploaded). Both must exist and belong to ownerID;
+// the thumb must not already be linked elsewhere. Returns the updated parent
+// row.
+//
+// The parent kind is restricted to the two that render inline and therefore
+// want a preview before their bytes are fetched: photos, and round videos,
+// whose poster frame is what a collapsed bubble shows. Other kinds get a
+// filename chip, so a thumbnail would never be displayed.
 func (s *Service) LinkThumbnail(ctx context.Context, ownerID, parentID, thumbID string) (*store.FileRow, error) {
 	if parentID == thumbID {
 		return nil, fmt.Errorf("%w: a file cannot be its own thumbnail", ErrInvalid)
@@ -216,8 +222,8 @@ func (s *Service) LinkThumbnail(ctx context.Context, ownerID, parentID, thumbID 
 	if err != nil {
 		return nil, err
 	}
-	if parent.Kind != store.FileKindPhoto {
-		return nil, fmt.Errorf("%w: only photos can have thumbnails", ErrInvalid)
+	if parent.Kind != store.FileKindPhoto && parent.Kind != store.FileKindVideo {
+		return nil, fmt.Errorf("%w: only photos and videos can have thumbnails", ErrInvalid)
 	}
 	if parent.ThumbnailOf != nil {
 		return nil, fmt.Errorf("%w: photo already has a thumbnail", ErrInvalid)

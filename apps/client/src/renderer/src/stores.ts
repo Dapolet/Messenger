@@ -19,6 +19,7 @@ import {
   ReactionSchema,
   StickerContentSchema,
   User,
+  VideoContentSchema,
   VoiceContentSchema,
 } from "@bloom/shared"
 import * as api from "./api"
@@ -964,6 +965,25 @@ export const conversation = {
       createdAt,
     })
   },
+  enqueueVideo(
+    file: FileShape,
+    durationMs: number,
+    clientMessageId: string,
+    selfId: string,
+    replyToSeq?: bigint,
+  ): void {
+    const cur = messagesStore.get()
+    if (!cur.chatId) return
+    const createdAt = BigInt(Date.now())
+    const content: MessageContentShape = create(MessageContentSchema, {
+      type: { case: "video", value: create(VideoContentSchema, { file, durationMs }) },
+    })
+    this.enqueueLocalContent(content, MessageKind.VIDEO, clientMessageId, selfId, createdAt, replyToSeq, {
+      kind: "video",
+      file,
+      durationMs,
+    })
+  },
   enqueueVoice(
     file: FileShape,
     durationMs: number,
@@ -1263,6 +1283,37 @@ export interface PresenceInfo {
 
 interface PresenceState {
   map: Record<string, PresenceInfo>
+}
+
+// ---------------------------------------------------------------------------
+// jump-to-message
+// ---------------------------------------------------------------------------
+
+interface JumpState {
+  /** Chat the jump belongs to, so a stale request is ignored after a switch. */
+  chatId: string
+  seq: bigint
+  /**
+   * Bumped on every request. The open conversation compares it against the one
+   * it consumed so the same hit clicked twice does not scroll twice, and so a
+   * request that arrives while the wrong chat is open is simply left pending.
+   */
+  token: number
+}
+
+export const jumpStore = createStore<JumpState>({ chatId: "", seq: 0n, token: 0 })
+
+export const jump = {
+  request(chatId: string, seq: bigint): void {
+    const cur = jumpStore.get()
+    jumpStore.set({ chatId, seq, token: cur.token + 1 })
+  },
+  /** Clears the pending request once a conversation has acted on it. */
+  clear(): void {
+    const cur = jumpStore.get()
+    if (cur.token === 0) return
+    jumpStore.set({ chatId: "", seq: 0n, token: 0 })
+  },
 }
 
 export const presenceStore = createStore<PresenceState>({ map: {} })
