@@ -3,7 +3,7 @@
 Realtime end-to-end messenger for desktop and web.
 
 A Go gateway (`apps/server`, module `bloom/server`) serves a REST API, a
-protobuf WebSocket endpoint, and attachment storage (MinIO/S3), fanning message
+protobuf WebSocket endpoint, and attachment storage (S3-compatible), fanning message
 delivery out over Redis pub/sub. A pnpm workspace hosts the Electron/React
 client (`apps/client`) and the shared generated protobuf code
 (`packages/shared`, `@bloom/shared`).
@@ -27,7 +27,7 @@ client (`apps/client`) and the shared generated protobuf code
   shown). Filter lives as JSONB on the folder; membership is derived. Tab order
   via `position`; cross-device sync via the `FoldersUpdated` WS envelope
   (clients refetch `GET /v1/folders`). REST CRUD + reorder.
-- Attachments: multipart upload → MinIO (images + audio/WebM), sha256 + image
+- Attachments: multipart upload → object storage (images + audio/WebM), sha256 + image
   dimensions, authed on-demand download gated to owner / conversation
   participants.
 - Observability: Prometheus `/metrics`, `/healthz`, `/readyz`. Embedded SQL
@@ -57,11 +57,11 @@ client (`apps/client`) and the shared generated protobuf code
 ## Repository layout
 
 ```
-apps/server      Go gateway — REST + WebSocket + Redis pub/sub + MinIO
+apps/server      Go gateway — REST + WebSocket + Redis pub/sub + object storage
 apps/server/e2e  end-to-end WS tests (run against the live compose stack)
 apps/client      Electron/Vite desktop client (React 19 + Tailwind v4)
 packages/shared  bloom.v1 protobuf — Go (buf) + TS (protobuf-es v2) via @bloom/shared
-docker-compose.yml  PostgreSQL + Redis + MinIO + Mailpit dev stack
+docker-compose.yml  PostgreSQL + Redis + object storage + Mailpit dev stack
 .github/workflows/  CI on every push, installers on a v* tag
 docs/            plan / progress session notes (gitignored)
 ```
@@ -99,7 +99,7 @@ This starts five services (+ one init job):
 | ----------- | --------------------- | -------------------------------------- | -------------------- |
 | `postgres`  | `5432`                | Primary DB (`bloom` / `bloom:bloom`)    | `pg_isready`         |
 | `redis`     | `6379`                | Pub/sub fan-out, presence, sessions    | `redis-cli ping`     |
-| `minio`     | `9000` API / `9001` UI| Object storage for attachments         | `/minio/health/live` |
+| `objectstore` | `9000` API / `9001` UI| Object storage for attachments (rustfs, S3-compatible) | `/minio/health/live` |
 | `mailpit`   | `1025` SMTP / `8025` UI | Dev SMTP sink for auth emails         | —                    |
 
 ### What happens on first startup
@@ -116,25 +116,25 @@ This starts five services (+ one init job):
 
 ```sh
 docker compose ps                       # all healthy
-curl -fsS http://localhost:9000/minio/health/live && echo " minio ok"
+curl -fsS http://localhost:9000/minio/health/live && echo " object storage ok"
 redis-cli -u redis://localhost:6379/0 ping          # → PONG
 docker exec bloom-postgres-1 pg_isready -U bloom -d bloom   # → accepting
 curl -fsS http://localhost:8025       # Mailpit web UI (open in a browser)
 ```
 
 The Mailpit inbox lives at **http://localhost:8025** — every auth email (OTP
-“code” emails) lands there. The MinIO console is at **http://localhost:9001**
-(default login `minioadmin` / `minioadmin`).
+“code” emails) lands there. The object storage console is at
+**http://localhost:9001** (default login `minioadmin` / `minioadmin`).
 
 ### Compose configuration
 
 All service credentials are variable-overridable — see the defaults in
-`docker-compose.yml` (e.g. `POSTGRES_USER`, `MINIO_ROOT_PASSWORD`,
+`docker-compose.yml` (e.g. `POSTGRES_USER`, `S3_ROOT_PASSWORD`,
 `BLOOM_S3_BUCKET` etc. come from `$VAR` with a local default — the file is
 fully commented). To override, export the variable before `docker compose`:
 
 ```sh
-export MINIO_ROOT_PASSWORD='a-strong-password'
+export S3_ROOT_PASSWORD='a-strong-password'
 docker compose up -d
 ```
 
@@ -146,14 +146,14 @@ docker compose down        # stop and remove containers
 docker compose down -v     # ALSO delete all named volumes (fresh slate)
 ```
 
-> Data (Postgres/Redis/MinIO volumes) survives `down`; only `down -v` wipes it.
+> Data (Postgres/Redis/object-storage volumes) survives `down`; only `down -v` wipes it.
 > `docker compose up -d` re-creates the bucket on its own if volumes were reset.
 
 > **Note:** the `bloom-media` bucket is private. Attachments are read and written
 > only through the server, which authorizes the caller and streams the object
 > (`GET /v1/files/{id}`), so the bucket needs no public-read policy — an earlier
-> `minio-init` job set one and was removed. The MinIO console (below) is the way
-> to inspect objects when debugging.
+> `minio-init` job set one and was removed. The object storage console (below) is
+> the way to inspect objects when debugging.
 
 ## Server configuration
 
@@ -193,7 +193,7 @@ this set, every client shares one bucket, so the OTP ceilings become global.
 | `BLOOM_REFRESH_TOKEN_TTL`  | `8760h`                                          | refresh-token lifetime         |
 | `BLOOM_OTP_DEV_PRINT`      | `true`                                           | print OTP codes to the server log in dev |
 | `BLOOM_MAX_UPLOAD_BYTES`   | `26214400` (25 MiB)                              | max attachment size            |
-| `BLOOM_S3_ENDPOINT`        | `localhost:9000`                                 | MinIO/S3 endpoint              |
+| `BLOOM_S3_ENDPOINT`        | `localhost:9000`                                 | S3 endpoint                     |
 | `BLOOM_S3_ACCESS_KEY`      | `minioadmin`                                     | S3 access key                  |
 | `BLOOM_S3_SECRET_KEY`      | `minioadmin`                                     | S3 secret key                  |
 | `BLOOM_S3_BUCKET`          | `bloom-media`                                    | attachments bucket             |
@@ -250,7 +250,7 @@ infrastructure down **fails** rather than skipping, because a suite that tested
 nothing and exited 0 is indistinguishable from a green one; set
 `BLOOM_SKIP_WITHOUT_INFRA=1` to get the old skip-if-down behaviour back.
 
-The e2e suite needs Postgres, Redis and MinIO. It does **not** need Mailpit: the
+The e2e suite needs Postgres, Redis and object storage. It does **not** need Mailpit: the
 harness reads OTP codes straight from the server log, and `BLOOM_SMTP_ENABLE=false`
 makes the mail send a no-op anyway.
 
@@ -260,11 +260,11 @@ pnpm lint                         # client typecheck + `go vet ./...`
 # Server unit suites (no infra required)
 cd apps/server && go test ./...
 
-# Integration suite (Postgres + Redis; attachments need MinIO)
+# Integration suite (Postgres + Redis; attachments need object storage)
 cd apps/server && go test -tags integration -count=1 ./internal/integration/...
 cd apps/server && go test -race -tags integration ./internal/integration/...
 
-# End-to-end suite (Postgres + Redis + MinIO)
+# End-to-end suite (Postgres + Redis + object storage)
 pnpm test:e2e                     # = go test -tags e2e -count=1 ./e2e/...
 cd apps/server && go test -race -tags e2e ./e2e/...
 
@@ -292,7 +292,7 @@ repository's own `GITHUB_TOKEN`).
 | `server-integration` | ubuntu       | `-tags integration` and `-tags e2e` against compose, `-race`        |
 
 `server-integration` is the only slow job: it starts `postgres`, `redis` and
-`minio` from the repo's own `docker-compose.yml` and is skipped on pull
+`objectstore` from the repo's own `docker-compose.yml` and is skipped on pull
 requests, where a superseded commit has no use for those minutes. It runs on
 `main`, on tags, and on demand via *Actions → CI → Run workflow*. Its
 infrastructure comes up with `docker compose up -d --wait` and comes down with
@@ -318,6 +318,14 @@ The reason is in the updater: `Provider.getChannelFilePrefix` appends an arch
 suffix on Linux but not on darwin, so every Mac reads the same flat
 `latest-mac.yml`. Two architectures building that file separately would
 overwrite each other's metadata and hand one architecture the other's build.
+
+Those `latest-*.yml` names assume a **stable** tag. electron-builder names updater
+metadata after the release channel, so `v0.1.0` writes `latest-mac.yml` while a
+prerelease tag writes its channel instead: `v0.1.0-rc.1` produces `rc-mac.yml`,
+`rc.yml` and `rc-linux.yml`. That is the same rule the client follows — a build
+on `0.1.0-rc.1` requests the `rc` channel — so prerelease tags publish metadata
+that stable-channel clients deliberately do not read. The publish job derives
+the channel from the tag and fails if the metadata for it is absent.
 
 The tag is the source of truth for the version: the workflow stamps it into
 `apps/client/package.json` for the build, so bump the file when you want a

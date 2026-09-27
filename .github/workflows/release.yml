@@ -123,6 +123,8 @@ jobs:
       # leaves behind: uploading out-dist whole shipped ~920 MB per leg for a
       # ~365 MB release. builder-debug.yml is named by every leg and is not a
       # release asset, so a *.yml glob would have all three legs collide on it.
+      # The remaining *.yml is whatever updater metadata electron-builder wrote,
+      # which is named after the tag's release channel and so is not known here.
       - uses: actions/upload-artifact@v7
         with:
           name: bloom-${{ matrix.name }}
@@ -132,9 +134,8 @@ jobs:
             apps/client/out-dist/*.exe
             apps/client/out-dist/*.AppImage
             apps/client/out-dist/*.blockmap
-            apps/client/out-dist/latest-mac.yml
-            apps/client/out-dist/latest.yml
-            apps/client/out-dist/latest-linux.yml
+            apps/client/out-dist/*.yml
+            !apps/client/out-dist/builder-debug.yml
           if-no-files-found: error
           retention-days: 7
 
@@ -168,11 +169,26 @@ jobs:
       # A release with installers but no metadata ships users an app that can
       # never see the next version, so this is checked rather than trusted.
       - name: Verify update metadata
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
+          version="${TAG#v}"
+          # electron-builder names updater metadata after the release channel: the
+          # first prerelease identifier, else "latest". A v0.1.0-rc.1 tag writes
+          # rc-mac.yml, and electron-updater's getChannelFilePrefix has a client
+          # on that version ask for exactly that name, so the gate has to check
+          # the channel this tag built rather than assume a stable one.
+          if [[ "$version" == *-* ]]; then
+            channel="${version#*-}"
+            channel="${channel%%.*}"
+          else
+            channel="latest"
+          fi
+          echo "version=$version channel=$channel"
           missing=0
-          for want in latest-mac.yml latest.yml latest-linux.yml; do
+          for want in "$channel-mac.yml" "$channel.yml" "$channel-linux.yml"; do
             if [ ! -f "assets/$want" ]; then
-              echo "::error::missing update metadata: $want"
+              echo "::error::missing update metadata: $want (version $version, channel $channel)"
               missing=1
             fi
           done

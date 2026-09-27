@@ -115,7 +115,7 @@ jobs:
 
   server-integration:
     name: Server (integration + e2e)
-    # Postgres/Redis/MinIO cost several minutes of runner time and buy nothing on
+    # Postgres/Redis/object storage cost several minutes of runner time and buy nothing on
     # a PR that is about to be superseded; main and release tags run them.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -139,7 +139,7 @@ jobs:
       # and credentials as a laptop. --wait blocks on the healthchecks, which is
       # what keeps the suites from failing on a cold Postgres.
       - name: Start infrastructure
-        run: docker compose up -d --wait postgres redis minio
+        run: docker compose up -d --wait postgres redis objectstore
 
       # Deliberately not setting BLOOM_SKIP_WITHOUT_INFRA=1: a build-tagged run
       # that finds no infrastructure has tested nothing, and skipping would exit
