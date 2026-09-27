@@ -309,9 +309,9 @@ app for three targets and attaches them to one GitHub Release:
 
 | Runner            | Artifact                          | Update metadata    |
 | ----------------- | --------------------------------- | ------------------ |
-| `macos-26`        | universal `.dmg` + `.zip`         | `latest-mac.yml`   |
-| `windows-latest`  | NSIS `.exe`                       | `latest.yml`       |
-| `ubuntu-latest`   | `AppImage`                        | `latest-linux.yml` |
+| `macos-26`        | `Bloom-<v>-universal.dmg` + `.zip`| `latest-mac.yml`   |
+| `windows-latest`  | `Bloom Setup <v>.exe`             | `latest.yml`       |
+| `ubuntu-latest`   | `Bloom-<v>.AppImage`              | `latest-linux.yml` |
 
 macOS ships **one universal binary** rather than separate arm64 and x64 builds.
 The reason is in the updater: `Provider.getChannelFilePrefix` appends an arch

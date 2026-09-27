@@ -52,6 +52,7 @@
   "build": {
     "appId": "com.bloom.messenger",
     "productName": "Bloom",
+    "executableName": "Bloom",
     "directories": {
       "output": "out-dist"
     },

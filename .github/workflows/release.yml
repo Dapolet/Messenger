@@ -16,6 +16,13 @@ concurrency:
   # worse than a slow one, and the updater would see a version with no payload.
   cancel-in-progress: false
 
+# The Windows runner's default shell is PowerShell, and PowerShell cannot run
+# the bash the steps below are written in. Pinning bash everywhere keeps one
+# script per step instead of one per platform; Git Bash ships on the image.
+defaults:
+  run:
+    shell: bash
+
 env:
   NODE_VERSION: "24"
   # The macOS leg builds unsigned. Without this, electron-builder goes looking
@@ -112,10 +119,19 @@ jobs:
       # which is what upload-artifact v7 is built to pair with; the collect step
       # globs for files, so a layout change here fails the metadata gate below
       # rather than publishing an empty release.
+      # Only the release files, not the unpacked app directories electron-builder
+      # leaves behind: uploading out-dist whole shipped ~920 MB per leg for a
+      # ~365 MB release. Patterns also keep builder-debug.yml out.
       - uses: actions/upload-artifact@v7
         with:
           name: bloom-${{ matrix.name }}
-          path: apps/client/out-dist
+          path: |
+            apps/client/out-dist/*.dmg
+            apps/client/out-dist/*.zip
+            apps/client/out-dist/*.exe
+            apps/client/out-dist/*.AppImage
+            apps/client/out-dist/*.blockmap
+            apps/client/out-dist/*.yml
           if-no-files-found: error
           retention-days: 7
 
