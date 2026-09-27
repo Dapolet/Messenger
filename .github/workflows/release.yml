@@ -103,9 +103,15 @@ jobs:
       # the release it had been pointed at. A plain v0.0.1 writes latest*.yml and
       # is the first tag that installed builds can actually see.
       #
-      # So: no prerelease identifiers in release tags. If a pre-release feed is
-      # ever genuinely wanted, it needs a distinct publish URL and an explicit
-      # channel, not a tag the main feed cannot read.
+      # So a tag that any installed build is meant to discover must be a plain
+      # release: no prerelease identifier on it. Prerelease identifiers are still
+      # fine for a pre-1.0 historical line, where nothing is expected to update
+      # into it. The 0.0.0-alpha.1 to .5 tags are that line, re-cut from the same
+      # commits as the 0.0.0-ci.N tags they replace, and they are marked
+      # prerelease on the GitHub release so they can never contend for Latest.
+      # If a pre-release feed is ever genuinely wanted by users, it needs a
+      # distinct publish URL and an explicit channel, not a tag the main feed
+      # cannot read.
       - name: Set version from tag
         run: |
           version="${GITHUB_REF_NAME#v}"
