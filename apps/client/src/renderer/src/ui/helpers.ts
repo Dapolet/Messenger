@@ -1,5 +1,5 @@
-import { File as FileShape, MediaKind, Message } from "@morse/shared"
-import type { User } from "@morse/shared"
+import { File as FileShape, MediaKind, Message } from "@bloom/shared"
+import type { User } from "@bloom/shared"
 import i18n from "../i18n"
 
 export function msgText(msg: Message): string {

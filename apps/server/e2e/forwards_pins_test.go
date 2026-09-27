@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 // forward sends a ForwardMessage and returns the transaction id used for the
@@ -30,9 +30,9 @@ func protoCloneForward(f *rpc.ForwardMessage) *rpc.ForwardMessage {
 func TestForwardWire(t *testing.T) {
 	s := start(t)
 
-	alice := s.signUp(t, "fwd-alice-"+uuid.NewString()[:8]+"@morse.test", "fwd-alice-phone")
-	bob := s.signUp(t, "fwd-bob-"+uuid.NewString()[:8]+"@morse.test", "fwd-bob-phone")
-	carol := s.signUp(t, "fwd-carol-"+uuid.NewString()[:8]+"@morse.test", "fwd-carol-phone")
+	alice := s.signUp(t, "fwd-alice-"+uuid.NewString()[:8]+"@bloom.test", "fwd-alice-phone")
+	bob := s.signUp(t, "fwd-bob-"+uuid.NewString()[:8]+"@bloom.test", "fwd-bob-phone")
+	carol := s.signUp(t, "fwd-carol-"+uuid.NewString()[:8]+"@bloom.test", "fwd-carol-phone")
 
 	// Chat memberships must exist before dialing: connected sockets snapshot
 	// their chat set at connect time.
@@ -144,8 +144,8 @@ func TestForwardWire(t *testing.T) {
 func TestPinWire(t *testing.T) {
 	s := start(t)
 
-	alice := s.signUp(t, "pin-alice-"+uuid.NewString()[:8]+"@morse.test", "pin-alice-phone")
-	bob := s.signUp(t, "pin-bob-"+uuid.NewString()[:8]+"@morse.test", "pin-bob-phone")
+	alice := s.signUp(t, "pin-alice-"+uuid.NewString()[:8]+"@bloom.test", "pin-alice-phone")
+	bob := s.signUp(t, "pin-bob-"+uuid.NewString()[:8]+"@bloom.test", "pin-bob-phone")
 	chatID := s.startDirect(t, alice.AccessToken, bob.User.ID)
 
 	a := s.dial(t, alice.AccessToken)

@@ -6,22 +6,23 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"morse/server/internal/auth"
-	"morse/server/internal/chats"
-	"morse/server/internal/config"
-	"morse/server/internal/files"
-	"morse/server/internal/folders"
-	"morse/server/internal/messages"
-	"morse/server/internal/observability"
-	"morse/server/internal/push"
-	"morse/server/internal/store"
-	"morse/server/internal/users"
-	"morse/server/internal/wsgateway"
+	"bloom/server/internal/auth"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/config"
+	"bloom/server/internal/files"
+	"bloom/server/internal/folders"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/observability"
+	"bloom/server/internal/push"
+	"bloom/server/internal/store"
+	"bloom/server/internal/users"
+	"bloom/server/internal/wsgateway"
 )
 
 // Deps wires every component the HTTP surface needs.
@@ -45,7 +46,7 @@ func NewRouter(d *Deps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
-	r.Use(realIP)
+	r.Use(realIP(d.Config))
 	r.Use(securityHeaders)
 	r.Use(devCORS(d.Config))
 	r.Use(accessLog(d.Metrics))
@@ -134,19 +135,42 @@ func NewRouter(d *Deps) http.Handler {
 
 // ---- middleware ----
 
-// realIP prefers X-Forwarded-For (trusted proxy) then RemoteAddr.
-func realIP(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := r.RemoteAddr
-		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-			ip = strings.Split(fwd, ",")[0]
-		}
-		if host, _, err := net.SplitHostPort(ip); err == nil {
-			ip = host
-		}
-		ctx := context.WithValue(r.Context(), ctxIP{}, ip)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+// realIP resolves the client address, preferring X-Forwarded-For only when the
+// immediate peer is a configured trusted proxy.
+//
+// The header is attacker-controlled: anything on the path can put a value in it.
+// Honouring it unconditionally means a caller picks their own rate-limit
+// identity per request and the OTP request/verify ceilings never bind -- so the
+// header is believed only when the socket it arrived on belongs to
+// Config.TrustedProxies. With no proxies configured (the default) the header is
+// ignored entirely and the peer address is used, which is the fail-closed
+// direction: a shared bucket is inconvenient, an unbounded one is not.
+//
+// The leftmost entry is the original client, since each proxy appends.
+func realIP(cfg *config.Config) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host, _, err := net.SplitHostPort(r.RemoteAddr)
+			if err != nil {
+				host = r.RemoteAddr
+			}
+			ip := host
+
+			if peer, perr := netip.ParseAddr(host); perr == nil && cfg.TrustsProxy(peer) {
+				if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
+					first := strings.TrimSpace(strings.Split(fwd, ",")[0])
+					// The entry is a bare address; a proxy that rewrote it with a
+					// port or a non-address would otherwise become the rate-limit
+					// key, so keep the connection address in that case.
+					if addr, aerr := netip.ParseAddr(first); aerr == nil {
+						ip = addr.String()
+					}
+				}
+			}
+			ctx := context.WithValue(r.Context(), ctxIP{}, ip)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
 }
 
 func securityHeaders(next http.Handler) http.Handler {

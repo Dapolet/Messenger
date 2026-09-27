@@ -22,13 +22,30 @@ function appOrigin(): string | undefined {
   return packagedOrigin()
 }
 
+// originOf returns an origin string that can be compared to another one.
+//
+// The subtlety this exists for: `app` is registered with standard: true, so
+// Chromium treats it as a normal origin, but the WHATWG URL spec still calls a
+// non-special scheme's origin opaque and serialises it as the literal string
+// "null". So `new URL("app://renderer/index.html").origin` is "null", and
+// comparing it to "app://renderer" never matches -- the check handler and the
+// request handler disagreed, and the request handler denied the microphone and
+// geolocation in every packaged build while dev (http://, a special scheme)
+// worked fine.
+//
+// Rebuilding the tuple from protocol and host compares the same authority the
+// browser is asking about, without depending on how the URL class chooses to
+// serialise an opaque origin.
+function originOf(url: URL): string {
+  if (url.protocol === "file:") return "file://"
+  return `${url.protocol}//${url.host}`
+}
+
 function isAppRequest(url: string): boolean {
   const target = appOrigin()
   if (!target) return false
   try {
-    const parsed = new URL(url)
-    if (parsed.protocol === "file:") return target === "file://"
-    return parsed.origin === target
+    return originOf(new URL(url)) === target
   } catch {
     return false
   }

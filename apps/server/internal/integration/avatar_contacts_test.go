@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/files"
-	"morse/server/internal/users"
+	"bloom/server/internal/files"
+	"bloom/server/internal/users"
 )
 
 // TestAvatarSetClearAndPeerAccess exercises the avatar lifecycle: a photo

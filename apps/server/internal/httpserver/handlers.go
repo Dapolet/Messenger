@@ -16,12 +16,12 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"morse/server/internal/auth"
-	"morse/server/internal/chats"
-	"morse/server/internal/messages"
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
-	"morse/server/internal/users"
+	"bloom/server/internal/auth"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
+	"bloom/server/internal/users"
 )
 
 type Handlers struct {

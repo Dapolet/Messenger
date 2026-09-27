@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { DEEP_LINK_SCHEMES, parseDeepLink } from "../deeplink"
 
-// Every case is run against each registered scheme, because `morse` is retained
-// only for links already shared in other people's chats. Those links are as real
-// as the `bloom` ones and must resolve identically, so a divergence is a bug
-// rather than a cosmetic difference.
+// Every case is run against each registered scheme, so a second scheme added
+// later cannot diverge in how it is parsed.
 const SCHEMES = [...DEEP_LINK_SCHEMES]
 
 describe("parseDeepLink", () => {
@@ -56,14 +54,14 @@ describe("parseDeepLink", () => {
     expect(parseDeepLink(`${scheme}://join/tok/extra/more`).joinToken).toBe("tok")
   })
 
-  it("keeps parsing links shared under the old morse scheme", () => {
-    // Regression guard for the rename: these links live in other people's chat
-    // history and cannot be rewritten from here, so dropping the scheme would
-    // silently break every invite already sent.
+  it("no longer resolves the scheme dropped in the rename", () => {
+    // The former `morse` scheme was removed, so an invite shared under it before
+    // the rename is inert. Pinned so re-adding it is a deliberate change rather
+    // than an accident of the rename.
     expect(parseDeepLink("morse://join/Qo_qyt_hNGQPsWN81TXPpjPTfSDpWCjpE5zedQs1VTs").joinToken).toBe(
-      "Qo_qyt_hNGQPsWN81TXPpjPTfSDpWCjpE5zedQs1VTs",
+      undefined,
     )
-    expect(parseDeepLink("morse://chat/abc123").chatId).toBe("abc123")
+    expect(parseDeepLink("morse://chat/abc123").chatId).toBeUndefined()
   })
 
   it("ignores a url that is neither scheme", () => {

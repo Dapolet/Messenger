@@ -1,0 +1,443 @@
+package config
+
+import (
+	"log/slog"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Load reads os.Getenv directly, so every test has to neutralise the keys it
+// cares about. t.Setenv restores the previous value on cleanup, which keeps each
+// test independently runnable regardless of what the developer's shell exports.
+func clearEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"BLOOM_APP_ENV", "BLOOM_HTTP_ADDR", "BLOOM_PUBLIC_URL", "BLOOM_LOG_LEVEL",
+		"BLOOM_DATABASE_URL", "BLOOM_REDIS_URL", "BLOOM_JWT_SECRET", "BLOOM_OTP_HMAC_SECRET",
+		"BLOOM_ACCESS_TOKEN_TTL", "BLOOM_REFRESH_TOKEN_TTL", "BLOOM_OTP_DEV_PRINT",
+		"BLOOM_MAX_UPLOAD_BYTES", "BLOOM_S3_ENDPOINT", "BLOOM_S3_ACCESS_KEY",
+		"BLOOM_S3_SECRET_KEY", "BLOOM_S3_BUCKET", "BLOOM_S3_REGION", "BLOOM_S3_USE_SSL",
+		"BLOOM_SMTP_HOST", "BLOOM_SMTP_PORT", "BLOOM_SMTP_FROM", "BLOOM_SMTP_ENABLE",
+		"BLOOM_VAPID_PUBLIC_KEY", "BLOOM_VAPID_PRIVATE_KEY", "BLOOM_VAPID_SUBJECT",
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func TestLoadDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
+	clearEnv(t)
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load() with no env: %v", err)
+	}
+
+	if c.AppEnv != "development" {
+		t.Errorf("AppEnv = %q, want %q", c.AppEnv, "development")
+	}
+	if c.HTTPAddr != ":8080" {
+		t.Errorf("HTTPAddr = %q, want %q", c.HTTPAddr, ":8080")
+	}
+	if c.PublicURL != "http://localhost:8080" {
+		t.Errorf("PublicURL = %q, want %q", c.PublicURL, "http://localhost:8080")
+	}
+	if c.LogLevel != slog.LevelInfo {
+		t.Errorf("LogLevel = %v, want info", c.LogLevel)
+	}
+	if c.AccessTokenTTL != 15*time.Minute {
+		t.Errorf("AccessTokenTTL = %v, want 15m", c.AccessTokenTTL)
+	}
+	if c.RefreshTokenTTL != 8760*time.Hour {
+		t.Errorf("RefreshTokenTTL = %v, want 8760h", c.RefreshTokenTTL)
+	}
+	// The dev default points at the docker-compose services, so a bare
+	// `go run ./cmd/api` needs no configuration at all.
+	if c.DatabaseURL != "postgres://bloom:bloom@localhost:5432/bloom?sslmode=disable" {
+		t.Errorf("DatabaseURL = %q, unexpected dev default", c.DatabaseURL)
+	}
+	if c.RedisURL != "redis://localhost:6379/0" {
+		t.Errorf("RedisURL = %q, unexpected dev default", c.RedisURL)
+	}
+	if c.S3.Endpoint != "localhost:9000" || c.S3.Bucket != "bloom-media" {
+		t.Errorf("S3 = %+v, unexpected dev default", c.S3)
+	}
+	if c.S3.UseSSL {
+		t.Error("S3.UseSSL defaults to true, want false (MinIO dev is plaintext)")
+	}
+	if c.SMTP.Port != 1025 {
+		t.Errorf("SMTP.Port = %d, want 1025 (Mailpit)", c.SMTP.Port)
+	}
+	if !c.SMTP.Enable {
+		t.Error("SMTP.Enable defaults to false, want true")
+	}
+	if c.MaxUploadBytes != 25*1024*1024 {
+		t.Errorf("MaxUploadBytes = %d, want %d (25 MiB)", c.MaxUploadBytes, 25*1024*1024)
+	}
+	if !c.OTPDevPrint {
+		t.Error("OTPDevPrint defaults to false, want true in development")
+	}
+	if c.VAPIDPrivateKey != "" || c.VAPIDPublicKey != "" {
+		t.Error("VAPID keys default to empty, so push is off until configured")
+	}
+}
+
+func TestLoadReadsEveryOverrideFromTheEnvironment(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("BLOOM_APP_ENV", "production")
+	t.Setenv("BLOOM_HTTP_ADDR", "127.0.0.1:9999")
+	t.Setenv("BLOOM_PUBLIC_URL", "https://bloom.example")
+	t.Setenv("BLOOM_LOG_LEVEL", "error")
+	t.Setenv("BLOOM_DATABASE_URL", "postgres://u:p@db:5432/b")
+	t.Setenv("BLOOM_REDIS_URL", "redis://cache:6379/4")
+	t.Setenv("BLOOM_JWT_SECRET", "a-properly-long-jwt-secret")
+	t.Setenv("BLOOM_OTP_HMAC_SECRET", "a-properly-long-otp-secret")
+	t.Setenv("BLOOM_ACCESS_TOKEN_TTL", "5m")
+	t.Setenv("BLOOM_REFRESH_TOKEN_TTL", "720h")
+	t.Setenv("BLOOM_OTP_DEV_PRINT", "false")
+	t.Setenv("BLOOM_MAX_UPLOAD_BYTES", "1048576")
+	t.Setenv("BLOOM_S3_ENDPOINT", "s3.amazonaws.com")
+	t.Setenv("BLOOM_S3_BUCKET", "prod-media")
+	t.Setenv("BLOOM_S3_USE_SSL", "true")
+	t.Setenv("BLOOM_SMTP_PORT", "587")
+	t.Setenv("BLOOM_SMTP_ENABLE", "false")
+	t.Setenv("BLOOM_VAPID_PRIVATE_KEY", "priv")
+	t.Setenv("BLOOM_VAPID_SUBJECT", "mailto:ops@bloom.example")
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load() with overrides: %v", err)
+	}
+
+	if c.AppEnv != "production" {
+		t.Errorf("AppEnv = %q, want production", c.AppEnv)
+	}
+	if c.HTTPAddr != "127.0.0.1:9999" {
+		t.Errorf("HTTPAddr = %q", c.HTTPAddr)
+	}
+	if c.PublicURL != "https://bloom.example" {
+		t.Errorf("PublicURL = %q", c.PublicURL)
+	}
+	if c.LogLevel != slog.LevelError {
+		t.Errorf("LogLevel = %v, want error", c.LogLevel)
+	}
+	if c.DatabaseURL != "postgres://u:p@db:5432/b" {
+		t.Errorf("DatabaseURL = %q", c.DatabaseURL)
+	}
+	if c.RedisURL != "redis://cache:6379/4" {
+		t.Errorf("RedisURL = %q", c.RedisURL)
+	}
+	if c.AccessTokenTTL != 5*time.Minute {
+		t.Errorf("AccessTokenTTL = %v, want 5m", c.AccessTokenTTL)
+	}
+	if c.RefreshTokenTTL != 720*time.Hour {
+		t.Errorf("RefreshTokenTTL = %v, want 720h", c.RefreshTokenTTL)
+	}
+	if c.OTPDevPrint {
+		t.Error("OTPDevPrint = true, want false from BLOOM_OTP_DEV_PRINT=false")
+	}
+	if c.MaxUploadBytes != 1048576 {
+		t.Errorf("MaxUploadBytes = %d, want 1048576", c.MaxUploadBytes)
+	}
+	if !c.S3.UseSSL || c.S3.Endpoint != "s3.amazonaws.com" || c.S3.Bucket != "prod-media" {
+		t.Errorf("S3 = %+v, overrides not applied", c.S3)
+	}
+	if c.SMTP.Port != 587 || c.SMTP.Enable {
+		t.Errorf("SMTP = %+v, overrides not applied", c.SMTP)
+	}
+	if c.VAPIDSubject != "mailto:ops@bloom.example" {
+		t.Errorf("VAPIDSubject = %q", c.VAPIDSubject)
+	}
+}
+
+func TestLoadRejectsShortSecrets(t *testing.T) {
+	// A short secret is not caught by the JWT library at signing time; it makes
+	// every token forgeable, so Load refuses to hand back a Config at all.
+	t.Run("jwt secret under 16 bytes", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("BLOOM_JWT_SECRET", "short")
+
+		_, err := Load()
+		if err == nil {
+			t.Fatal("Load() accepted a 5-byte JWT secret, want an error")
+		}
+		if !strings.Contains(err.Error(), "BLOOM_JWT_SECRET") {
+			t.Errorf("error = %q, want it to name BLOOM_JWT_SECRET", err)
+		}
+		if !strings.Contains(err.Error(), "16") {
+			t.Errorf("error = %q, want it to state the 16-byte minimum", err)
+		}
+	})
+
+	t.Run("otp hmac secret under 16 bytes", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("BLOOM_OTP_HMAC_SECRET", "short")
+
+		_, err := Load()
+		if err == nil {
+			t.Fatal("Load() accepted a 5-byte OTP secret, want an error")
+		}
+		if !strings.Contains(err.Error(), "BLOOM_OTP_HMAC_SECRET") {
+			t.Errorf("error = %q, want it to name BLOOM_OTP_HMAC_SECRET", err)
+		}
+	})
+
+	t.Run("exactly 16 bytes is accepted", func(t *testing.T) {
+		// The boundary is inclusive: 16 is the documented minimum, so rejecting
+		// it would push operators to invent longer-than-needed secrets.
+		clearEnv(t)
+		t.Setenv("BLOOM_JWT_SECRET", "0123456789abcdef")
+		t.Setenv("BLOOM_OTP_HMAC_SECRET", "0123456789abcdef")
+
+		if _, err := Load(); err != nil {
+			t.Fatalf("Load() rejected a 16-byte secret: %v", err)
+		}
+	})
+}
+
+func TestParseLogLevel(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want slog.Level
+	}{
+		{"debug", slog.LevelDebug},
+		{"warn", slog.LevelWarn},
+		{"error", slog.LevelError},
+		// Anything unrecognised degrades to info rather than failing startup:
+		// a typo in a log level should not stop the server booting.
+		{"info", slog.LevelInfo},
+		{"", slog.LevelInfo},
+		{"verbose", slog.LevelInfo},
+		{"DEBUG", slog.LevelInfo},
+	} {
+		if got := parseLogLevel(tc.in); got != tc.want {
+			t.Errorf("parseLogLevel(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestUnparseableBooleanIsAStartupError(t *testing.T) {
+	// A misspelled boolean is now a failed boot rather than a silent default. For
+	// OTPDevPrint the default is true, so a typo used to mean OTP codes kept
+	// printing to stdout in an environment that meant to suppress them -- with
+	// nothing in the logs to say so.
+	clearEnv(t)
+	t.Setenv("BLOOM_OTP_DEV_PRINT", "yes-please")
+
+	c, err := Load()
+	if err == nil {
+		t.Fatalf("Load() accepted BLOOM_OTP_DEV_PRINT=\"yes-please\", returning %+v", c)
+	}
+	if !strings.Contains(err.Error(), "BLOOM_OTP_DEV_PRINT") || !strings.Contains(err.Error(), "yes-please") {
+		t.Errorf("error should name the key and the offending value, got %v", err)
+	}
+	if c != nil {
+		t.Error("Load() returned a config alongside the error; callers must not use it")
+	}
+
+	// The documented truthy spellings must still work.
+	for _, truthy := range []string{"1", "t", "T", "true", "TRUE", "True"} {
+		clearEnv(t)
+		t.Setenv("BLOOM_OTP_DEV_PRINT", truthy)
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("Load() with %q: %v", truthy, err)
+		}
+		if !c.OTPDevPrint {
+			t.Errorf("BLOOM_OTP_DEV_PRINT=%q parsed as false, want true", truthy)
+		}
+	}
+}
+
+func TestUnparseableNumbersAndDurationsAreStartupErrors(t *testing.T) {
+	// Every one of these used to fall back to a fixed value instead of failing.
+	// The two that mattered:
+	//
+	//   BLOOM_REFRESH_TOKEN_TTL  fell back to the *access* TTL (15m) rather than
+	//     its own 8760h default, so a typo silently cut refresh tokens from a
+	//     year to a quarter of an hour.
+	//   BLOOM_MAX_UPLOAD_BYTES  fell back to 0, so the misconfiguration surfaced
+	//     as every upload being rejected rather than as a failed boot.
+	//
+	// A value the operator explicitly set must now either be understood or stop
+	// startup.
+	clearEnv(t)
+	t.Setenv("BLOOM_SMTP_PORT", "not-a-port")
+	t.Setenv("BLOOM_MAX_UPLOAD_BYTES", "25MB")
+	t.Setenv("BLOOM_ACCESS_TOKEN_TTL", "15 minutes")
+	t.Setenv("BLOOM_REFRESH_TOKEN_TTL", "one year")
+
+	c, err := Load()
+	if err == nil {
+		t.Fatalf("Load() accepted four malformed values, returning %+v", c)
+	}
+	// All four are reported at once so an operator does not restart once per typo.
+	for _, want := range []string{
+		"BLOOM_SMTP_PORT", "not-a-port",
+		"BLOOM_MAX_UPLOAD_BYTES", "25MB",
+		"BLOOM_ACCESS_TOKEN_TTL", "15 minutes",
+		"BLOOM_REFRESH_TOKEN_TTL", "one year",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not mention %q; got:\n%v", want, err)
+		}
+	}
+}
+
+func TestOutOfRangeNumbersAndDurationsAreStartupErrors(t *testing.T) {
+	// Parsing is not enough: a negative upload ceiling or a zero TTL is a
+	// coherent-looking value that still breaks the server, and both are typos
+	// rather than intentions.
+	cases := []struct{ key, value string }{
+		{"BLOOM_MAX_UPLOAD_BYTES", "-1"},
+		{"BLOOM_SMTP_PORT", "-25"},
+		{"BLOOM_ACCESS_TOKEN_TTL", "0s"},
+		{"BLOOM_REFRESH_TOKEN_TTL", "-1h"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(tc.key, tc.value)
+			c, err := Load()
+			if err == nil {
+				t.Fatalf("Load() accepted %s=%q, returning %+v", tc.key, tc.value, c)
+			}
+		})
+	}
+}
+
+func TestRefreshTTLFallsBackToItsOwnDefaultNotTheAccessTTL(t *testing.T) {
+	// The specific confusion behind the old bug: the two TTLs have different
+	// defaults (15m and a year), and a shared fallback helper used the first for
+	// both. An unset value must take each key's own default.
+	clearEnv(t)
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if c.AccessTokenTTL != 15*time.Minute {
+		t.Errorf("AccessTokenTTL = %v, want 15m", c.AccessTokenTTL)
+	}
+	if c.RefreshTokenTTL != 365*24*time.Hour {
+		t.Errorf("RefreshTokenTTL = %v, want 8760h", c.RefreshTokenTTL)
+	}
+	if c.MaxUploadBytes != 25<<20 {
+		t.Errorf("MaxUploadBytes = %d, want %d", c.MaxUploadBytes, 25<<20)
+	}
+}
+
+func TestTrustedProxiesParsing(t *testing.T) {
+	t.Run("unset means trust nothing", func(t *testing.T) {
+		clearEnv(t)
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("Load(): %v", err)
+		}
+		if len(c.TrustedProxies) != 0 {
+			t.Errorf("TrustedProxies = %v, want empty", c.TrustedProxies)
+		}
+		// The fail-closed direction: nothing is trusted, so a header from any
+		// peer is ignored.
+		if c.TrustsProxy(netip.MustParseAddr("127.0.0.1")) {
+			t.Error("loopback trusted with no BLOOM_TRUSTED_PROXIES set")
+		}
+	})
+
+	t.Run("accepts bare addresses and CIDR blocks", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("BLOOM_TRUSTED_PROXIES", "10.0.0.1, 192.168.0.0/16 , 172.16.0.0/12")
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("Load(): %v", err)
+		}
+		for _, in := range []string{"10.0.0.1", "192.168.4.9", "172.16.5.5", "172.31.255.255"} {
+			if !c.TrustsProxy(netip.MustParseAddr(in)) {
+				t.Errorf("%s should be trusted", in)
+			}
+		}
+		for _, out := range []string{"10.0.0.2", "192.169.0.1", "172.32.0.1", "127.0.0.1", "203.0.113.9"} {
+			if c.TrustsProxy(netip.MustParseAddr(out)) {
+				t.Errorf("%s should not be trusted", out)
+			}
+		}
+	})
+
+	t.Run("a bad entry is a startup error", func(t *testing.T) {
+		clearEnv(t)
+		// Silently dropping one proxy from a list would quietly reintroduce the
+		// rate-limit bypass for traffic through that hop.
+		t.Setenv("BLOOM_TRUSTED_PROXIES", "10.0.0.1, not-an-ip")
+		c, err := Load()
+		if err == nil {
+			t.Fatalf("Load() accepted a malformed proxy entry, returning %+v", c)
+		}
+		if !strings.Contains(err.Error(), "not-an-ip") {
+			t.Errorf("error should name the bad entry, got %v", err)
+		}
+	})
+
+	t.Run("IPv6 works too", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("BLOOM_TRUSTED_PROXIES", "fd00::1, 2001:db8::/32")
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("Load(): %v", err)
+		}
+		if !c.TrustsProxy(netip.MustParseAddr("fd00::1")) {
+			t.Error("fd00::1 should be trusted")
+		}
+		if !c.TrustsProxy(netip.MustParseAddr("2001:db8::5")) {
+			t.Error("2001:db8::5 should be trusted")
+		}
+		if c.TrustsProxy(netip.MustParseAddr("2001:db9::5")) {
+			t.Error("2001:db9::5 should not be trusted")
+		}
+	})
+}
+
+func TestAfterInitLogsAndDoesNotPanic(t *testing.T) {
+	// AfterInit is exported but has no caller in cmd/api; it is exercised here
+	// so the struct it reads stays compilable and the call is known to be safe
+	// on a partially-populated Config.
+	clearEnv(t)
+
+	var buf strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	c := &Config{
+		AppEnv:          "production",
+		HTTPAddr:        ":8080",
+		AccessTokenTTL:  15 * time.Minute,
+		RefreshTokenTTL: 8760 * time.Hour,
+		MaxUploadBytes:  1 << 20,
+		S3:              S3{Endpoint: "s3:9000", Bucket: "b"},
+	}
+	c.AfterInit()
+
+	out := buf.String()
+	for _, want := range []string{"production", "s3:9000", "push_enabled=false"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("AfterInit output missing %q; got: %s", want, out)
+		}
+	}
+	// Secrets must never reach the log line; the whole point of listing the
+	// effective settings is debugging, and a JWT secret in stdout is a
+	// credential leak into whatever collects logs.
+	for _, secret := range []string{string(c.JWTSecret), string(c.OTPHMACSecret), c.S3.SecretKey, c.SMTP.From} {
+		if secret != "" && strings.Contains(out, secret) {
+			t.Errorf("AfterInit leaked a secret into the log: %q", out)
+		}
+	}
+
+	// push_enabled flips once a VAPID key is present, which is how an operator
+	// confirms web push was actually configured.
+	buf.Reset()
+	c.VAPIDPrivateKey = "priv"
+	c.AfterInit()
+	if !strings.Contains(buf.String(), "push_enabled=true") {
+		t.Errorf("AfterInit with a VAPID key: want push_enabled=true, got: %s", buf.String())
+	}
+}

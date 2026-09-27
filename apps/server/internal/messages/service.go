@@ -16,10 +16,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"morse/server/internal/observability"
-	"morse/server/internal/perms"
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
+	"bloom/server/internal/observability"
+	"bloom/server/internal/perms"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
 )
 
 const (

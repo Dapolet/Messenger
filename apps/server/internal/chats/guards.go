@@ -23,7 +23,7 @@ package chats
 import (
 	"fmt"
 
-	"morse/server/internal/perms"
+	"bloom/server/internal/perms"
 )
 
 // outranks reports whether actor may act on target's membership row: strictly

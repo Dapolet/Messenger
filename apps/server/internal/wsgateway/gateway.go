@@ -14,17 +14,17 @@ import (
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/proto"
 
-	"morse/server/internal/auth"
-	"morse/server/internal/chats"
-	"morse/server/internal/messages"
-	"morse/server/internal/observability"
-	"morse/server/internal/presence"
-	pushsvc "morse/server/internal/push"
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
-	internalSync "morse/server/internal/sync"
-	"morse/server/internal/typing"
-	"morse/server/internal/users"
+	"bloom/server/internal/auth"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/observability"
+	"bloom/server/internal/presence"
+	pushsvc "bloom/server/internal/push"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
+	internalSync "bloom/server/internal/sync"
+	"bloom/server/internal/typing"
+	"bloom/server/internal/users"
 )
 
 // Gateway is the per-node realtime endpoint. It is stateless: all cross-node
@@ -108,11 +108,22 @@ func clientIP(r *http.Request) string {
 // HandleWS upgrades an authenticated request into a Client connection.
 
 // Start eagerly opens the Redis pub/sub connection so the fan-out loop is
-// ready before the first socket arrives.
+// ready before the first socket arrives, and subscribes to the control channel
+// so this node can act on revocations decided elsewhere.
 func (g *Gateway) Start() {
 	ctx := context.Background()
 	g.psOnce.Do(func() {
 		g.ps = g.rdb.Subscribe(ctx)
+		// Bounded: this runs during boot, and an unreachable Redis must not turn
+		// into a hang. A missed control subscription degrades to the reaper as the
+		// revocation backstop, which is exactly what it is there for.
+		sctx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
+		if err := g.ps.Subscribe(sctx, controlChannel); err != nil {
+			g.logger.Warn("ws: control subscribe failed", "error", err)
+		} else if err := g.ps.Ping(sctx); err != nil {
+			g.logger.Warn("ws: control subscribe confirm failed", "error", err)
+		}
+		cancelSub()
 		go g.pubsubLoop()
 		g.startMembershipReaper(ctx)
 	})
@@ -211,7 +222,22 @@ func (g *Gateway) HandleWS(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) register(c *Client) {
 	g.mu.Lock()
 	g.clients[c] = struct{}{}
+	g.refreshActiveUsersLocked()
 	g.mu.Unlock()
+}
+
+// refreshActiveUsersLocked republishes the distinct-user gauge from the local
+// client set. It runs under g.mu and is O(connections), which is why it is
+// called on connect and disconnect rather than sampled on a timer.
+//
+// The gauge counts users, not sockets: one user on a phone and a laptop is one
+// active user, and a dashboard reading it as "people" is what it is for.
+func (g *Gateway) refreshActiveUsersLocked() {
+	users := make(map[string]struct{}, len(g.clients))
+	for c := range g.clients {
+		users[c.userID] = struct{}{}
+	}
+	g.metrics.WSActiveUsers.Set(float64(len(users)))
 }
 
 // unregister tears the client out of the local set and mirrors the node-side
@@ -224,6 +250,7 @@ func (g *Gateway) unregister(c *Client) {
 		return
 	}
 	delete(g.clients, c)
+	g.refreshActiveUsersLocked()
 	g.mu.Unlock()
 
 	g.metrics.WSConnections.Dec()
@@ -303,24 +330,44 @@ func (g *Gateway) ensureSubscribed(ctx context.Context, channel string) {
 		go g.pubsubLoop()
 	})
 	g.subMu.Lock()
+	defer g.subMu.Unlock()
 	if _, ok := g.subbed[channel]; ok {
-		g.subMu.Unlock()
 		return
 	}
-	_ = g.ps.Subscribe(ctx, channel)
+	if err := g.ps.Subscribe(ctx, channel); err != nil {
+		// Without a subscription the channel's fan-out is silently lost for this
+		// node, so the publish that follows has to be reported rather than
+		// shrugged off.
+		g.logger.Warn("ws: subscribe failed", "channel", channel, "error", err)
+		return
+	}
+	// ps.Subscribe only queues the SUBSCRIBE command; it does not wait for Redis
+	// to confirm it. Publishing immediately afterwards can therefore overtake the
+	// subscription and drop the message. Ping goes out on the same connection and
+	// blocks until Redis answers, so by the time it returns the subscription is
+	// active and the next publish cannot race it.
+	if err := g.ps.Ping(ctx); err != nil {
+		g.logger.Warn("ws: subscribe confirm failed", "channel", channel, "error", err)
+		return
+	}
 	g.subbed[channel] = struct{}{}
-	g.subMu.Unlock()
 }
 
 func (g *Gateway) pubsubLoop() {
 	ch := g.ps.Channel()
 	for msg := range ch {
+		kind, id := classifyChannel(msg.Channel)
+		if kind == ChannelControl {
+			// Node-to-node invalidation: applied here and never forwarded, so no
+			// socket ever sees a revocation payload.
+			g.handleRevocation([]byte(msg.Payload))
+			continue
+		}
 		var env rpc.ServerEnvelope
 		if err := proto.Unmarshal([]byte(msg.Payload), &env); err != nil {
 			g.logger.Warn("ws: fanout unmarshal failed", "error", err)
 			continue
 		}
-		kind, id := classifyChannel(msg.Channel)
 		g.route(kind, id, &env)
 	}
 }
@@ -426,17 +473,6 @@ func (g *Gateway) hasDirectChat(ctx context.Context, observerID, subjectID strin
 	g.privChats[key] = lastSeenEntry{direct: ok, fetchedAt: time.Now()}
 	g.privMu.Unlock()
 	return ok
-}
-
-// LocalUsers returns the distinct users connected to this node (for metrics).
-func (g *Gateway) LocalUsers() int {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	seen := make(map[string]struct{})
-	for c := range g.clients {
-		seen[c.userID] = struct{}{}
-	}
-	return len(seen)
 }
 
 // RevokeSession closes every socket bound to the session on this node and

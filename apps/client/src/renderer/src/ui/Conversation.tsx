@@ -3,8 +3,8 @@ import { createPortal } from "react-dom"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslation } from "react-i18next"
 import { create } from "@bufbuild/protobuf"
-import type { User, File as FileShape } from "@morse/shared"
-import { MediaKind, PollOptionSchema, PollSchema } from "@morse/shared"
+import type { User, File as FileShape } from "@bloom/shared"
+import { MediaKind, PollOptionSchema, PollSchema } from "@bloom/shared"
 import * as realtime from "../realtime"
 import {
   chatInfo,
@@ -45,9 +45,17 @@ import {
 import * as api from "../api"
 import * as cache from "../offline"
 import { parseMarkdown, segmentize, TextSegment } from "./markdown"
-import type { TextEntityInput } from "../morse"
+import type { TextEntityInput } from "../bloom"
 import { downloadAttachment, uploadAttachment, uploadStickerImage, uploadVoice } from "./media"
 import * as I from "./icons"
+import {
+  barCount,
+  cachedPeaks,
+  collapsePeaks,
+  WAVEFORM_TRACK_H,
+  waveformPeaks,
+  waveformTrackWidth,
+} from "./waveform"
 
 // Emoji offered by the picker, in the order they are shown: the everyday ones
 // first so the common cases are one tap from the top, then themed runs that a
@@ -2171,14 +2179,27 @@ function MediaImage({
 }
 
 /** Resolves a file id to an object URL once, handling the blob cache. */
-function useFileUrl(fileId: string): { url?: string; failed: boolean; retry: () => void } {
+function useFileUrl(fileId: string): {
+  url?: string
+  blob?: Blob
+  failed: boolean
+  retry: () => void
+} {
   const [url, setUrl] = useState<string>()
+  const [blob, setBlob] = useState<Blob>()
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let alive = true
     setUrl(undefined)
+    setBlob(undefined)
     setFailed(false)
+    // fileBlobUrl is a thin wrapper over fileBlob, and both are memoized on the
+    // same download, so asking for both costs one read of the bytes.
+    api
+      .fileBlob(fileId)
+      .then((b) => alive && setBlob(b))
+      .catch(() => alive && setFailed(true))
     api
       .fileBlobUrl(fileId)
       .then((u) => alive && setUrl(u))
@@ -2187,7 +2208,36 @@ function useFileUrl(fileId: string): { url?: string; failed: boolean; retry: () 
       alive = false
     }
   }, [fileId, attempt])
-  return { url, failed, retry: () => setAttempt((n) => n + 1) }
+  return { url, blob, failed, retry: () => setAttempt((n) => n + 1) }
+}
+
+/**
+ * Amplitude peaks for a rendered voice bubble, or undefined while the clip is
+ * still being decoded. The virtualizer unmounts bubbles as they scroll away, so
+ * the cache is what keeps scrolling from re-decoding and flashing the skeleton.
+ */
+function useWaveformPeaks(
+  fileId: string,
+  blob: Blob | undefined,
+  durationMs: number,
+): number[] | undefined {
+  const [peaks, setPeaks] = useState<number[] | undefined>(() => cachedPeaks(fileId))
+  useEffect(() => {
+    if (!blob) return
+    const hit = cachedPeaks(fileId)
+    if (hit) {
+      setPeaks(hit)
+      return
+    }
+    let alive = true
+    void waveformPeaks(fileId, blob, durationMs).then((p) => {
+      if (alive) setPeaks(p)
+    })
+    return () => {
+      alive = false
+    }
+  }, [fileId, blob, durationMs])
+  return peaks
 }
 
 function VoiceBubble({
@@ -2200,7 +2250,7 @@ function VoiceBubble({
   mine: boolean
 }) {
   const { t } = useTranslation()
-  const { url, failed: urlFailed, retry } = useFileUrl(file.id)
+  const { url, blob, failed: urlFailed, retry } = useFileUrl(file.id)
   const audioRef = useRef<HTMLAudioElement>(null)
   const [playing, setPlaying] = useState(false)
   const [mediaError, setMediaError] = useState(false)
@@ -2209,6 +2259,18 @@ function VoiceBubble({
   const shown = mediaDuration > 0 ? mediaDuration : durationMs
   const pct = shown > 0 ? Math.min(100, (elapsed * 1000) / shown) : 0
   const playbackFailed = urlFailed || mediaError
+  // The bar is a fixed bucket count, so one decode covers every width and the
+  // track can grow from its minimum to the real length without re-decoding. A
+  // narrow track draws a collapsed subset of the peaks rather than sub-pixel bars.
+  const peaks = useWaveformPeaks(file.id, blob, shown)
+  const trackW = waveformTrackWidth(shown)
+  const bars = peaks ? collapsePeaks(peaks, barCount(trackW)) : undefined
+  // Bars before the playhead read as played, counted in whole bars so a
+  // partially-elapsed clip lights a discrete step like every other progress
+  // indicator in the app.
+  const playedBars = bars ? Math.round((pct / 100) * bars.length) : 0
+  const playedBg = mine ? "bg-white/80" : "bg-accent"
+  const restBg = mine ? "bg-white/25" : "bg-elevated"
 
   function toggle(): void {
     const audio = audioRef.current
@@ -2253,7 +2315,7 @@ function VoiceBubble({
       role="button"
       tabIndex={0}
       aria-label={playbackFailed ? t("conv.voicePlaybackFailed") : t("helper.voiceMessage")}
-      className={`flex w-56 max-w-full cursor-pointer select-none items-center gap-2 py-0.5 ${mine ? "text-accent-ink" : "text-text"}`}
+      className={`flex w-fit max-w-full cursor-pointer select-none items-center gap-2 py-0.5 ${mine ? "text-accent-ink" : "text-text"}`}
     >
       <audio
         ref={audioRef}
@@ -2296,12 +2358,24 @@ function VoiceBubble({
       </button>
       <div
         onClick={seek}
-        className={`relative h-1.5 min-w-16 flex-1 cursor-pointer overflow-hidden rounded-full ${mine ? "bg-white/25" : "bg-elevated"}`}
+        className="flex shrink cursor-pointer items-center overflow-hidden"
+        style={{ width: trackW, height: WAVEFORM_TRACK_H }}
       >
-        <div
-          className={`absolute inset-y-0 left-0 rounded-full ${mine ? "bg-white/80" : "bg-accent"}`}
-          style={{ width: `${pct}%` }}
-        />
+        {bars ? (
+          <div aria-hidden className="flex h-full w-full items-center gap-px">
+            {bars.map((p, i) => (
+              <div
+                key={i}
+                className={`flex-1 rounded-full ${i < playedBars ? playedBg : restBg}`}
+                style={{ height: `${Math.max(10, Math.round(p * 100))}%` }}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className={`h-1.5 w-full overflow-hidden rounded-full ${restBg}`}>
+            <div className={`h-full rounded-full ${playedBg}`} style={{ width: `${pct}%` }} />
+          </div>
+        )}
       </div>
       <span className={`shrink-0 text-[11px] tabular-nums ${mine ? "text-accent-ink/70" : "text-muted"}`}>
         {fmtDuration(shown - elapsed * 1000)}

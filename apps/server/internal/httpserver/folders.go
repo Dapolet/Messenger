@@ -7,9 +7,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"morse/server/internal/folders"
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
+	"bloom/server/internal/folders"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
 )
 
 // foldersList returns the user's folders (tab-bar order) with resolved chat ids.

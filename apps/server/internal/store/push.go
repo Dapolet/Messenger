@@ -105,25 +105,3 @@ func (db *DB) PushTargetsForChat(ctx context.Context, chatID, excludeUserID stri
 	}
 	return out, rows.Err()
 }
-
-// MemberUserIDs returns every member of chatID. It is used for the bulk
-// membership evictions a group deletion triggers, not for delivery: unlike
-// PushTargetsForChat it walks all members, so it is only safe on paths that
-// genuinely need the complete set.
-func (db *DB) MemberUserIDs(ctx context.Context, chatID string) ([]string, error) {
-	rows, err := db.Pool.Query(ctx,
-		`select user_id::text from conversation_members where conversation_id = $1::uuid`, chatID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
-}

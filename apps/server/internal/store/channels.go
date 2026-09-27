@@ -73,24 +73,6 @@ func (db *DB) ViewCount(ctx context.Context, chatID, messageID string) (int, err
 	return n, err
 }
 
-// HasViewed reports whether userID is already counted among a post's viewers.
-//
-// This exists only to let a client skip re-sending a beacon it has nothing new
-// to say about. It is not an authorization input.
-func (db *DB) HasViewed(ctx context.Context, messageID, userID string) (bool, error) {
-	var one int
-	err := db.Pool.QueryRow(ctx,
-		`select 1 from message_views where message_id = $1::uuid and user_id = $2::uuid`,
-		messageID, userID).Scan(&one)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 // ---- discussions -----------------------------------------------------------------------
 
 // Querier is the read side shared by a pool and a transaction, so a helper can
@@ -188,26 +170,6 @@ func (db *DB) ListReplies(ctx context.Context, chatID, postMessageID string, bef
 		  and m.seq < $3
 		order by m.seq desc
 		limit $4`, chatID, postMessageID, beforeSeq, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return collectMessageRows(rows)
-}
-
-// ListRepliesAfter pages replies newer than afterSeq, oldest first. This is the
-// catch-up direction: a client that has a discussion open and receives a live
-// envelope for a reply asks for everything it missed rather than refetching.
-func (db *DB) ListRepliesAfter(ctx context.Context, chatID, postMessageID string, afterSeq int64, limit int) ([]MessageRow, error) {
-	rows, err := db.Pool.Query(ctx, `
-		select `+messageColumns+`
-		from messages m
-		where m.conversation_id = $1::uuid
-		  and m.thread_root_id = $2::uuid
-		  and m.deleted_at is null
-		  and m.seq > $3
-		order by m.seq
-		limit $4`, chatID, postMessageID, afterSeq, limit)
 	if err != nil {
 		return nil, err
 	}

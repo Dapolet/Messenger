@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 // sendPoll queues a poll message over the websocket.
@@ -95,8 +95,8 @@ func assertNoMineOnBroadcast(t *testing.T, p *rpc.Poll) {
 func TestPollWireJourney(t *testing.T) {
 	s := start(t)
 
-	alice := s.signUp(t, "poll-alice-"+uuid.NewString()[:8]+"@morse.test", "poll-alice")
-	bob := s.signUp(t, "poll-bob-"+uuid.NewString()[:8]+"@morse.test", "poll-bob")
+	alice := s.signUp(t, "poll-alice-"+uuid.NewString()[:8]+"@bloom.test", "poll-alice")
+	bob := s.signUp(t, "poll-bob-"+uuid.NewString()[:8]+"@bloom.test", "poll-bob")
 	chatID := s.startDirect(t, alice.AccessToken, bob.User.ID)
 
 	a := s.dial(t, alice.AccessToken)
@@ -207,7 +207,7 @@ func TestPollWireJourney(t *testing.T) {
 	}
 
 	// A non-member cannot vote at all.
-	charlie := s.signUp(t, "poll-charlie-"+uuid.NewString()[:8]+"@morse.test", "poll-charlie")
+	charlie := s.signUp(t, "poll-charlie-"+uuid.NewString()[:8]+"@bloom.test", "poll-charlie")
 	ch := s.dial(t, charlie.AccessToken)
 	if ch.receive(func(env *rpc.ServerEnvelope) bool { return env.GetHello() != nil }, envelopeTimeout) == nil {
 		t.Fatal("charlie hello missing")
@@ -222,9 +222,9 @@ func TestPollWireJourney(t *testing.T) {
 func TestVoiceStickerWireJourney(t *testing.T) {
 	s := start(t)
 
-	alice := s.signUp(t, "rich-alice-"+uuid.NewString()[:8]+"@morse.test", "rich-alice")
-	bob := s.signUp(t, "rich-bob-"+uuid.NewString()[:8]+"@morse.test", "rich-bob")
-	carol := s.signUp(t, "rich-carol-"+uuid.NewString()[:8]+"@morse.test", "rich-carol")
+	alice := s.signUp(t, "rich-alice-"+uuid.NewString()[:8]+"@bloom.test", "rich-alice")
+	bob := s.signUp(t, "rich-bob-"+uuid.NewString()[:8]+"@bloom.test", "rich-bob")
+	carol := s.signUp(t, "rich-carol-"+uuid.NewString()[:8]+"@bloom.test", "rich-carol")
 	chatID := s.startDirect(t, alice.AccessToken, bob.User.ID)
 
 	a := s.dial(t, alice.AccessToken)

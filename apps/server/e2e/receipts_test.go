@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 // sendTextSeq queues a plain text message and returns its assigned seq.
@@ -34,8 +34,8 @@ type messagesResponse struct {
 // reverts to "sent" on every reopen.
 func TestChatMessagesCarriesPeerReceiptWatermarks(t *testing.T) {
 	s := start(t)
-	alice := s.signUp(t, "wm-alice-"+uuid.NewString()[:8]+"@morse.test", "wm-alice")
-	bob := s.signUp(t, "wm-bob-"+uuid.NewString()[:8]+"@morse.test", "wm-bob")
+	alice := s.signUp(t, "wm-alice-"+uuid.NewString()[:8]+"@bloom.test", "wm-alice")
+	bob := s.signUp(t, "wm-bob-"+uuid.NewString()[:8]+"@bloom.test", "wm-bob")
 	chatID := s.startDirect(t, alice.AccessToken, bob.User.ID)
 
 	a := s.dial(t, alice.AccessToken)
@@ -108,8 +108,8 @@ func TestChatMessagesCarriesPeerReceiptWatermarks(t *testing.T) {
 // cannot rewind ticks it already has.
 func TestChatDifferenceOmitsPeerWatermarks(t *testing.T) {
 	s := start(t)
-	alice := s.signUp(t, "diff-alice-"+uuid.NewString()[:8]+"@morse.test", "diff-alice")
-	bob := s.signUp(t, "diff-bob-"+uuid.NewString()[:8]+"@morse.test", "diff-bob")
+	alice := s.signUp(t, "diff-alice-"+uuid.NewString()[:8]+"@bloom.test", "diff-alice")
+	bob := s.signUp(t, "diff-bob-"+uuid.NewString()[:8]+"@bloom.test", "diff-bob")
 	chatID := s.startDirect(t, alice.AccessToken, bob.User.ID)
 
 	a := s.dial(t, alice.AccessToken)

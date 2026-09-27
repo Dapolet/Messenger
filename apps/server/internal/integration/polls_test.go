@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"morse/server/internal/messages"
-	"morse/server/internal/rpc"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/rpc"
 )
 
 // sendPoll creates a poll message with two options and returns the stored msg.

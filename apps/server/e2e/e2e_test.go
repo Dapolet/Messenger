@@ -11,7 +11,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 const envelopeTimeout = 15 * time.Second
@@ -43,8 +43,8 @@ func sendTextID(c *wsClient, reqID, chatID, clientID, text string) {
 func TestFullMessagingJourney(t *testing.T) {
 	s := start(t)
 
-	alice := s.signUp(t, "alice-"+uuid.NewString()[:8]+"@morse.test", "alice-phone")
-	bob := s.signUp(t, "bob-"+uuid.NewString()[:8]+"@morse.test", "bob-phone")
+	alice := s.signUp(t, "alice-"+uuid.NewString()[:8]+"@bloom.test", "alice-phone")
+	bob := s.signUp(t, "bob-"+uuid.NewString()[:8]+"@bloom.test", "bob-phone")
 
 	// Alice opens a direct chat with Bob; members only load this thread onto
 	// fresh sockets, so connections happen after membership exists.

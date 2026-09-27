@@ -5,8 +5,8 @@ package integration
 import (
 	"testing"
 
-	"morse/server/internal/folders"
-	"morse/server/internal/store"
+	"bloom/server/internal/folders"
+	"bloom/server/internal/store"
 )
 
 func chatIDsEqual(got, want []string) bool {

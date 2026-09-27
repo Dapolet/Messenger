@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { create } from "@bufbuild/protobuf"
-import { SendMessageSchema, type Message as MessageShape } from "@morse/shared"
+import { SendMessageSchema, type Message as MessageShape } from "@bloom/shared"
 import * as api from "../api"
 import { messagesStore, useStore } from "../stores"
 import { msgExcerpt, displayName } from "./helpers"

@@ -13,7 +13,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
-	"morse/server/internal/config"
+	"bloom/server/internal/config"
 )
 
 // ObjectInfo is the subset of object metadata the files service needs.

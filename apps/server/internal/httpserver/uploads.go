@@ -9,8 +9,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"morse/server/internal/files"
-	"morse/server/internal/rpc"
+	"bloom/server/internal/files"
+	"bloom/server/internal/rpc"
 )
 
 // uploadPartCap bounds each PUT part body. The client uploader sends 4 MiB

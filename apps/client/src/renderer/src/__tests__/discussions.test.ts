@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest"
 import { create } from "@bufbuild/protobuf"
-import { MessageSchema, type Message as MessageShape } from "@morse/shared"
+import { MessageSchema, type Message as MessageShape } from "@bloom/shared"
 import { messagesStore, conversation } from "../stores"
 import * as api from "../api"
 

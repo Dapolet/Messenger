@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"morse/server/internal/chats"
+	"bloom/server/internal/chats"
 )
 
 func unread(lastSeq, lastReadSeq int64) int64 {

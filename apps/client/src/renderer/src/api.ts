@@ -8,11 +8,11 @@ import {
   type SendMessage,
   User,
   UserSchema,
-} from "@morse/shared"
-import type { MorseBridge } from "../../preload/api"
+} from "@bloom/shared"
+import type { BloomBridge } from "../../preload/api"
 
 // The exposed subset of the preload API. Web mode lacks it entirely.
-const bridge: MorseBridge | undefined = (globalThis as { morse?: MorseBridge }).morse
+const bridge: BloomBridge | undefined = (globalThis as { bloom?: BloomBridge }).bloom
 
 const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8080"
 
@@ -31,9 +31,14 @@ export class ApiError extends Error {
 let accessToken: string | null = null
 
 function readStoredRefresh(): string | null {
-  if (bridge) return bridge.getRefreshToken()
+  // Both branches are guarded for the same reason: this runs at module scope, so
+  // a throw happens during `import("./api")` and the renderer fails to load
+  // rather than falling back to "no session". The localStorage read was already
+  // in a try/catch; the bridge read was not, which left the safer-looking
+  // desktop path as the one that takes the whole window down.
   try {
-    return localStorage.getItem("morse.refresh")
+    if (bridge) return bridge.getRefreshToken()
+    return localStorage.getItem("bloom.refresh")
   } catch {
     return null
   }
@@ -48,8 +53,8 @@ function persistRefresh(token: string | null): void {
     return
   }
   try {
-    if (token) localStorage.setItem("morse.refresh", token)
-    else localStorage.removeItem("morse.refresh")
+    if (token) localStorage.setItem("bloom.refresh", token)
+    else localStorage.removeItem("bloom.refresh")
   } catch {
     /* storage unavailable */
   }
@@ -86,7 +91,7 @@ export function clearTokens(): void {
 // stacking duplicates. Survives reloads and app restarts.
 function deviceID(): string {
   try {
-    const key = "morse.device_id"
+    const key = "bloom.device_id"
     let id = localStorage.getItem(key)
     if (!id) {
       id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
@@ -192,24 +197,69 @@ export async function restoreSession(): Promise<User | null> {
     clearTokens()
     return null
   }
-  return me()
+  try {
+    return await me()
+  } catch {
+    // A refresh that succeeds followed by a failing /v1/me -- a deleted or
+    // suspended account, a proxy blip -- used to reject out of here with the
+    // token still persisted, so every subsequent boot repeated the same failure
+    // instead of landing on the sign-in screen. The token really is still valid,
+    // but the caller sees an exception rather than a null, and the state we
+    // return is "signed out": clear it so the next boot is a clean sign-in
+    // instead of the same replay.
+    clearTokens()
+    return null
+  }
 }
 
 /**
  * Best-effort server-side logout: removes the current session row so it no
- * longer appears in the device list. The access token is captured synchronously
- * and the call is fire-and-forget (no refresh-on-401), so local sign-out stays
- * instant and works offline.
+ * longer appears in the device list. The call is fire-and-forget so local
+ * sign-out stays instant and works offline.
+ *
+ * The access token is captured synchronously here, but a long-lived session can
+ * have an access token that expired while the app was closed -- and the logout
+ * endpoint authenticates on it. Sending that anyway is a 401, the session row
+ * survives, and the device stays in the user's device list looking live. So an
+ * expired-token 401 is retried once behind a refresh, which is the only way to
+ * actually revoke it. The 5s timeout is per attempt.
  */
 export function logoutSession(): void {
+  const send = (token: string, signal: AbortSignal | undefined): Promise<Response> =>
+    fetch(`${BASE}/v1/auth/logout`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    })
+
+  const timeout = (): AbortSignal | undefined =>
+    "timeout" in AbortSignal ? AbortSignal.timeout(5_000) : undefined
+
   const token = accessToken
   if (!token) return
-  const signal = "timeout" in AbortSignal ? AbortSignal.timeout(5_000) : undefined
-  void fetch(`${BASE}/v1/auth/logout`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-    signal,
-  }).catch(() => undefined)
+  void (async () => {
+    try {
+      const res = await send(token, timeout())
+      // Anything other than an auth rejection is terminal: the call is
+      // best-effort and the local session is already gone either way.
+      if (res.status !== 401) return
+    } catch {
+      // Offline or timed out; nothing to salvage and no refresh to try.
+      return
+    }
+
+    // The access token was stale. A refresh needs the refresh token, which
+    // clearTokens may already have dropped, so this is a no-op when the session
+    // is fully signed out locally.
+    if (!(await tryRefresh())) return
+    const fresh = accessToken
+    if (!fresh) return
+    try {
+      await send(fresh, timeout())
+    } catch {
+      /* best-effort */
+    }
+  })()
 }
 
 // ---- authed api ---------------------------------------------------------
@@ -601,17 +651,22 @@ export async function pinnedMessage(chatId: string): Promise<MessageShape | unde
  * Pins or unpins a message in a conversation. The server broadcasts the
  * change to every member over the socket; the response echoes the resulting
  * pinned message (or null) so the UI can reconcile its own optimistic state.
+ *
+ * A 204 is the conventional reply to a successful pin, and request() maps an
+ * empty body to undefined, so the body is optional here: reading a field off
+ * it unconditionally threw a TypeError out of the function instead of returning
+ * the documented "no change echoed".
  */
 export async function setMessagePin(
   chatId: string,
   messageId: string,
   pinned: boolean,
 ): Promise<MessageShape | undefined> {
-  const res = await request<{ message?: { [k: string]: unknown } | null }>(
+  const res = await request<{ message?: { [k: string]: unknown } | null } | undefined>(
     `/v1/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/pin`,
     { method: "POST", body: { pinned }, auth: true },
   )
-  return res.message ? fromJson(MessageSchema, res.message as never) : undefined
+  return res?.message ? fromJson(MessageSchema, res.message as never) : undefined
 }
 
 // ---- files / attachments --------------------------------------------------
@@ -816,26 +871,98 @@ export async function linkThumbnail(photoId: string, thumbId: string): Promise<F
   return rawToFile(res.file ?? {})
 }
 
-const blobUrlCache = new Map<string, string>()
+/**
+ * Cap on cached files. Both caches below hold whole file bodies for the life of
+ * the window, so without a bound a long scroll through a media-heavy channel
+ * grows memory until the tab is killed. The two caps are independent, so the
+ * worst case is bounded at twice this many bodies rather than unbounded.
+ *
+ * Evicting is safe because every caller re-resolves on mount, so a bubble that
+ * scrolls back just re-downloads.
+ */
+const FILE_CACHE_LIMIT = 300
+
+const blobUrlCache = new Map<string, Promise<string>>()
+const fileBlobCache = new Map<string, Promise<Blob>>()
+
+/**
+ * Marks `id` as most-recently-used, drops the oldest entries past the limit, and
+ * returns the evicted values so the caller can release them.
+ */
+function touch<V>(cache: Map<string, V>, id: string, value: V): V[] {
+  cache.delete(id)
+  cache.set(id, value)
+  const evicted: V[] = []
+  while (cache.size > FILE_CACHE_LIMIT) {
+    const oldest = cache.entries().next()
+    if (oldest.done) break
+    cache.delete(oldest.value[0])
+    evicted.push(oldest.value[1])
+  }
+  return evicted
+}
+
+/** The actual download. Kept separate so a 401 retry cannot re-enter the cache. */
+async function loadFileBlob(id: string, retried: boolean): Promise<Blob> {
+  const headers: Record<string, string> = {}
+  if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`
+  const res = await fetch(`${BASE}/v1/files/${encodeURIComponent(id)}`, { headers })
+  if (res.status === 401 && !retried && accessToken) {
+    if (await tryRefresh()) return loadFileBlob(id, true)
+  }
+  if (!res.ok) throw new ApiError(res.status, "download failed")
+  return res.blob()
+}
+
+/**
+ * Downloads a file id to a Blob. This is the one place the bytes are read:
+ * anything that needs to re-inspect the file (decoding a waveform peak array,
+ * say) goes through the cached Blob instead of re-fetching its own object URL,
+ * so a clip is never pulled over the network twice.
+ *
+ * The in-flight request is memoized, not just the result, because the message
+ * list is virtualized and mounts a burst of bubbles at once — memoizing only
+ * the resolved blob would start one download per bubble in that burst.
+ */
+export function fileBlob(id: string): Promise<Blob> {
+  const hit = fileBlobCache.get(id)
+  if (hit) {
+    touch(fileBlobCache, id, hit)
+    return hit
+  }
+  const task = loadFileBlob(id, false).catch((err: unknown) => {
+    // Never cache a failure: a transient 500 must not strand the id for the
+    // life of the window, or the bubble's own retry button would be useless.
+    fileBlobCache.delete(id)
+    throw err
+  })
+  touch(fileBlobCache, id, task)
+  return task
+}
 
 /**
  * Resolves an authenticated blob: URL for a file id (object URLs bypass the
  * Authorization header that <img> cannot send). Results are cached per id.
  */
-export async function fileBlobUrl(id: string, retried = false): Promise<string> {
+export function fileBlobUrl(id: string): Promise<string> {
   const hit = blobUrlCache.get(id)
-  if (hit) return hit
-  const headers: Record<string, string> = {}
-  if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`
-  const res = await fetch(`${BASE}/v1/files/${encodeURIComponent(id)}`, { headers })
-  if (res.status === 401 && !retried && accessToken) {
-    if (await tryRefresh()) return fileBlobUrl(id, true)
+  if (hit) {
+    touch(blobUrlCache, id, hit)
+    return hit
   }
-  if (!res.ok) throw new ApiError(res.status, "download failed")
-  const blob = await res.blob()
-  const url = URL.createObjectURL(blob)
-  blobUrlCache.set(id, url)
-  return url
+  const task = fileBlob(id)
+    .then((blob) => URL.createObjectURL(blob))
+    .catch((err: unknown) => {
+      blobUrlCache.delete(id)
+      throw err
+    })
+  // An object URL pins its Blob in the URL registry, so dropping the map entry
+  // alone would not free the bytes; the revoked URL is what actually releases
+  // them.
+  for (const gone of touch(blobUrlCache, id, task)) {
+    void gone.then((url) => URL.revokeObjectURL(url)).catch(() => {})
+  }
+  return task
 }
 
 // ---- groups, channels, invites, threads -----------------------------------

@@ -12,8 +12,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"morse/server/internal/files"
-	"morse/server/internal/rpc"
+	"bloom/server/internal/files"
+	"bloom/server/internal/rpc"
 )
 
 // fileUpload ingests a multipart attachment into object storage and returns

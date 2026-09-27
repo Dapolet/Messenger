@@ -24,10 +24,10 @@ import {
   SyncGapSchema,
   TextContentSchema,
   TypingSchema,
-} from "@morse/shared"
+} from "@bloom/shared"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-import { MorseSocket } from "../morse"
+import { BloomSocket } from "../bloom"
 
 class FakeWebSocket {
   static OPEN = 1
@@ -78,7 +78,7 @@ function makeMessage(id: string, seq: bigint) {
 
 function wireSocket() {
   installFakes()
-  const socket = new MorseSocket("ws://test", "tok")
+  const socket = new BloomSocket("ws://test", "tok")
   const events = new Map<string, any[]>()
   const got = (kind: string) => events.get(kind) ?? []
   kinds.forEach((kind) => {
@@ -95,7 +95,7 @@ function wireSocket() {
   return { socket, ws, got, inject }
 }
 
-describe("MorseSocket envelope routing", () => {
+describe("BloomSocket envelope routing", () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
     vi.restoreAllMocks()

@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto"
 import { describe, expect, it, beforeEach } from "vitest"
 import { create } from "@bufbuild/protobuf"
-import { Message, MessageSchema } from "@morse/shared"
+import { Message, MessageSchema } from "@bloom/shared"
 import * as cache from "../offline"
 
 function makeMessage(seq: number, id: string, chatId = "chat-a", cmid = ""): Message {

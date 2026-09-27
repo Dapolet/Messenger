@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import type { User } from "@morse/shared"
+import type { User } from "@bloom/shared"
 import * as api from "../api"
 import { chats } from "../stores"
 import { Avatar } from "./Avatar"

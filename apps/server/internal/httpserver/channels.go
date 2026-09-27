@@ -28,8 +28,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"morse/server/internal/messages"
-	"morse/server/internal/rpc"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/rpc"
 )
 
 func (h *Handlers) messageView(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import type { User } from "@morse/shared"
+import type { User } from "@bloom/shared"
 import { chats, chatsStore, connStore, folders, foldersStore, presenceStore, typingStore, useStore } from "../stores"
 import * as realtime from "../realtime"
 import {

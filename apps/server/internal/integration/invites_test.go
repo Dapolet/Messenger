@@ -19,8 +19,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/chats"
-	"morse/server/internal/store"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/store"
 )
 
 // A stranger following an open link becomes a member, the use is counted, and

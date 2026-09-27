@@ -1,25 +1,25 @@
 import type {
   AppInfo,
   DeepLinkPayload,
-  MorseBridge,
-  MorseNotificationRequest,
+  BloomBridge,
+  BloomNotificationRequest,
   NavigationCommand,
   NotificationReply,
 } from "../../preload/api"
 
 /**
- * Thin, web-safe wrapper around the optional `window.morse` Electron bridge.
+ * Thin, web-safe wrapper around the optional `window.bloom` Electron bridge.
  * Every call no-ops on the plain-web build (pnpm dev:web), so the UI never
  * has to branch on the runtime except where a desktop-only surface exists
  * (e.g. the "Launch at login" toggle in Settings).
  */
-const bridge: MorseBridge | undefined = (globalThis as { morse?: MorseBridge }).morse
+const bridge: BloomBridge | undefined = (globalThis as { bloom?: BloomBridge }).bloom
 
 export function isDesktop(): boolean {
   return bridge !== undefined
 }
 
-export function notify(request: MorseNotificationRequest): void {
+export function notify(request: BloomNotificationRequest): void {
   void bridge?.notify(request)
 }
 

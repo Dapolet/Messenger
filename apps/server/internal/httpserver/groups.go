@@ -17,8 +17,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"morse/server/internal/chats"
-	"morse/server/internal/perms"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/perms"
 )
 
 // permissionCatalogue lists the permission vocabulary.

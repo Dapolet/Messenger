@@ -2,7 +2,7 @@
 
 // Package integration exercises the store and service layers against the
 // real dockerized PostgreSQL + Redis stack (docker-compose.yml). A dedicated
-// `morse_test` database and Redis DB 15 are used so day-to-day dev data is never
+// `bloom_test` database and Redis DB 15 are used so day-to-day dev data is never
 // touched.
 //
 // The suite skips only when the stack itself is unreachable. It fails loudly
@@ -30,19 +30,19 @@ import (
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"morse/server/internal/auth"
-	"morse/server/internal/chats"
-	"morse/server/internal/config"
-	"morse/server/internal/files"
-	"morse/server/internal/folders"
-	"morse/server/internal/messages"
-	"morse/server/internal/observability"
-	"morse/server/internal/presence"
-	"morse/server/internal/rpc"
-	"morse/server/internal/storage"
-	"morse/server/internal/store"
-	"morse/server/internal/typing"
-	"morse/server/internal/users"
+	"bloom/server/internal/auth"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/config"
+	"bloom/server/internal/files"
+	"bloom/server/internal/folders"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/observability"
+	"bloom/server/internal/presence"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/storage"
+	"bloom/server/internal/store"
+	"bloom/server/internal/typing"
+	"bloom/server/internal/users"
 )
 
 // Test-level constants; the development secrets must match .env.example.
@@ -50,8 +50,8 @@ const (
 	testOTPSecret = "dev-only-otp-secret-0123456789abcdef"
 	testJWTSecret = "dev-only-secret-change-me-0123456789abcdef"
 	testCode      = "000000"
-	dbName        = "morse_test"
-	defaultDBURL  = "postgres://morse:morse@localhost:5432/morse?sslmode=disable"
+	dbName        = "bloom_test"
+	defaultDBURL  = "postgres://bloom:bloom@localhost:5432/bloom?sslmode=disable"
 	defaultRedis  = "redis://localhost:6379/15"
 )
 
@@ -121,15 +121,15 @@ func infraErr(err error) error {
 	return fmt.Errorf("%w: %v", errInfraUnreachable, err)
 }
 
-// setup dials PG + Redis, provisions morse_test, and composes the services.
+// setup dials PG + Redis, provisions bloom_test, and composes the services.
 //
 // Failures up to and including the Redis handshake are reported as
 // errInfraUnreachable. Migrate and everything after it are reported as-is: by
 // then the stack has answered, so a failure is ours, and the caller must not
 // treat it as a reason to skip.
 func setup() (*testEnv, error) {
-	pgURL := getenv("MOSSE_DATABASE_URL", defaultDBURL)
-	redisURL := getenv("MOSSE_REDIS_URL", defaultRedis)
+	pgURL := getenv("BLOOM_DATABASE_URL", defaultDBURL)
+	redisURL := getenv("BLOOM_REDIS_URL", defaultRedis)
 
 	testURL, err := ensureDatabase(pgURL)
 	if err != nil {
@@ -199,7 +199,7 @@ func openFilesOrStub(db *store.DB) (*files.Service, messages.MediaResolver) {
 		Endpoint:  "localhost:9000",
 		AccessKey: "minioadmin",
 		SecretKey: "minioadmin",
-		Bucket:    "morse-media",
+		Bucket:    "bloom-media",
 		Region:    "us-east-1",
 	})
 	if err == nil {
@@ -214,7 +214,7 @@ func (noopMedia) Resolve(context.Context, string, string) (*rpc.File, error) {
 	return nil, messages.ErrNotFound
 }
 
-// ensureDatabase connects to the parent server and provisions morse_test.
+// ensureDatabase connects to the parent server and provisions bloom_test.
 func ensureDatabase(pgURL string) (string, error) {
 	u, err := url.Parse(pgURL)
 	if err != nil {
@@ -245,7 +245,7 @@ func ensureDatabase(pgURL string) (string, error) {
 // newUser mints a throwaway user with a unique principal.
 func (e *testEnv) newUser(t *testing.T) *store.User {
 	t.Helper()
-	mail := fmt.Sprintf("it_%s@morse.test", uuid.NewString()[:12])
+	mail := fmt.Sprintf("it_%s@bloom.test", uuid.NewString()[:12])
 	u, err := e.db.CreateUser(ctx, "it_"+uuid.NewString()[:10], "It user", mail, "")
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
@@ -430,7 +430,17 @@ func redisAddr(redisURL string) (string, error) {
 func infra(t *testing.T) *testEnv {
 	t.Helper()
 	if globalTestEnv == nil {
-		t.Skip("PostgreSQL/Redis unreachable: run docker compose up -d and retry")
+		// A build-tagged run exists to exercise the real database, so with no
+		// database reachable it has tested nothing. Skipping made `go test
+		// -tags integration` exit 0, which is indistinguishable from a green run
+		// in CI and in a developer's terminal: the suite silently stops
+		// protecting anything the day the infra check fails. Fail loudly instead,
+		// and keep skipping only when a caller opts in.
+		if os.Getenv("BLOOM_SKIP_WITHOUT_INFRA") == "1" {
+			t.Skip("PostgreSQL/Redis unreachable: run docker compose up -d and retry")
+		}
+		t.Fatalf("PostgreSQL/Redis unreachable: run docker compose up -d and retry " +
+			"(set BLOOM_SKIP_WITHOUT_INFRA=1 to skip instead of failing)")
 	}
 	return globalTestEnv
 }

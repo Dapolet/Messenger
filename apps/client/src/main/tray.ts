@@ -113,6 +113,17 @@ export function createTray(showWindow: () => void): Tray | null {
  * source of truth and pushes every change.
  */
 export function setUnreadCount(count: number): void {
+  // A non-finite count has to be rejected, not clamped. The old clamp was
+  // Math.max(0, Math.round(count)), and Math.round(NaN) is NaN while
+  // Math.max(0, NaN) is NaN, so NaN passed through untouched: every consumer
+  // guards on `unread > 0`, NaN > 0 is false, and the badge cleared and the menu
+  // bar went back to "Bloom" -- the app looked caught up. A NaN total is a
+  // renderer bug (reachable from a 0/0 in a sum), and silently reporting it as
+  // zero hides it. The count the user cannot read is the count they rely on to
+  // know whether they missed something, so refuse it and say so.
+  if (!Number.isFinite(count)) {
+    throw new TypeError(`setUnreadCount: count must be finite, got ${count}`)
+  }
   const n = Math.max(0, Math.round(count))
   if (unread === n) return
   unread = n

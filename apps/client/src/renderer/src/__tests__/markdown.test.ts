@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { EntityType } from "@morse/shared"
+import { EntityType } from "@bloom/shared"
 import { parseMarkdown, segmentize } from "../ui/markdown"
 
 function sliceBytes(raw: string, start: number, length: number): string {

@@ -45,49 +45,49 @@ func NewMetrics() *Metrics {
 
 	m := &Metrics{registry: reg}
 	m.HTTPRequests = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
-		Name: "morse_http_requests_total",
+		Name: "bloom_http_requests_total",
 		Help: "HTTP requests by route and status class",
 	}, []string{"method", "route", "status"})
 	m.HTTPDuration = promauto.With(reg).NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "morse_http_request_duration_seconds",
+		Name:    "bloom_http_request_duration_seconds",
 		Help:    "HTTP request latency",
 		Buckets: prometheus.DefBuckets,
 	}, []string{"method", "route"})
 	m.WSConnections = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
-		Name: "morse_ws_connections", Help: "Active websocket connections on this node",
+		Name: "bloom_ws_connections", Help: "Active websocket connections on this node",
 	})
 	m.WSActiveUsers = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
-		Name: "morse_ws_active_users", Help: "Distinct authenticated users with an open socket on this node",
+		Name: "bloom_ws_active_users", Help: "Distinct authenticated users with an open socket on this node",
 	})
 	m.WSMessagesIn = promauto.With(reg).NewCounter(prometheus.CounterOpts{
-		Name: "morse_ws_messages_in_total", Help: "Client envelopes received",
+		Name: "bloom_ws_messages_in_total", Help: "Client envelopes received",
 	})
 	m.WSMessagesOut = promauto.With(reg).NewCounter(prometheus.CounterOpts{
-		Name: "morse_ws_messages_out_total", Help: "Server envelopes sent",
+		Name: "bloom_ws_messages_out_total", Help: "Server envelopes sent",
 	})
 	m.MessagesSent = promauto.With(reg).NewCounter(prometheus.CounterOpts{
-		Name: "morse_messages_sent_total", Help: "Messages persisted via the realtime path",
+		Name: "bloom_messages_sent_total", Help: "Messages persisted via the realtime path",
 	})
 	m.MessagesDropped = promauto.With(reg).NewCounter(prometheus.CounterOpts{
-		Name: "morse_messages_dropped_total", Help: "Publish operations that failed to enqueue",
+		Name: "bloom_messages_dropped_total", Help: "Publish operations that failed to enqueue",
 	})
 	m.RealtimeFanout = promauto.With(reg).NewCounter(prometheus.CounterOpts{
-		Name: "morse_realtime_fanout_total", Help: "Events published to Redis for fan-out",
+		Name: "bloom_realtime_fanout_total", Help: "Events published to Redis for fan-out",
 	})
 	m.PresenceChanges = promauto.With(reg).NewCounter(prometheus.CounterOpts{
-		Name: "morse_presence_changes_total", Help: "Online/offline transitions recorded",
+		Name: "bloom_presence_changes_total", Help: "Online/offline transitions recorded",
 	})
 	m.AuthLogins = promauto.With(reg).NewCounter(prometheus.CounterOpts{
-		Name: "morse_auth_logins_total", Help: "Successful logins and token refreshes",
+		Name: "bloom_auth_logins_total", Help: "Successful logins and token refreshes",
 	})
 	m.AuthFailures = promauto.With(reg).NewCounter(prometheus.CounterOpts{
-		Name: "morse_auth_failures_total", Help: "Failed code verifications and token refreshes",
+		Name: "bloom_auth_failures_total", Help: "Failed code verifications and token refreshes",
 	})
 	m.SessionRevokes = promauto.With(reg).NewCounter(prometheus.CounterOpts{
-		Name: "morse_session_revokes_total", Help: "Sessions revoked (remote logout)",
+		Name: "bloom_session_revokes_total", Help: "Sessions revoked (remote logout)",
 	})
 	m.PushTruncated = promauto.With(reg).NewCounter(prometheus.CounterOpts{
-		Name: "morse_push_fanout_truncated_total",
+		Name: "bloom_push_fanout_truncated_total",
 		Help: "Push notifications truncated at the per-chat fan-out cap",
 	})
 	return m

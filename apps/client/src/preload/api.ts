@@ -1,5 +1,5 @@
 /**
- * The typed surface the sandboxed renderer sees as `window.morse`. This file
+ * The typed surface the sandboxed renderer sees as `window.bloom`. This file
  * is a pure type module — no Electron or Node imports — so both tsconfig
  * projects (web and node) can compile it and the renderer never touches the
  * Electron runtime.
@@ -26,7 +26,7 @@ export interface DeepLinkPayload {
 }
 
 /** Native notification request, forwarded by the main process. */
-export interface MorseNotificationRequest {
+export interface BloomNotificationRequest {
   title: string
   body?: string
   /**
@@ -52,8 +52,8 @@ export interface AppInfo {
   isPackaged: boolean
 }
 
-/** The full `window.morse` bridge exposed by the preload when present. */
-export interface MorseBridge {
+/** The full `window.bloom` bridge exposed by the preload when present. */
+export interface BloomBridge {
   // Token lifecycle — synchronous, backed by the encrypted keychain file.
   getRefreshToken: () => string | null
   setRefreshToken: (token: string) => boolean
@@ -63,7 +63,7 @@ export interface MorseBridge {
   getAppInfo: () => Promise<AppInfo>
 
   // Native notifications.
-  notify: (n: MorseNotificationRequest) => Promise<boolean>
+  notify: (n: BloomNotificationRequest) => Promise<boolean>
   onNotificationReply: (cb: (reply: NotificationReply) => void) => () => void
 
   // Dock / tray unread badge.

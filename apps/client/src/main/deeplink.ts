@@ -1,12 +1,11 @@
 import type { DeepLinkPayload } from "../preload/api"
 
 /**
- * URL schemes that address this app. `bloom` is the current name; `morse` is the
- * former one and is kept registered because invite links are already in the wild
- * inside other people's chats, where nothing here can rewrite them. Both are
- * parsed identically, so an old link keeps working and simply opens the chat.
+ * URL schemes that address this app. `bloom` is the only one: the former `morse`
+ * scheme was dropped in the rename, so an invite shared under it beforehand no
+ * longer resolves and has to be re-sent.
  */
-export const DEEP_LINK_SCHEMES = ["bloom", "morse"] as const
+export const DEEP_LINK_SCHEMES = ["bloom"] as const
 
 /**
  * Reduces a `bloom://` URL to a navigation target.

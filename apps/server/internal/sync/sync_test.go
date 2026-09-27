@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"morse/server/internal/store"
+	"bloom/server/internal/store"
 )
 
 func lookup(seqs map[string]int64) lastSeqFunc {

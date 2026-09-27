@@ -1,5 +1,5 @@
 {
-  "name": "@morse/shared",
+  "name": "@bloom/shared",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -15,7 +15,7 @@
   "scripts": {
     "gen": "buf generate",
     "generate": "buf generate",
-    "build": "echo \"@morse/shared is consumed as TS source; run 'pnpm -w gen:proto' to regenerate\""
+    "build": "echo \"@bloom/shared is consumed as TS source; run 'pnpm -w gen:proto' to regenerate\""
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.2.0"

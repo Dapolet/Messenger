@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
 )
 
 var ctx = context.Background()

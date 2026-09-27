@@ -31,8 +31,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"morse/server/internal/perms"
-	"morse/server/internal/store"
+	"bloom/server/internal/perms"
+	"bloom/server/internal/store"
 )
 
 const (

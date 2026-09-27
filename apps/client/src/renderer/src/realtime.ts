@@ -8,9 +8,9 @@ import {
   type Poll,
   PollOptionSchema,
   PollSchema,
-} from "@morse/shared"
-import { MorseSocket } from "./morse"
-import type { TextEntityInput } from "./morse"
+} from "@bloom/shared"
+import { BloomSocket } from "./bloom"
+import type { TextEntityInput } from "./bloom"
 import {
   chats,
   chatsStore,
@@ -25,11 +25,11 @@ import {
 import { displayName, isMutedUntil, msgExcerpt, uuid } from "./ui/helpers"
 
 // RealtimeConnection — owns the single WebSocket, keeps it alive with
-// exponential backoff, and funnels every morse.v1 envelope into the stores.
+// exponential backoff, and funnels every bloom.v1 envelope into the stores.
 
 const WS_URL = import.meta.env.VITE_WS_URL ?? "ws://localhost:8080/v1/ws"
 
-let socket: MorseSocket | undefined
+let socket: BloomSocket | undefined
 let manualStop = true
 let backoffMs = 1000
 let reconnectTimer: number | undefined
@@ -51,6 +51,13 @@ export function isRealtimeOpen(): boolean {
 }
 
 export function startRealtime(): void {
+  // Idempotent. A second call used to abandon the first socket still open and
+  // connect again, leaving two live sockets: each would send its own delivered
+  // receipt for the same message, and each kept its own backoff state, so one
+  // healthy connection could mask a dead one. Not reachable from App.tsx today,
+  // which pairs every start with a cleanup stop, but it is one careless new call
+  // site away -- and a guard is cheaper than that.
+  if (socket !== undefined || reconnectTimer !== undefined) return
   manualStop = false
   registerNotificationReplies()
   connect()
@@ -75,13 +82,13 @@ function connect(): void {
     return
   }
   conn.set("connecting")
-  const s = new MorseSocket(WS_URL, token)
+  const s = new BloomSocket(WS_URL, token)
   socket = s
   wire(s)
   s.connect()
 }
 
-function wire(s: MorseSocket): void {
+function wire(s: BloomSocket): void {
   s.on("hello", ({ self }) => {
     if (!self) return
     selfId = self.id

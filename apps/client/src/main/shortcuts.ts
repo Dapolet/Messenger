@@ -22,7 +22,7 @@ export function attachShortcuts(win: BrowserWindow): void {
     }
     if (command) {
       event.preventDefault()
-      win.webContents.send("morse:command", command)
+      win.webContents.send("bloom:command", command)
     }
   })
 }

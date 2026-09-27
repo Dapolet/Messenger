@@ -8,8 +8,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
 )
 
 // TestSavedMessagesGetOrCreate covers the Saved Messages lifecycle: the first

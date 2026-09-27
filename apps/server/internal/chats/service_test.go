@@ -3,7 +3,7 @@ package chats
 import (
 	"testing"
 
-	"morse/server/internal/store"
+	"bloom/server/internal/store"
 )
 
 func TestPrivacy(t *testing.T) {

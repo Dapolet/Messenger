@@ -8,8 +8,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/messages"
-	"morse/server/internal/rpc"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/rpc"
 )
 
 // sendN delivers n messages from a to b in chat, returning their seqs.

@@ -18,22 +18,22 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/redis/go-redis/v9"
 
-	"morse/server/internal/auth"
-	"morse/server/internal/chats"
-	"morse/server/internal/config"
-	"morse/server/internal/files"
-	"morse/server/internal/folders"
-	"morse/server/internal/httpserver"
-	"morse/server/internal/messages"
-	"morse/server/internal/observability"
-	"morse/server/internal/presence"
-	"morse/server/internal/push"
-	"morse/server/internal/storage"
-	"morse/server/internal/store"
-	"morse/server/internal/sync"
-	"morse/server/internal/typing"
-	"morse/server/internal/users"
-	"morse/server/internal/wsgateway"
+	"bloom/server/internal/auth"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/config"
+	"bloom/server/internal/files"
+	"bloom/server/internal/folders"
+	"bloom/server/internal/httpserver"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/observability"
+	"bloom/server/internal/presence"
+	"bloom/server/internal/push"
+	"bloom/server/internal/storage"
+	"bloom/server/internal/store"
+	"bloom/server/internal/sync"
+	"bloom/server/internal/typing"
+	"bloom/server/internal/users"
+	"bloom/server/internal/wsgateway"
 )
 
 func main() {
@@ -48,6 +48,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Log the effective non-secret settings at boot. Without this the only way
+	// to confirm a value like the trusted-proxy list or the upload ceiling is to
+	// reproduce the environment by hand.
+	cfg.AfterInit()
 	if cfg.VAPIDPrivateKey == "" && cfg.AppEnv != "production" {
 		pub, priv, kerr := webpush.GenerateVAPIDKeys()
 		if kerr != nil {
@@ -106,6 +110,10 @@ func run() error {
 
 	gateway := wsgateway.New(logger, rdb, db, metrics, authSvc, chatsSvc, msgSvc, presenceSvc, typingSvc, syncSvc, usersSvc)
 	gateway.SetPush(pushSvc)
+	// Revocation runs the other way round: the chats service has to be able to
+	// reach the gateway so a removed member's sockets stop being entitled the
+	// moment their access ends, rather than at the gateway's next reaper sweep.
+	chatsSvc.SetRevoker(gateway)
 	gateway.Start()
 	defer gateway.Stop()
 

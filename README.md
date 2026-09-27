@@ -2,11 +2,11 @@
 
 Realtime end-to-end messenger for desktop and web.
 
-A Go gateway (`apps/server`, module `morse/server`) serves a REST API, a
+A Go gateway (`apps/server`, module `bloom/server`) serves a REST API, a
 protobuf WebSocket endpoint, and attachment storage (MinIO/S3), fanning message
 delivery out over Redis pub/sub. A pnpm workspace hosts the Electron/React
 client (`apps/client`) and the shared generated protobuf code
-(`packages/shared`, `@morse/shared`).
+(`packages/shared`, `@bloom/shared`).
 
 ## Feature set
 
@@ -42,7 +42,9 @@ client (`apps/client`) and the shared generated protobuf code
 - Paperclip attachment menu: media / file / **location** (GPS share +
   Open-in-Maps) / **contact** (share a Bloom user) / **poll composer**.
 - Voice messages: press-and-hold microphone → `MediaRecorder` → upload →
-  bubble with tap-to-play, seek, and duration.
+  bubble with an amplitude waveform, tap-to-play, seek, and duration. The
+  waveform is decoded once per clip and cached, and the bar's length tracks the
+  clip's duration, so a long recording visibly reads as longer.
 - Sticker pack (bundled PNGs) + Unicode emoji picker with cursor insertion.
 - Interactive poll bubbles with live results, per-observer highlights, and
   creator "close poll".
@@ -58,7 +60,7 @@ client (`apps/client`) and the shared generated protobuf code
 apps/server      Go gateway — REST + WebSocket + Redis pub/sub + MinIO
 apps/server/e2e  end-to-end WS tests (run against the live compose stack)
 apps/client      Electron/Vite desktop client (React 19 + Tailwind v4)
-packages/shared  morse.v1 protobuf — Go (buf) + TS (protobuf-es v2) via @morse/shared
+packages/shared  bloom.v1 protobuf — Go (buf) + TS (protobuf-es v2) via @bloom/shared
 docker-compose.yml  PostgreSQL + Redis + MinIO + Mailpit dev stack
 docs/            plan / progress session notes (gitignored)
 ```
@@ -94,7 +96,7 @@ This starts five services (+ one init job):
 
 | Service     | Port(s)               | Purpose                                | Healthcheck          |
 | ----------- | --------------------- | -------------------------------------- | -------------------- |
-| `postgres`  | `5432`                | Primary DB (`morse` / `morse:morse`)    | `pg_isready`         |
+| `postgres`  | `5432`                | Primary DB (`bloom` / `bloom:bloom`)    | `pg_isready`         |
 | `redis`     | `6379`                | Pub/sub fan-out, presence, sessions    | `redis-cli ping`     |
 | `minio`     | `9000` API / `9001` UI| Object storage for attachments         | `/minio/health/live` |
 | `mailpit`   | `1025` SMTP / `8025` UI | Dev SMTP sink for auth emails         | —                    |
@@ -104,7 +106,7 @@ This starts five services (+ one init job):
 1. `postgres` becomes healthy → the server later applies migrations
    automatically (`go run ./cmd/api` runs embedded migrations at boot).
 2. `mailpit` captures every email the auth service sends (OTP codes).
-3. The **server** creates the `morse-media` bucket on boot if it is missing
+3. The **server** creates the `bloom-media` bucket on boot if it is missing
    (`BucketExists` → `MakeBucket` in `internal/storage`), so there is no
    one-shot init container to wait on and nothing to re-run after a volume
    reset.
@@ -115,7 +117,7 @@ This starts five services (+ one init job):
 docker compose ps                       # all healthy
 curl -fsS http://localhost:9000/minio/health/live && echo " minio ok"
 redis-cli -u redis://localhost:6379/0 ping          # → PONG
-docker exec morse-postgres-1 pg_isready -U morse -d morse   # → accepting
+docker exec bloom-postgres-1 pg_isready -U bloom -d bloom   # → accepting
 curl -fsS http://localhost:8025       # Mailpit web UI (open in a browser)
 ```
 
@@ -127,7 +129,7 @@ The Mailpit inbox lives at **http://localhost:8025** — every auth email (OTP
 
 All service credentials are variable-overridable — see the defaults in
 `docker-compose.yml` (e.g. `POSTGRES_USER`, `MINIO_ROOT_PASSWORD`,
-`MOSSE_S3_BUCKET` etc. come from `$VAR` with a local default — the file is
+`BLOOM_S3_BUCKET` etc. come from `$VAR` with a local default — the file is
 fully commented). To override, export the variable before `docker compose`:
 
 ```sh
@@ -146,7 +148,7 @@ docker compose down -v     # ALSO delete all named volumes (fresh slate)
 > Data (Postgres/Redis/MinIO volumes) survives `down`; only `down -v` wipes it.
 > `docker compose up -d` re-creates the bucket on its own if volumes were reset.
 
-> **Note:** the `morse-media` bucket is private. Attachments are read and written
+> **Note:** the `bloom-media` bucket is private. Attachments are read and written
 > only through the server, which authorizes the caller and streams the object
 > (`GET /v1/files/{id}`), so the bucket needs no public-read policy — an earlier
 > `minio-init` job set one and was removed. The MinIO console (below) is the way
@@ -154,34 +156,52 @@ docker compose down -v     # ALSO delete all named volumes (fresh slate)
 
 ## Server configuration
 
-The server reads **`MOSSE_*` environment variables**; every key defaults to the
+The server reads **`BLOOM_*` environment variables**; every key defaults to the
 local compose stack, so `go run ./cmd/api` works with zero configuration once
-the infrastructure is up.
+the infrastructure is up. A key that is *set* but unparseable (a misspelt
+boolean, a duration like `15 minutes`, a malformed CIDR) fails the boot and names
+itself, rather than quietly reverting to a default.
+
+### Behind a reverse proxy
+
+Set `BLOOM_TRUSTED_PROXIES` to the addresses of the hops in front of the server:
+
+```sh
+BLOOM_TRUSTED_PROXIES=10.0.0.1,172.16.0.0/12
+```
+
+`X-Forwarded-For` is only read when the request arrives from one of those
+peers, and it supplies the client address that the auth rate limiters key on.
+The default is empty, i.e. the header is ignored and the connection's own
+address is used — a caller cannot choose its own rate-limit identity, and a
+shared bucket is the safe direction to fail in. Behind a load balancer without
+this set, every client shares one bucket, so the OTP ceilings become global.
 
 | Env var                    | Default                                          | Purpose                        |
 | -------------------------- | ------------------------------------------------ | ------------------------------ |
-| `MOSSE_HTTP_ADDR`          | `:8080`                                          | listen address                 |
-| `MOSSE_PUBLIC_URL`         | `http://localhost:8080`                          | public base URL                |
-| `MOSSE_APP_ENV`            | `development`                                    | environment label              |
-| `MOSSE_LOG_LEVEL`          | `info`                                           | `debug`/`info`/`warn`/`error`  |
-| `MOSSE_DATABASE_URL`       | `postgres://morse:morse@localhost:5432/morse?...`| Postgres DSN                    |
-| `MOSSE_REDIS_URL`          | `redis://localhost:6379/0`                       | Redis URL                      |
-| `MOSSE_JWT_SECRET`         | dev secret (min 16 bytes)                        | signs access/refresh JWTs      |
-| `MOSSE_OTP_HMAC_SECRET`    | dev secret (min 16 bytes)                        | fingerprints OTP codes         |
-| `MOSSE_ACCESS_TOKEN_TTL`   | `15m`                                            | access-token lifetime          |
-| `MOSSE_REFRESH_TOKEN_TTL`  | `8760h`                                          | refresh-token lifetime         |
-| `MOSSE_OTP_DEV_PRINT`      | `true`                                           | print OTP codes to the server log in dev |
-| `MOSSE_MAX_UPLOAD_BYTES`   | `26214400` (25 MiB)                              | max attachment size            |
-| `MOSSE_S3_ENDPOINT`        | `localhost:9000`                                 | MinIO/S3 endpoint              |
-| `MOSSE_S3_ACCESS_KEY`      | `minioadmin`                                     | S3 access key                  |
-| `MOSSE_S3_SECRET_KEY`      | `minioadmin`                                     | S3 secret key                  |
-| `MOSSE_S3_BUCKET`          | `morse-media`                                    | attachments bucket             |
-| `MOSSE_S3_REGION`          | `us-east-1`                                      | S3 region                      |
-| `MOSSE_S3_USE_SSL`         | `false`                                          | TLS for S3 endpoint            |
-| `MOSSE_SMTP_HOST`          | `localhost` (`:1025`)                            | SMTP for auth emails           |
-| `MOSSE_SMTP_PORT`          | `1025`                                           | SMTP port (Mailpit)            |
-| `MOSSE_SMTP_FROM`          | `Bloom <noreply@morse.local>`                    | sender address                 |
-| `MOSSE_SMTP_ENABLE`        | `true`                                           | send mail (else dev print)     |
+| `BLOOM_HTTP_ADDR`          | `:8080`                                          | listen address                 |
+| `BLOOM_PUBLIC_URL`         | `http://localhost:8080`                          | public base URL                |
+| `BLOOM_APP_ENV`            | `development`                                    | environment label              |
+| `BLOOM_LOG_LEVEL`          | `info`                                           | `debug`/`info`/`warn`/`error`  |
+| `BLOOM_DATABASE_URL`       | `postgres://bloom:bloom@localhost:5432/bloom?...`| Postgres DSN                    |
+| `BLOOM_REDIS_URL`          | `redis://localhost:6379/0`                       | Redis URL                      |
+| `BLOOM_TRUSTED_PROXIES`    | *(empty)*                                        | comma-separated IPs/CIDRs whose `X-Forwarded-For` is believed; empty ignores the header |
+| `BLOOM_JWT_SECRET`         | dev secret (min 16 bytes)                        | signs access/refresh JWTs      |
+| `BLOOM_OTP_HMAC_SECRET`    | dev secret (min 16 bytes)                        | fingerprints OTP codes         |
+| `BLOOM_ACCESS_TOKEN_TTL`   | `15m`                                            | access-token lifetime          |
+| `BLOOM_REFRESH_TOKEN_TTL`  | `8760h`                                          | refresh-token lifetime         |
+| `BLOOM_OTP_DEV_PRINT`      | `true`                                           | print OTP codes to the server log in dev |
+| `BLOOM_MAX_UPLOAD_BYTES`   | `26214400` (25 MiB)                              | max attachment size            |
+| `BLOOM_S3_ENDPOINT`        | `localhost:9000`                                 | MinIO/S3 endpoint              |
+| `BLOOM_S3_ACCESS_KEY`      | `minioadmin`                                     | S3 access key                  |
+| `BLOOM_S3_SECRET_KEY`      | `minioadmin`                                     | S3 secret key                  |
+| `BLOOM_S3_BUCKET`          | `bloom-media`                                    | attachments bucket             |
+| `BLOOM_S3_REGION`          | `us-east-1`                                      | S3 region                      |
+| `BLOOM_S3_USE_SSL`         | `false`                                          | TLS for S3 endpoint            |
+| `BLOOM_SMTP_HOST`          | `localhost` (`:1025`)                            | SMTP for auth emails           |
+| `BLOOM_SMTP_PORT`          | `1025`                                           | SMTP port (Mailpit)            |
+| `BLOOM_SMTP_FROM`          | `Bloom <noreply@bloom.local>`                    | sender address                 |
+| `BLOOM_SMTP_ENABLE`        | `true`                                           | send mail (else dev print)     |
 
 ## Run the server
 
@@ -212,13 +232,18 @@ the **server log** (`auth: otp code code=…`) or the **Mailpit inbox** at
 `http://localhost:8025`. Use two accounts in two windows to watch realtime
 messages, typing, presence, attachments, reactions, and polls.
 
-The packaged desktop build needs electron-builder ≥ 26 under pnpm 12 (see the
-packaging note in `docs/PROGRESS.md`).
+The packaged desktop build needs electron-builder ≥ 26 under pnpm 12.
 
 ## Testing
 
-Tests reuse the same compose infrastructure; integration skips when PG/Redis
-are down, the e2e suite **requires** the full stack (MinIO included).
+Tests reuse the same compose infrastructure. A build-tagged run with the
+infrastructure down **fails** rather than skipping, because a suite that tested
+nothing and exited 0 is indistinguishable from a green one; set
+`BLOOM_SKIP_WITHOUT_INFRA=1` to get the old skip-if-down behaviour back.
+
+The e2e suite needs Postgres, Redis and MinIO. It does **not** need Mailpit: the
+harness reads OTP codes straight from the server log, and `BLOOM_SMTP_ENABLE=false`
+makes the mail send a no-op anyway.
 
 ```sh
 pnpm lint                         # client typecheck + `go vet ./...`
@@ -230,13 +255,13 @@ cd apps/server && go test ./...
 cd apps/server && go test -tags integration -count=1 ./internal/integration/...
 cd apps/server && go test -race -tags integration ./internal/integration/...
 
-# End-to-end suite (full stack: Postgres + Redis + MinIO + Mailpit)
+# End-to-end suite (Postgres + Redis + MinIO)
 pnpm test:e2e                     # = go test -tags e2e -count=1 ./e2e/...
 cd apps/server && go test -race -tags e2e ./e2e/...
 
 # Client tests + build
-pnpm test:client                  # vitest (helpers + offline outbox + morse wire transport)
-pnpm --filter @morse/client build
+pnpm test:client                  # vitest (helpers + offline outbox + bloom wire transport)
+pnpm --filter @bloom/client build
 ```
 
 The e2e suite covers the rich kinds end to end: poll vote/move/withdraw with
@@ -270,7 +295,7 @@ GET   /healthz  /readyz  /metrics
 ```
 
 **WebSocket**: connect to `ws://localhost:8080/v1/ws?token=<accessToken>`.
-Frames are binary `morse.v1.ClientEnvelope` / `ServerEnvelope` protobuf
+Frames are binary `bloom.v1.ClientEnvelope` / `ServerEnvelope` protobuf
 oneofs (request ids correlate acks). `hello` → `syncQuery` → `syncGap` fills
 missed messages; `heartbeat` keeps the presence lease; `sendMessage`
 (fan-out via Redis pub/sub), `editMessage`/`deleteMessage`, read/delivered
@@ -287,5 +312,5 @@ broadcasts always carry correct per-observer `mine` in `poll` payloads.
 
 ## Docs
 
-- `docs/PLAN.md`, `docs/PLANV2.md` — architecture and phase plans.
-- `docs/PROGRESS.md` — verified session log, open seams, next commands.
+- `docs/PLANV2.md` — architecture and phase plans (supersedes `PLAN.md`).
+- `docs/OTP.md` — the OTP flow, in depth.

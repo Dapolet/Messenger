@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"morse/server/internal/config"
+	"bloom/server/internal/config"
 )
 
 func TestNormalizeDestination(t *testing.T) {

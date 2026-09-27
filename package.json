@@ -1,17 +1,19 @@
 {
-  "name": "morse-messenger",
+  "name": "bloom-messenger",
   "private": true,
   "version": "0.1.0",
   "packageManager": "pnpm@12.5.1",
   "scripts": {
-    "build": "pnpm --filter @morse/shared build && pnpm --filter @morse/client build",
-    "dev:web": "pnpm --filter @morse/client dev:web",
-    "dev:desktop": "pnpm --filter @morse/client dev:desktop",
+    "build": "pnpm --filter @bloom/shared build && pnpm --filter @bloom/client build",
+    "gen:proto": "cd packages/shared && PATH=\"$PATH:$(go env GOPATH)/bin:$PWD/node_modules/.bin\" buf generate",
+    "dev:web": "pnpm --filter @bloom/client dev:web",
+    "dev:desktop": "pnpm --filter @bloom/client dev:desktop",
     "dev:server": "cd apps/server && go run ./cmd/api",
-    "test:client": "pnpm --filter @morse/client test",
+    "test:client": "pnpm --filter @bloom/client test",
     "test:server": "cd apps/server && go test ./...",
+    "test:integration": "cd apps/server && go test -tags integration -count=1 ./internal/integration/...",
     "test:e2e": "cd apps/server && go test -tags e2e -count=1 ./e2e/...",
-    "lint": "pnpm --filter @morse/client lint && cd apps/server && go vet ./..."
+    "lint": "pnpm --filter @bloom/client lint && cd apps/server && go vet ./..."
   },
   "devDependencies": {
     "typescript": "^5.6.3"

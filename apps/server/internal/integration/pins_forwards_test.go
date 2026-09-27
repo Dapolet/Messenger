@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
-	"morse/server/internal/messages"
-	"morse/server/internal/rpc"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/rpc"
 )
 
 func TestForwardCopiesSourceWithMarker(t *testing.T) {

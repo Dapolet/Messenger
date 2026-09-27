@@ -27,9 +27,9 @@ import {
   TypingSchema,
   VoiceContentSchema,
   VoteMessageSchema,
-} from "@morse/shared"
+} from "@bloom/shared"
 
-// MorseSocket — the renderer's transport for morse.v1. It owns the WebSocket,
+// BloomSocket — the renderer's transport for bloom.v1. It owns the WebSocket,
 // the heartbeat lease, and the decode/routing of every server envelope into
 // the typed event surface the UI store subscribes to. It does NOT own the
 // access token lifecycle or reconnection policy; RealtimeConnection does.
@@ -58,7 +58,7 @@ export interface ServerErrorEvent {
   message: string
 }
 
-export interface MorseEvents {
+export interface BloomEvents {
   hello: { self: Hello["self"]; serverTime: Hello["serverTime"] }
   pong: { serverTime: bigint }
   ack: AckEvent
@@ -102,19 +102,19 @@ export interface MorseEvents {
   close: { code?: number; reason?: string }
 }
 
-type MorseListener<K extends keyof MorseEvents> = (ev: MorseEvents[K]) => void
+type BloomListener<K extends keyof BloomEvents> = (ev: BloomEvents[K]) => void
 
-export class MorseSocket {
+export class BloomSocket {
   private ws?: WebSocket
   private keepAlive?: number
-  private listeners = new Map<keyof MorseEvents, Set<MorseListener<any>>>()
+  private listeners = new Map<keyof BloomEvents, Set<BloomListener<any>>>()
 
   constructor(
     private readonly wsURL: string,
     private readonly accessToken: string,
   ) {}
 
-  on<K extends keyof MorseEvents>(kind: K, fn: MorseListener<K>): void {
+  on<K extends keyof BloomEvents>(kind: K, fn: BloomListener<K>): void {
     let set = this.listeners.get(kind)
     if (!set) {
       set = new Set()
@@ -568,7 +568,7 @@ export class MorseSocket {
     }
   }
 
-  private emit<K extends keyof MorseEvents>(kind: K, ev: MorseEvents[K]): void {
+  private emit<K extends keyof BloomEvents>(kind: K, ev: BloomEvents[K]): void {
     this.listeners.get(kind)?.forEach((fn) => fn(ev))
   }
 }

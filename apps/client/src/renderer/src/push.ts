@@ -142,7 +142,7 @@ export function onServiceWorkerMessage(cb: (chatId: string | null) => void): () 
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return () => {}
   const handler = (event: MessageEvent) => {
     const data = event.data as { type?: string; chatId?: string | null } | null
-    if (data && data.type === "morse:open-chat") cb(data.chatId ?? null)
+    if (data && data.type === "bloom:open-chat") cb(data.chatId ?? null)
   }
   navigator.serviceWorker.addEventListener("message", handler)
   return () => navigator.serviceWorker.removeEventListener("message", handler)

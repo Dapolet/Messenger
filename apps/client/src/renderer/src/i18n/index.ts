@@ -10,7 +10,12 @@ export { LOCALES, DEFAULT_LOCALE }
 // including unit tests that import helpers directly. Locale + dir persist in
 // localStorage and default to the browser language when available.
 
-const STORAGE_KEY = "morse.locale"
+const STORAGE_KEY = "bloom.locale"
+// The pre-rename key. Existing installs already hold their language choice
+// under it, so it is read as a fallback and moved forward on first load —
+// without this the rename silently resets everyone's language to the browser
+// default.
+const LEGACY_STORAGE_KEY = "morse.locale"
 
 function hasStorage(): boolean {
   return typeof localStorage !== "undefined"
@@ -20,6 +25,11 @@ function detectLocale(): string {
   try {
     const saved = hasStorage() ? localStorage.getItem(STORAGE_KEY) : null
     if (saved && LOCALES.some((l) => l.code === saved)) return saved
+    const legacy = hasStorage() ? localStorage.getItem(LEGACY_STORAGE_KEY) : null
+    if (legacy && LOCALES.some((l) => l.code === legacy)) {
+      localStorage.setItem(STORAGE_KEY, legacy)
+      return legacy
+    }
   } catch {
     /* storage unavailable */
   }

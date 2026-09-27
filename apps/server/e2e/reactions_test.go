@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 // react sends a ReactMessage and returns nothing (frames are asserted later).
@@ -58,8 +58,8 @@ func reactSummary(t *testing.T, c *wsClient, messageID string, want map[string]u
 func TestReactionJourney(t *testing.T) {
 	s := start(t)
 
-	alice := s.signUp(t, "reac-alice-"+uuid.NewString()[:8]+"@morse.test", "reac-alice-phone")
-	bob := s.signUp(t, "reac-bob-"+uuid.NewString()[:8]+"@morse.test", "reac-bob-phone")
+	alice := s.signUp(t, "reac-alice-"+uuid.NewString()[:8]+"@bloom.test", "reac-alice-phone")
+	bob := s.signUp(t, "reac-bob-"+uuid.NewString()[:8]+"@bloom.test", "reac-bob-phone")
 	chatID := s.startDirect(t, alice.AccessToken, bob.User.ID)
 
 	a := s.dial(t, alice.AccessToken)
@@ -162,7 +162,7 @@ func TestReactionJourney(t *testing.T) {
 	}
 
 	// A non-member cannot react: forbidden error on the wire.
-	charlie := s.signUp(t, "reac-char-"+uuid.NewString()[:8]+"@morse.test", "reac-char-phone")
+	charlie := s.signUp(t, "reac-char-"+uuid.NewString()[:8]+"@bloom.test", "reac-char-phone")
 	ch := s.dial(t, charlie.AccessToken)
 	_ = ch.receive(func(env *rpc.ServerEnvelope) bool { return env.GetHello() != nil }, envelopeTimeout)
 	react(ch, "reac-nope", chatID, msgID, "👀", false)

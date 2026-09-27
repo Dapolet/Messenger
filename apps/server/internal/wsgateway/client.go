@@ -9,7 +9,7 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 const (

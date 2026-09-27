@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -419,17 +418,6 @@ func (db *DB) SetDraft(ctx context.Context, userID, chatID, draft string) error 
 		where conversation_id = $1::uuid and user_id = $2::uuid`, chatID, userID, draft)
 	return err
 }
-
-// SortedChatIDs returns member chats sorted by activity for sync gap checks.
-func SortedChatIDs(set map[string]struct{}) []string {
-	out := make([]string, 0, len(set))
-	for id := range set {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out
-}
-
 func errSQLState(err error) string {
 	var pgErr interface{ Code() string }
 	if errors.As(err, &pgErr) {
@@ -446,16 +434,6 @@ func (db *DB) ConversationLastSeq(ctx context.Context, chatID string) (int64, er
 		return 0, ErrNotFound
 	}
 	return seq, err
-}
-
-func (db *DB) ConversationLastMessageAt(ctx context.Context, chatID string) (time.Time, error) {
-	var t time.Time
-	err := db.Pool.QueryRow(ctx,
-		`select last_message_at from conversations where id = $1::uuid`, chatID).Scan(&t)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, ErrNotFound
-	}
-	return t, err
 }
 
 var _ = fmt.Sprintf

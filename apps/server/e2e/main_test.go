@@ -9,12 +9,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,30 +30,34 @@ import (
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/proto"
 
-	"morse/server/internal/auth"
-	"morse/server/internal/chats"
-	"morse/server/internal/config"
-	"morse/server/internal/files"
-	"morse/server/internal/folders"
-	"morse/server/internal/httpserver"
-	"morse/server/internal/messages"
-	"morse/server/internal/observability"
-	"morse/server/internal/presence"
-	"morse/server/internal/push"
-	"morse/server/internal/rpc"
-	"morse/server/internal/storage"
-	"morse/server/internal/store"
-	syncpkg "morse/server/internal/sync"
-	"morse/server/internal/typing"
-	"morse/server/internal/users"
-	"morse/server/internal/wsgateway"
+	"bloom/server/internal/auth"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/config"
+	"bloom/server/internal/files"
+	"bloom/server/internal/folders"
+	"bloom/server/internal/httpserver"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/observability"
+	"bloom/server/internal/presence"
+	"bloom/server/internal/push"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/storage"
+	"bloom/server/internal/store"
+	syncpkg "bloom/server/internal/sync"
+	"bloom/server/internal/typing"
+	"bloom/server/internal/users"
+	"bloom/server/internal/wsgateway"
 )
 
 const (
-	e2eDB      = "morse_e2e"
+	e2eDB      = "bloom_e2e"
 	otpSecret  = "dev-only-otp-secret-0123456789abcdef"
 	jwtSecret  = "dev-only-secret-change-me-0123456789abcdef"
 	clientAddr = "198.51.100.7"
+	// redisDBDefault keeps the suite off the database a developer's running app
+	// uses (DB 0), because the suite FLUSHes whatever it connects to. A
+	// BLOOM_REDIS_URL that names a database explicitly overrides this.
+	redisDBDefault = 15
 )
 
 var ctx = context.Background()
@@ -85,11 +92,18 @@ func newSpliceHandler(rec *logRecorder) *spliceHandler {
 	return &spliceHandler{next: slog.NewTextHandler(os.Stderr, nil), rec: rec}
 }
 
-// start boots the composition once and skips the test when infra is down.
+// start boots the composition once. A build-tagged run exists to exercise the
+// real HTTP/WS stack, so with the infrastructure down it has tested nothing;
+// skipping made `go test -tags e2e` exit 0, which is indistinguishable from green
+// in CI. Fail instead, unless a caller opts into skipping.
 func start(t *testing.T) *stack {
 	t.Helper()
 	if !infraOK {
-		t.Skip("docker compose infra not reachable")
+		if os.Getenv("BLOOM_SKIP_WITHOUT_INFRA") == "1" {
+			t.Skip("docker compose infra not reachable")
+		}
+		t.Fatalf("docker compose infra not reachable " +
+			"(set BLOOM_SKIP_WITHOUT_INFRA=1 to skip instead of failing)")
 	}
 	return boot(t)
 }
@@ -105,11 +119,11 @@ func boot(t *testing.T) *stack {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	addr, err := redisAddr(redisDsn)
+	rAddr, rDB, err := redisTarget(redisDsn)
 	if err != nil {
-		t.Fatalf("redis addr: %v", err)
+		t.Fatalf("redis target: %v", err)
 	}
-	rdb := redis.NewClient(&redis.Options{Addr: addr, DB: 15})
+	rdb := redis.NewClient(&redis.Options{Addr: rAddr, DB: rDB})
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		t.Fatalf("redis ping: %v", err)
 	}
@@ -131,10 +145,14 @@ func boot(t *testing.T) *stack {
 	// MinIO is part of the compose stack; a missing bucket fails the suite so
 	// the media paths are always exercised, never skipped.
 	bucket, err := storage.Open(ctx, config.S3{
-		Endpoint:  "localhost:9000",
-		AccessKey: "minioadmin",
-		SecretKey: "minioadmin",
-		Bucket:    "morse-media",
+		// Was hardcoded, which silently pointed the suite at whatever happens to
+		// own port 9000 on the machine -- in this repo's own docker-compose that
+		// is a different project's MinIO, not Bloom's. The keys are overridden
+		// here to match the dedicated stack's own defaults.
+		Endpoint:  getenv("BLOOM_S3_ENDPOINT", "localhost:9000"),
+		AccessKey: getenv("BLOOM_S3_ACCESS_KEY", "minioadmin"),
+		SecretKey: getenv("BLOOM_S3_SECRET_KEY", "minioadmin"),
+		Bucket:    "bloom-media",
 		Region:    "us-east-1",
 	})
 	if err != nil {
@@ -151,10 +169,20 @@ func boot(t *testing.T) *stack {
 		AccessTokenTTL:  15 * time.Minute,
 		RefreshTokenTTL: 24 * time.Hour,
 		OTPDevPrint:     true,
+		// The suite dials the server over loopback and sets X-Forwarded-For to
+		// give each test client its own identity. realIP only believes that
+		// header from a configured proxy, so the simulated hop has to be
+		// declared -- otherwise every client in the suite shares one address and
+		// the per-IP OTP ceilings (10 per 10m) start failing unrelated tests.
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
 	}, metrics, usersSvc)
 
 	logger := slog.Default()
 	gateway := wsgateway.New(logger, rdb, db, metrics, authSvc, chatsSvc, msgSvc, presenceSvc, typingSvc, syncSvc, usersSvc)
+	// Same wiring as cmd/api: revocation has to reach the gateway for a removed
+	// member to stop being entitled the moment their access ends, rather than at
+	// the gateway's next membership sweep.
+	chatsSvc.SetRevoker(gateway)
 	gateway.Start()
 
 	vapidPub, vapidPriv, err := webpush.GenerateVAPIDKeys()
@@ -164,7 +192,7 @@ func boot(t *testing.T) *stack {
 	pushSvc := push.New(db, presenceSvc, metrics, &config.Config{
 		VAPIDPublicKey:  vapidPub,
 		VAPIDPrivateKey: vapidPriv,
-		VAPIDSubject:    "mailto:e2e@morse.local",
+		VAPIDSubject:    "mailto:e2e@bloom.local",
 	}, logger)
 	gateway.SetPush(pushSvc)
 
@@ -199,7 +227,7 @@ func (s *stack) shutdown() {
 }
 
 func prepareInfra() error {
-	pg := getenv("MOSSE_DATABASE_URL", "postgres://morse:morse@localhost:5432/morse?sslmode=disable")
+	pg := getenv("BLOOM_DATABASE_URL", "postgres://bloom:bloom@localhost:5432/bloom?sslmode=disable")
 	u, err := url.Parse(pg)
 	if err != nil {
 		return err
@@ -224,25 +252,49 @@ func prepareInfra() error {
 	}
 	infraURL = u.String()
 
-	redisDsn = getenv("MOSSE_REDIS_URL", "redis://localhost:6379/15")
-	addr, err := redisAddr(redisDsn)
+	redisDsn = getenv("BLOOM_REDIS_URL", "redis://localhost:6379/"+strconv.Itoa(redisDBDefault))
+	addr, db, err := redisTarget(redisDsn)
 	if err != nil {
 		return err
 	}
-	probe := redis.NewClient(&redis.Options{Addr: addr, DB: 15})
+	probe := redis.NewClient(&redis.Options{Addr: addr, DB: db})
 	defer probe.Close()
 	return probe.Ping(ctx).Err()
 }
 
-func redisAddr(redisURL string) (string, error) {
+// redisTarget returns the address and the database number from a Redis URL.
+//
+// The database used to be hardcoded to 15, so BLOOM_REDIS_URL was authoritative
+// for the host and silently ignored for the database: a caller who pointed the
+// suite at a specific database got DB 15 anyway. It is now read from the URL.
+//
+// The default stays 15 rather than the URL-less 0 because the suite FLUSHes the
+// database it connects to, and 0 is where a developer's running app keeps its
+// sessions, pub/sub and rate-limit buckets. Isolating by default is deliberate.
+func redisTarget(redisURL string) (addr string, db int, err error) {
 	if !strings.Contains(redisURL, "://") {
-		return redisURL, nil
+		return redisURL, redisDBDefault, nil
 	}
 	u, err := url.Parse(redisURL)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return u.Host, nil
+	db = redisDBDefault
+	if raw := strings.Trim(u.Path, "/"); raw != "" {
+		n, cerr := strconv.Atoi(raw)
+		if cerr != nil {
+			return "", 0, fmt.Errorf("BLOOM_REDIS_URL: %q is not a database number", raw)
+		}
+		db = n
+	}
+	return u.Host, db, nil
+}
+
+// redisAddr is the address-only view, kept for call sites that do not care which
+// database they are talking to.
+func redisAddr(redisURL string) (string, error) {
+	addr, _, err := redisTarget(redisURL)
+	return addr, err
 }
 
 func getenv(key, def string) string {
@@ -410,6 +462,19 @@ type wsClient struct {
 	in   chan *rpc.ServerEnvelope
 	done chan struct{}
 	t    *testing.T
+
+	// closed carries the status the server closed the socket with. Read errors
+	// are otherwise swallowed by readLoop, which makes a server-initiated close
+	// indistinguishable from a network drop -- and the two carry very different
+	// meanings here: 1001 Going Away is routine, 4003 ChatIDsRevoked is the
+	// server revoking a conversation, and 1006 is a bug.
+	closed   chan closeInfo
+	closeErr closeInfo
+}
+
+type closeInfo struct {
+	code   websocket.StatusCode
+	reason string
 }
 
 func (s *stack) dial(t *testing.T, token string) *wsClient {
@@ -422,7 +487,7 @@ func (s *stack) dial(t *testing.T, token string) *wsClient {
 	if err != nil {
 		t.Fatalf("ws dial: %v", err)
 	}
-	c := &wsClient{conn: conn, in: make(chan *rpc.ServerEnvelope, 512), done: make(chan struct{}), t: t}
+	c := &wsClient{conn: conn, in: make(chan *rpc.ServerEnvelope, 512), done: make(chan struct{}), t: t, closed: make(chan closeInfo, 1)}
 	go c.readLoop()
 	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "e2e teardown") })
 	return c
@@ -433,6 +498,14 @@ func (c *wsClient) readLoop() {
 	for {
 		_, data, err := c.conn.Read(ctx)
 		if err != nil {
+			// Record why the read failed before giving up. CloseStatus maps a
+			// clean close frame to its code and a peer that vanished without one
+			// to 1006, which is the distinction these tests care about.
+			c.closeErr = closeInfo{code: websocket.CloseStatus(err), reason: err.Error()}
+			select {
+			case c.closed <- c.closeErr:
+			default:
+			}
 			return
 		}
 		var env rpc.ServerEnvelope
@@ -443,6 +516,60 @@ func (c *wsClient) readLoop() {
 		case c.in <- &env:
 		default:
 		}
+	}
+}
+
+// awaitClose waits for the server to close the socket and reports the status.
+//
+// A client-side teardown is deliberately not treated as a pass: the cleanup
+// registered by dial closes the conn, and a test that merely asserted "the
+// socket is closed" would be asserting its own cleanup ran.
+func (c *wsClient) awaitClose(timeout time.Duration) closeInfo {
+	c.t.Helper()
+	select {
+	case info := <-c.closed:
+		return info
+	case <-time.After(timeout):
+		c.t.Fatalf("socket was not closed within %v", timeout)
+		return closeInfo{}
+	}
+}
+
+// isClosedOrClosing reports whether the socket has already been torn down, either
+// because the server closed it or because the close is in flight.
+func (c *wsClient) isClosedOrClosing() bool {
+	select {
+	case <-c.closed:
+		return true
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// expectOpen fails if the socket has already been closed by the server.
+func (c *wsClient) expectOpen() {
+	c.t.Helper()
+	select {
+	case info := <-c.closed:
+		c.t.Fatalf("socket closed unexpectedly with code %d (%s)", info.code, info.reason)
+	default:
+	}
+}
+
+// awaitHello blocks until the server's Hello envelope arrives, which it sends
+// immediately after registering the client.
+//
+// This is the only reliable "the server knows about this socket" signal. A dial
+// returning is not: the client can be connected while the server is still inside
+// HandleWS, and until g.register(c) has run the socket is invisible to every
+// server-side structure -- including the membership reaper. Tests that depend on
+// a sweep finding a socket must wait for the Hello, or they race the handshake.
+func (c *wsClient) awaitHello(timeout time.Duration) {
+	c.t.Helper()
+	if c.receive(func(env *rpc.ServerEnvelope) bool { return env.GetHello() != nil }, timeout) == nil {
+		c.t.Fatal("timed out waiting for the server Hello envelope")
 	}
 }
 

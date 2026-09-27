@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
 )
 
 type Service struct {

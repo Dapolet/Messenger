@@ -116,13 +116,6 @@ func (db *DB) RotateSessionToken(ctx context.Context, sessionID, newLookup, newH
 		where id = $1::uuid`, sessionID, newLookup, newHash)
 	return err
 }
-
-func (db *DB) TouchSession(ctx context.Context, sessionID string) error {
-	_, err := db.Pool.Exec(ctx,
-		`update auth_sessions set last_seen_at = now() where id = $1::uuid`, sessionID)
-	return err
-}
-
 func (db *DB) ListSessions(ctx context.Context, userID string) ([]Session, error) {
 	rows, err := db.Pool.Query(ctx, `
 		select `+sessionColumns+` from auth_sessions s

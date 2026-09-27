@@ -1,15 +1,15 @@
-// Copyright (c) Morse Messenger. All rights reserved.
+// Copyright (c) Bloom Messenger. All rights reserved.
 //
-// Source of truth for the Morse realtime wire protocol. Shared verbatim by
+// Source of truth for the Bloom realtime wire protocol. Shared verbatim by
 // the Go server (buf -> generated .go) and the Electron/web client
 // (buf -> protobuf-es .ts). Envelope-level versioning is carried in the
-// package name (morse.v1); breaking changes bump the package.
+// package name (bloom.v1); breaking changes bump the package.
 
 syntax = "proto3";
 
-package morse.v1;
+package bloom.v1;
 
-option go_package = "morse/server/internal/rpc;rpc";
+option go_package = "bloom/server/internal/rpc;rpc";
 
 // ===========================================================================
 // Wire envelopes
@@ -449,7 +449,7 @@ message LocationContent {
   string name = 3;
 }
 
-// Shares a Morse user as a contact card. user_id references a registered
+// Shares a Bloom user as a contact card. user_id references a registered
 // username; clients render the user's avatar/name and can jump to their
 // profile or start a chat.
 message ContactContent {

@@ -19,8 +19,8 @@ vi.mock("../api", () => apiMocks)
 function stubBrowser(opts: { desktop?: boolean; push?: boolean } = {}): void {
   const { desktop = false, push = true } = opts
   const g = globalThis as Record<string, unknown>
-  if (desktop) g.morse = { notify: vi.fn() }
-  else delete g.morse
+  if (desktop) g.bloom = { notify: vi.fn() }
+  else delete g.bloom
 
   // push.ts feature-detects through `in` but *calls* the bare globals, so both
   // have to exist for the module to behave as it does in a browser. Note the
@@ -98,7 +98,7 @@ describe("decodeBase64Url", () => {
 describe("pushSupported", () => {
   afterEach(() => {
     const g = globalThis as Record<string, unknown>
-    delete g.morse
+    delete g.bloom
     delete g.window
     delete g.Notification
     delete g.PushManager
@@ -140,7 +140,7 @@ describe("enablePush failure reasons", () => {
 
   afterEach(() => {
     const g = globalThis as Record<string, unknown>
-    delete g.morse
+    delete g.bloom
     delete g.window
     delete g.Notification
     delete g.PushManager
@@ -218,6 +218,340 @@ describe("enablePush failure reasons", () => {
   })
 })
 
+describe("registerServiceWorker", () => {
+  afterEach(() => {
+    const g = globalThis as Record<string, unknown>
+    delete g.bloom
+    delete g.window
+    delete g.Notification
+    delete g.PushManager
+    vi.unstubAllGlobals()
+  })
+
+  it("registers /sw.js at the root scope and returns the registration", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    const reg = { pushManager: {} }
+    const register = vi.fn().mockResolvedValue(reg)
+    stubServiceWorker({ register })
+
+    expect(await push.registerServiceWorker()).toBe(reg)
+    // The root scope is required: the service worker is what the browser posts
+    // push payloads to, and a worker registered at /sw.js is not in scope for /
+    // otherwise.
+    expect(register).toHaveBeenCalledWith("/sw.js", { scope: "/" })
+  })
+
+  it("returns null instead of throwing when registration is refused", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    stubServiceWorker({ register: vi.fn().mockRejectedValue(new Error("blocked")) })
+
+    // Callers treat null as "service-worker-failed" and surface a reason, so a
+    // rejection escaping here would bypass the typed PushResult.
+    expect(await push.registerServiceWorker()).toBeNull()
+  })
+
+  it("returns null without touching the browser on desktop", async () => {
+    stubBrowser({ desktop: true })
+    const push = await loadPush()
+    const register = vi.fn()
+    stubServiceWorker({ register })
+
+    expect(await push.registerServiceWorker()).toBeNull()
+    expect(register).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * The Settings toggle shows "on" when both the local browser and the server agree
+ * a subscription exists. A false positive here leaves the user toggling a switch
+ * that does nothing.
+ */
+describe("isPushActive", () => {
+  afterEach(() => {
+    const g = globalThis as Record<string, unknown>
+    delete g.bloom
+    delete g.window
+    delete g.Notification
+    delete g.PushManager
+    vi.unstubAllGlobals()
+  })
+
+  it("is true when permission is granted and a local subscription exists", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    stubServiceWorker({
+      getRegistration: vi.fn().mockResolvedValue({
+        pushManager: { getSubscription: vi.fn().mockResolvedValue({ endpoint: "https://push/x" }) },
+      }),
+    })
+    stubNotification("granted")
+
+    expect(await push.isPushActive()).toBe(true)
+  })
+
+  it("is false when permission has not been granted", async () => {
+    // Checked first and without touching the service worker: a denied permission
+    // means the browser will not deliver anything even with a stored sub.
+    stubBrowser()
+    const push = await loadPush()
+    const getRegistration = vi.fn()
+    stubServiceWorker({ getRegistration })
+    stubNotification("denied")
+
+    expect(await push.isPushActive()).toBe(false)
+    expect(getRegistration).not.toHaveBeenCalled()
+  })
+
+  it("is false when permission has never been asked for", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    stubServiceWorker({ getRegistration: vi.fn() })
+    stubNotification("default")
+
+    expect(await push.isPushActive()).toBe(false)
+  })
+
+  it("is false when there is no registration at all", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    stubServiceWorker({ getRegistration: vi.fn().mockResolvedValue(undefined) })
+    stubNotification("granted")
+
+    expect(await push.isPushActive()).toBe(false)
+  })
+
+  it("is false when the registration has no subscription", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    stubServiceWorker({
+      getRegistration: vi.fn().mockResolvedValue({
+        pushManager: { getSubscription: vi.fn().mockResolvedValue(null) },
+      }),
+    })
+    stubNotification("granted")
+
+    expect(await push.isPushActive()).toBe(false)
+  })
+
+  it("is false when the browser throws, rather than rejecting the toggle", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    stubServiceWorker({ getRegistration: vi.fn().mockRejectedValue(new Error("no storage")) })
+    stubNotification("granted")
+
+    expect(await push.isPushActive()).toBe(false)
+  })
+
+  it("is false on desktop", async () => {
+    stubBrowser({ desktop: true })
+    const push = await loadPush()
+    const getRegistration = vi.fn()
+    stubServiceWorker({ getRegistration })
+    stubNotification("granted")
+
+    expect(await push.isPushActive()).toBe(false)
+    expect(getRegistration).not.toHaveBeenCalled()
+  })
+})
+
+describe("pushEnabledByServer", () => {
+  beforeEach(() => {
+    apiMocks.pushKey.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("reports the server's enabled flag", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    apiMocks.pushKey.mockResolvedValue({ enabled: true, publicKey: "k" })
+
+    expect(await push.pushEnabledByServer()).toBe(true)
+  })
+
+  it("is false when the server call fails", async () => {
+    // Deliberately not an error: Settings uses this to pick its initial state,
+    // and a network blip should not render the toggle as an error state.
+    stubBrowser()
+    const push = await loadPush()
+    apiMocks.pushKey.mockRejectedValue(new Error("offline"))
+
+    expect(await push.pushEnabledByServer()).toBe(false)
+  })
+})
+
+describe("unsubscribePushLocal", () => {
+  afterEach(() => {
+    const g = globalThis as Record<string, unknown>
+    delete g.bloom
+    delete g.window
+    delete g.Notification
+    delete g.PushManager
+    vi.unstubAllGlobals()
+  })
+
+  it("unsubscribes the local subscription without calling the server", async () => {
+    // The server side is handled separately by disablePush; this is the local
+    // teardown for when the session goes away.
+    stubBrowser()
+    const push = await loadPush()
+    const sub = { endpoint: "https://push/x", unsubscribe: vi.fn().mockResolvedValue(true) }
+    stubServiceWorker({
+      getRegistration: vi
+        .fn()
+        .mockResolvedValue({ pushManager: { getSubscription: vi.fn().mockResolvedValue(sub) } }),
+    })
+
+    await push.unsubscribePushLocal()
+
+    expect(sub.unsubscribe).toHaveBeenCalledOnce()
+    expect(apiMocks.pushUnsubscribe).not.toHaveBeenCalled()
+  })
+
+  it("is a no-op when there is no registration", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    stubServiceWorker({ getRegistration: vi.fn().mockResolvedValue(undefined) })
+
+    await expect(push.unsubscribePushLocal()).resolves.toBeUndefined()
+  })
+
+  it("is a no-op when there is no subscription", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    stubServiceWorker({
+      getRegistration: vi
+        .fn()
+        .mockResolvedValue({ pushManager: { getSubscription: vi.fn().mockResolvedValue(null) } }),
+    })
+
+    await expect(push.unsubscribePushLocal()).resolves.toBeUndefined()
+  })
+
+  it("swallows a browser failure", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    stubServiceWorker({ getRegistration: vi.fn().mockRejectedValue(new Error("no storage")) })
+
+    await expect(push.unsubscribePushLocal()).resolves.toBeUndefined()
+  })
+
+  it("does nothing on desktop", async () => {
+    stubBrowser({ desktop: true })
+    const push = await loadPush()
+    const getRegistration = vi.fn()
+    stubServiceWorker({ getRegistration })
+
+    await push.unsubscribePushLocal()
+
+    expect(getRegistration).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * The service worker posts this when a notification is clicked. The payload's
+ * chatId is what decides which conversation opens, so an unrecognised message
+ * type must be ignored rather than opening an arbitrary chat.
+ */
+describe("onServiceWorkerMessage", () => {
+  afterEach(() => {
+    const g = globalThis as Record<string, unknown>
+    delete g.bloom
+    delete g.window
+    delete g.Notification
+    delete g.PushManager
+    vi.unstubAllGlobals()
+  })
+
+  it("delivers the chat id for an open-chat message", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    const add = vi.fn()
+    stubServiceWorker({ addEventListener: add, removeEventListener: vi.fn() })
+    const cb = vi.fn()
+
+    push.onServiceWorkerMessage(cb)
+    const handler = add.mock.calls[0]?.[1] as (e: MessageEvent) => void
+    handler({ data: { type: "bloom:open-chat", chatId: "chat-9" } } as MessageEvent)
+
+    expect(cb).toHaveBeenCalledWith("chat-9")
+  })
+
+  it("delivers null when the message carries no chat id", async () => {
+    // Reached when the notification had no conversation to open; the callback
+    // still has to fire so the caller can fall back to the chat list.
+    stubBrowser()
+    const push = await loadPush()
+    const add = vi.fn()
+    stubServiceWorker({ addEventListener: add, removeEventListener: vi.fn() })
+    const cb = vi.fn()
+
+    push.onServiceWorkerMessage(cb)
+    const handler = add.mock.calls[0]?.[1] as (e: MessageEvent) => void
+    handler({ data: { type: "bloom:open-chat", chatId: null } } as MessageEvent)
+
+    expect(cb).toHaveBeenCalledWith(null)
+  })
+
+  it("ignores other message types", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    const add = vi.fn()
+    stubServiceWorker({ addEventListener: add, removeEventListener: vi.fn() })
+    const cb = vi.fn()
+
+    push.onServiceWorkerMessage(cb)
+    const handler = add.mock.calls[0]?.[1] as (e: MessageEvent) => void
+    handler({ data: { type: "bloom:something-else", chatId: "chat-9" } } as MessageEvent)
+
+    expect(cb).not.toHaveBeenCalled()
+  })
+
+  it("ignores a message with no data at all", async () => {
+    // A service worker can post anything on this channel, including null.
+    stubBrowser()
+    const push = await loadPush()
+    const add = vi.fn()
+    stubServiceWorker({ addEventListener: add, removeEventListener: vi.fn() })
+    const cb = vi.fn()
+
+    push.onServiceWorkerMessage(cb)
+    const handler = add.mock.calls[0]?.[1] as (e: MessageEvent) => void
+    handler({ data: null } as MessageEvent)
+
+    expect(cb).not.toHaveBeenCalled()
+  })
+
+  it("removes the listener when unsubscribed", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    const remove = vi.fn()
+    const add = vi.fn()
+    stubServiceWorker({ addEventListener: add, removeEventListener: remove })
+
+    const off = push.onServiceWorkerMessage(vi.fn())
+    const handler = add.mock.calls[0]?.[1]
+    off()
+
+    // The same function reference, so React effect re-runs do not leak listeners.
+    expect(remove).toHaveBeenCalledWith("message", handler)
+  })
+
+  it("returns a no-op unsubscribe when there is no service worker", async () => {
+    stubBrowser()
+    const push = await loadPush()
+    Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true, writable: true })
+
+    const off = push.onServiceWorkerMessage(vi.fn())
+
+    expect(() => off()).not.toThrow()
+  })
+})
+
 describe("disablePush", () => {
   beforeEach(() => {
     apiMocks.pushUnsubscribe.mockReset()
@@ -225,7 +559,7 @@ describe("disablePush", () => {
 
   afterEach(() => {
     const g = globalThis as Record<string, unknown>
-    delete g.morse
+    delete g.bloom
     delete g.window
     delete g.Notification
     delete g.PushManager

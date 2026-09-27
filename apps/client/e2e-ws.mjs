@@ -6,7 +6,7 @@ import {
   ServerEnvelopeSchema,
   SyncQuerySchema,
   TypingSchema,
-} from "@morse/shared"
+} from "@bloom/shared"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 

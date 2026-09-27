@@ -8,7 +8,7 @@ self.addEventListener("push", (event) => {
   const title = payload.senderName || "Bloom"
   const options = {
     body: payload.preview || "New message",
-    tag: payload.chatId || "morse",
+    tag: payload.chatId || "bloom",
     renotify: false,
     data: { chatId: payload.chatId || null },
   }
@@ -27,7 +27,7 @@ self.addEventListener("notificationclick", (event) => {
       for (const client of windowClients) {
         if ("focus" in client) {
           await client.focus()
-          client.postMessage({ type: "morse:open-chat", chatId })
+          client.postMessage({ type: "bloom:open-chat", chatId })
           return
         }
       }

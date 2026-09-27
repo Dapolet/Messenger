@@ -15,9 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/chats"
-	"morse/server/internal/perms"
-	"morse/server/internal/store"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/perms"
+	"bloom/server/internal/store"
 )
 
 // TestGroupCreateEstablishesTheOwnerInvariant covers the state a group must be

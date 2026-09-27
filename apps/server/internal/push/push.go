@@ -11,11 +11,11 @@ import (
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
-	"morse/server/internal/config"
-	"morse/server/internal/observability"
-	"morse/server/internal/presence"
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
+	"bloom/server/internal/config"
+	"bloom/server/internal/observability"
+	"bloom/server/internal/presence"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
 )
 
 const previewMax = 120

@@ -7,8 +7,8 @@ import (
 	"context"
 	"sort"
 
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
 )
 
 type Detector struct {

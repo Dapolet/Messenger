@@ -11,12 +11,12 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"morse/server/internal/config"
-	"morse/server/internal/observability"
-	"morse/server/internal/ratelimit"
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
-	"morse/server/internal/users"
+	"bloom/server/internal/config"
+	"bloom/server/internal/observability"
+	"bloom/server/internal/ratelimit"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
+	"bloom/server/internal/users"
 )
 
 type DeviceInfo struct {

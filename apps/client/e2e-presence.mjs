@@ -3,7 +3,7 @@ import {
   ClientEnvelopeSchema,
   PresenceSubscribeSchema,
   ServerEnvelopeSchema,
-} from "@morse/shared"
+} from "@bloom/shared"
 import { readFileSync } from "node:fs"
 
 const { A, B } = JSON.parse(readFileSync("/tmp/presence-state.json", "utf8"))

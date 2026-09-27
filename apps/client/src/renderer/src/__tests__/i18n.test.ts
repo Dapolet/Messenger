@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import i18n, { LOCALES } from "../i18n"
 import { resources } from "../i18n/resources"
@@ -76,5 +76,55 @@ describe("i18n resources", () => {
     expect(ru).toBeDefined()
     expect(ru!.label).toBe("Русский")
     expect(ru!.dir).toBe("ltr")
+  })
+})
+
+describe("locale persistence", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  function stubStorage(seed: Record<string, string> = {}): Map<string, string> {
+    const store = new Map<string, string>(Object.entries(seed))
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    })
+    return store
+  }
+
+  it("carries a pre-rename language choice across the rename", async () => {
+    // The regression the rename would otherwise ship: an existing install has
+    // its language under the old key, and reading only the new one silently
+    // drops the user back to the browser default.
+    const store = stubStorage({ "morse.locale": "ru" })
+
+    vi.resetModules()
+    const mod = await import("../i18n")
+
+    expect(mod.default.language).toBe("ru")
+    // And it is moved forward, so the fallback is only paid once.
+    expect(store.get("bloom.locale")).toBe("ru")
+  })
+
+  it("prefers the current key over the pre-rename one", async () => {
+    stubStorage({ "bloom.locale": "en", "morse.locale": "ru" })
+
+    vi.resetModules()
+    const mod = await import("../i18n")
+
+    expect(mod.default.language).toBe("en")
+  })
+
+  it("ignores a stored locale the build no longer ships", async () => {
+    stubStorage({ "morse.locale": "xx" })
+
+    vi.resetModules()
+    const mod = await import("../i18n")
+
+    expect(LOCALES.some((l) => l.code === mod.default.language)).toBe(true)
+    expect(mod.default.language).not.toBe("xx")
   })
 })

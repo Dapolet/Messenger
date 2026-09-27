@@ -17,10 +17,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/chats"
-	"morse/server/internal/messages"
-	"morse/server/internal/perms"
-	"morse/server/internal/rpc"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/perms"
+	"bloom/server/internal/rpc"
 )
 
 // channelWith creates a channel owned by owner, with the given subscribers.

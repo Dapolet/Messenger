@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/auth"
+	"bloom/server/internal/auth"
 )
 
 // device returns a stable DeviceInfo for a test identity.
@@ -29,7 +29,7 @@ func TestSameDeviceReusesSession(t *testing.T) {
 	ctx := t.Context()
 	env := infra(t)
 
-	dest := "device-" + uuid.NewString()[:8] + "@morse.test"
+	dest := "device-" + uuid.NewString()[:8] + "@bloom.test"
 	env.issueCode(t, dest)
 	ip := "203.0.113.40"
 
@@ -88,7 +88,7 @@ func TestLogoutRemovesSessionAndAvoidsDuplicates(t *testing.T) {
 	ctx := t.Context()
 	env := infra(t)
 
-	dest := "logout-" + uuid.NewString()[:8] + "@morse.test"
+	dest := "logout-" + uuid.NewString()[:8] + "@bloom.test"
 	ip := "203.0.113.50"
 
 	env.issueCode(t, dest)
@@ -144,7 +144,7 @@ func (e *testEnv) sessionOf(t *testing.T, res *auth.AuthResult) string {
 
 func TestVerifyCodeLifecycleAndSessions(t *testing.T) {
 	env := infra(t)
-	dest := "verify-" + uuid.NewString()[:8] + "@morse.test"
+	dest := "verify-" + uuid.NewString()[:8] + "@bloom.test"
 	ip := "203.0.113.11"
 
 	env.issueCode(t, dest)
@@ -240,7 +240,7 @@ func TestVerifyCodeLifecycleAndSessions(t *testing.T) {
 
 func TestVerifyCodeWrongAttemptsLockout(t *testing.T) {
 	env := infra(t)
-	dest := "lockout-" + uuid.NewString()[:8] + "@morse.test"
+	dest := "lockout-" + uuid.NewString()[:8] + "@bloom.test"
 	ip := "203.0.113.21"
 
 	env.issueCode(t, dest)
@@ -256,7 +256,7 @@ func TestVerifyCodeWrongAttemptsLockout(t *testing.T) {
 
 func TestVerifyCodeExpired(t *testing.T) {
 	env := infra(t)
-	dest := "expired-" + uuid.NewString()[:8] + "@morse.test"
+	dest := "expired-" + uuid.NewString()[:8] + "@bloom.test"
 	ip := "203.0.113.22"
 
 	mac := hmacFor(testCode)
@@ -272,7 +272,7 @@ func TestRequestCodeRateLimitAndTooMany(t *testing.T) {
 	env := infra(t)
 
 	// Three mints are fine; a fourth trips the destination limiter.
-	dest := "ratelimit-" + uuid.NewString()[:8] + "@morse.test"
+	dest := "ratelimit-" + uuid.NewString()[:8] + "@bloom.test"
 	ip := "203.0.113.31"
 	for i := 0; i < 3; i++ {
 		if err := env.auth.RequestCode(ctx, dest, "email", ip); err != nil {
@@ -284,7 +284,7 @@ func TestRequestCodeRateLimitAndTooMany(t *testing.T) {
 	}
 
 	// Pre-existing codes (bypassed limiter) trip CountRecentCodes.
-	dest2 := "toomany-" + uuid.NewString()[:8] + "@morse.test"
+	dest2 := "toomany-" + uuid.NewString()[:8] + "@bloom.test"
 	ip2 := "203.0.113.32"
 	code := hmacFor(testCode)
 	for i := 0; i < 3; i++ {
@@ -296,7 +296,7 @@ func TestRequestCodeRateLimitAndTooMany(t *testing.T) {
 		t.Fatalf("RequestCode with 3 live codes: err = %v, want ErrTooManyCodes", err)
 	}
 
-	dest3 := "cleanup-" + uuid.NewString()[:8] + "@morse.test"
+	dest3 := "cleanup-" + uuid.NewString()[:8] + "@bloom.test"
 	ip3 := "203.0.113.33"
 	if err := env.db.InsertLoginCode(ctx, dest3, "email", code, 10*time.Minute); err != nil {
 		t.Fatalf("InsertLoginCode cleanup case: %v", err)

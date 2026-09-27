@@ -1,5 +1,5 @@
 {
-  "name": "@morse/client",
+  "name": "@bloom/client",
   "version": "0.1.0",
   "description": "Bloom desktop messenger for macOS (Electron + electron-vite + Vite renderer)",
   "private": true,
@@ -21,7 +21,7 @@
     "icons:generate": "./scripts/generate-icons.sh"
   },
   "dependencies": {
-    "@morse/shared": "workspace:*",
+    "@bloom/shared": "workspace:*",
     "@tanstack/react-virtual": "^3.14.13",
     "dexie": "^4.4.6",
     "electron-updater": "^6.6.2",
@@ -33,6 +33,9 @@
   "devDependencies": {
     "@bufbuild/protobuf": "^2.2.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.7",
     "@types/node": "^22.5.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -40,13 +43,14 @@
     "electron-builder": "^24.13.3",
     "electron-vite": "^2.3.0",
     "fake-indexeddb": "^6.2.5",
+    "jsdom": "^25.0.1",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.6.3",
     "vite": "^5.4.0",
     "vitest": "^2.1.9"
   },
   "build": {
-    "appId": "com.morse.messenger",
+    "appId": "com.bloom.messenger",
     "productName": "Bloom",
     "directories": {
       "output": "out-dist"
@@ -58,8 +62,7 @@
       {
         "name": "Bloom deep link",
         "schemes": [
-          "bloom",
-          "morse"
+          "bloom"
         ]
       }
     ],

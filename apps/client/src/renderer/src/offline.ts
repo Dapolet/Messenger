@@ -1,6 +1,6 @@
 import Dexie from "dexie"
-import type { File as FileShape, Message, Poll, User } from "@morse/shared"
-import type { TextEntityInput } from "./morse"
+import type { File as FileShape, Message, Poll, User } from "@bloom/shared"
+import type { TextEntityInput } from "./bloom"
 import type { ChatItem } from "./stores"
 import { coerceDate } from "./ui/helpers"
 
@@ -25,7 +25,7 @@ import { coerceDate } from "./ui/helpers"
 // Everything is best-effort: if IndexedDB is unavailable (SSR/node test env)
 // every call degrades to a no-op, so in-memory behavior is unchanged.
 
-const DB_NAME = "morse"
+const DB_NAME = "bloom"
 const MAX_UINT64 = 18446744073709551615n
 const SEQ_WIDTH = 16
 

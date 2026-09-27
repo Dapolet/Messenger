@@ -2,12 +2,13 @@ package wsgateway
 
 import (
 	"context"
+	"encoding/json"
 	"math/rand"
 	"time"
 
 	"github.com/coder/websocket"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 // membershipReaperInterval bounds how long a client's view of its conversation
@@ -166,24 +167,61 @@ func (g *Gateway) notifyChatsChanged(userID string) {
 	}
 }
 
-// EvictChat drops a conversation from every local socket belonging to userID
-// immediately, so a membership revocation does not wait for the next sweep.
+// EvictChat revokes a conversation from every local socket belonging to userID.
+// A blank userID revokes it from all of them, which is what a delete-for-everyone
+// needs.
 //
-// The groups service calls this whenever it removes a member. EvictChats is
-// the bulk form used when a whole chat is deleted: removing 200k members one
-// at a time is 200k separate passes over the local client set, so callers pass
-// the whole member set and the scan happens once.
+// Entitlement is dropped synchronously and the sockets are closed afterwards, so
+// the caller -- a moderation request, typically -- returns as soon as the
+// in-memory snapshot no longer names the chat, and nothing further can be
+// delivered to it even if the close handshake is still in flight.
 func (g *Gateway) EvictChat(userID, chatID string) {
-	g.evict(map[string]string{userID: chatID})
+	rev := revocation{ChatID: chatID, UserID: userID}
+	g.revokeLocally(rev)
+	go g.publishRevocation(rev)
 }
 
-// EvictChats revokes a set of (user -> chat) pairs in a single pass. A user
-// listed against several chats has each of them dropped.
-func (g *Gateway) EvictChats(pairs map[string]string) {
-	g.evict(pairs)
+// publishRevocation tells the other nodes to invalidate their own snapshots.
+//
+// Without this a removed member keeps reading the conversation from any node
+// that did not process the removal, until that node's reaper runs -- the chatIDs
+// snapshot is the only thing route consults when authorising a delivery.
+func (g *Gateway) publishRevocation(rev revocation) {
+	payload, err := json.Marshal(rev)
+	if err != nil {
+		g.logger.Warn("ws: revocation encode failed", "error", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := g.rdb.Publish(ctx, controlChannel, payload).Err(); err != nil {
+		g.logger.Warn("ws: revocation publish failed", "chat", rev.ChatID, "error", err)
+	}
 }
 
-func (g *Gateway) evict(pairs map[string]string) {
+// handleRevocation applies a control message to this node's sockets. It runs on
+// the pub/sub loop, so the work must stay bounded by the local client set.
+func (g *Gateway) handleRevocation(payload []byte) {
+	var rev revocation
+	if err := json.Unmarshal(payload, &rev); err != nil {
+		g.logger.Warn("ws: revocation decode failed", "error", err)
+		return
+	}
+	if rev.ChatID == "" {
+		g.logger.Warn("ws: revocation with no chat id")
+		return
+	}
+	g.revokeLocally(rev)
+}
+
+// revokeLocally drops the revoked chat from the matching local sockets'
+// entitlement and then closes them.
+//
+// The snapshot edit happens under the gateway lock and is what stops the leak;
+// the closes happen off the lock and off the caller's goroutine, because a
+// close handshake waits on the peer and must not hold up a moderation request or
+// the pub/sub loop.
+func (g *Gateway) revokeLocally(rev revocation) {
 	g.mu.Lock()
 	type victim struct {
 		client *Client
@@ -191,29 +229,49 @@ func (g *Gateway) evict(pairs map[string]string) {
 	}
 	var victims []victim
 	for c := range g.clients {
-		for userID, chatID := range pairs {
-			if c.userID == userID && c.hasChat(chatID) {
-				delete(c.chatIDs, chatID)
-				victims = append(victims, victim{c, chatID})
-			}
+		if rev.UserID != "" && c.userID != rev.UserID {
+			continue
 		}
+		if !c.hasChat(rev.ChatID) {
+			continue
+		}
+		delete(c.chatIDs, rev.ChatID)
+		victims = append(victims, victim{c, rev.ChatID})
 	}
 	g.mu.Unlock()
 
 	for _, v := range victims {
 		g.logger.Info("ws: evicting chat from socket",
 			"user", v.client.userID, "chat", v.chatID, "session", v.client.sessionID)
-		v.client.closeWith(ChatIDsRevoked, "membership changed")
+		v := v
+		go v.client.closeWith(ChatIDsRevoked, "membership changed")
 	}
 }
 
 // closeWith closes the socket with a specific close code so a membership
 // revocation is distinguishable from a routine disconnect by the client.
+//
+// The websocket is closed *before* the context is cancelled, and the order is
+// load-bearing. Cancelling c.ctx first unblocks readLoop's in-flight
+// conn.Read, whose deferred c.close() tears the connection down, so a
+// conn.Close(code, reason) that follows has nothing left to write a close frame
+// to and the client sees an abnormal closure (-1) instead of ChatIDsRevoked.
+// Closing first performs the close handshake, sending the code and reason while
+// the connection is still alive; cancelling afterwards is what releases the
+// read loop.
 func (c *Client) closeWith(code websocket.StatusCode, reason string) {
 	c.closed.Store(true)
 	c.once.Do(func() {
+		// Close performs the handshake: it sends the code and reason and waits
+		// briefly for the peer to echo, so the revocation is the last frame the
+		// client sees.
+		if err := c.conn.Close(code, reason); err != nil {
+			// A peer that has already gone away is normal here; the close code
+			// simply has nobody left to receive it.
+			c.gw.logger.Debug("ws: close handshake failed", "code", code, "error", err)
+		}
+		// Only now release the read loop, which the close above has left blocked.
 		c.cancel()
-		_ = c.conn.Close(code, reason)
 		c.gw.unregister(c)
 	})
 }

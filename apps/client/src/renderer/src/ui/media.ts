@@ -6,7 +6,7 @@
  * SMALL_UPLOAD goes through multipart so progress, cancel and resume work.
  */
 import * as api from "../api"
-import type { File as FileShape } from "@morse/shared"
+import type { File as FileShape } from "@bloom/shared"
 
 const FULL_MAX = 1600
 const THUMB_MAX = 320

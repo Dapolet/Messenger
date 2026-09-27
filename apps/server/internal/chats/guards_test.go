@@ -8,7 +8,7 @@ import (
 	"errors"
 	"testing"
 
-	"morse/server/internal/perms"
+	"bloom/server/internal/perms"
 )
 
 func TestOutranksIsStrictlyAbove(t *testing.T) {

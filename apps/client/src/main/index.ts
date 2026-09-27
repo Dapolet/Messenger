@@ -31,7 +31,7 @@ function focusMainWindow(): void {
 
 function handleDeepLink(url: string): void {
   const payload = parseDeepLink(url)
-  sendToWindow("morse:deep-link", payload)
+  sendToWindow("bloom:deep-link", payload)
   focusMainWindow()
 }
 

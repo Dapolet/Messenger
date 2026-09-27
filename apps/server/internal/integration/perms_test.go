@@ -8,9 +8,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/messages"
-	"morse/server/internal/perms"
-	"morse/server/internal/rpc"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/perms"
+	"bloom/server/internal/rpc"
 )
 
 // TestGroupRolesGateModeration covers the group half of the authorization model

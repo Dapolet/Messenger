@@ -18,10 +18,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/chats"
-	"morse/server/internal/messages"
-	"morse/server/internal/perms"
-	"morse/server/internal/rpc"
+	"bloom/server/internal/chats"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/perms"
+	"bloom/server/internal/rpc"
 )
 
 const testSlowMode = 30

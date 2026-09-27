@@ -1,5 +1,5 @@
 import { Notification, type BrowserWindow } from "electron"
-import type { MorseNotificationRequest } from "../preload/api"
+import type { BloomNotificationRequest } from "../preload/api"
 
 // Notifications with the same tag replace one another (a per-chat "latest
 // message" style), which keeps the Notification Center from stacking dozens
@@ -13,7 +13,7 @@ const byTag = new Map<string, Notification>()
  */
 export function showNotification(
   win: BrowserWindow | null,
-  request: MorseNotificationRequest,
+  request: BloomNotificationRequest,
 ): boolean {
   if (!win) return false
   if (!Notification.isSupported()) return false
@@ -35,12 +35,12 @@ export function showNotification(
       if (win.isMinimized()) win.restore()
       win.show()
       win.focus()
-      win.webContents.send("morse:command", { type: "open-chat", chatId: request.chatId })
+      win.webContents.send("bloom:command", { type: "open-chat", chatId: request.chatId })
     })
     n.on("reply", (_event, reply: string) => {
       const text = reply.trim()
       if (text) {
-        win.webContents.send("morse:notification-reply", {
+        win.webContents.send("bloom:notification-reply", {
           chatId: request.chatId,
           text,
         })

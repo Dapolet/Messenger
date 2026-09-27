@@ -9,7 +9,7 @@ import {
   TextContentSchema,
   type Message as MessageShape,
   type User,
-} from "@morse/shared"
+} from "@bloom/shared"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import * as api from "../api"
@@ -707,6 +707,7 @@ describe("appearance store", () => {
   })
 
   it("migrates the legacy appearance preference without keeping its accent", async () => {
+    // Seeded under the pre-rename key, which is the whole point of the migration.
     const store = new Map<string, string>([
       ["morse.appearance", JSON.stringify({ theme: "light", accent: "sky" })],
     ])

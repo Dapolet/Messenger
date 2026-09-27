@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/store"
+	"bloom/server/internal/store"
 )
 
 var (

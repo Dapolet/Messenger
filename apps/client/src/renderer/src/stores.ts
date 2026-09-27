@@ -20,11 +20,11 @@ import {
   StickerContentSchema,
   User,
   VoiceContentSchema,
-} from "@morse/shared"
+} from "@bloom/shared"
 import * as api from "./api"
 import * as cache from "./offline"
 import { unsubscribePushLocal } from "./push"
-import type { TextEntityInput } from "./morse"
+import type { TextEntityInput } from "./bloom"
 import { msgExcerpt, type PollSnapshot } from "./ui/helpers"
 
 // Tiny external-store primitives shared by the whole UI. Stores are plain
@@ -1315,6 +1315,8 @@ interface AppearanceState {
 }
 
 const APPEARANCE_KEY = "bloom.appearance"
+// Deliberately still the pre-rename name: it is the on-disk key existing installs
+// already hold, and reading it is what carries their theme across the rename.
 const LEGACY_APPEARANCE_KEY = "morse.appearance"
 const SYSTEM_THEME_QUERY = "(prefers-color-scheme: dark)"
 

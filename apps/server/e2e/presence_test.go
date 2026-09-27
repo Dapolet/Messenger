@@ -7,14 +7,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 func TestPresenceAndPrivacyMasking(t *testing.T) {
 	s := start(t)
 
-	alice := s.signUp(t, "a-"+uuid.NewString()[:8]+"@morse.test", "p")
-	bob := s.signUp(t, "b-"+uuid.NewString()[:8]+"@morse.test", "p")
+	alice := s.signUp(t, "a-"+uuid.NewString()[:8]+"@bloom.test", "p")
+	bob := s.signUp(t, "b-"+uuid.NewString()[:8]+"@bloom.test", "p")
 	_ = s.startDirect(t, alice.AccessToken, bob.User.ID)
 
 	a := s.dial(t, alice.AccessToken)
@@ -38,7 +38,7 @@ func TestPresenceAndPrivacyMasking(t *testing.T) {
 	}
 
 	// Charlie opts out of last-seen entirely, then comes online.
-	charlie := s.signUp(t, "c-"+uuid.NewString()[:8]+"@morse.test", "p")
+	charlie := s.signUp(t, "c-"+uuid.NewString()[:8]+"@bloom.test", "p")
 	res := s.request(t, "PATCH", "/v1/me", charlie.AccessToken, map[string]any{
 		"privacy": map[string]string{"last_seen": "nobody"},
 	})

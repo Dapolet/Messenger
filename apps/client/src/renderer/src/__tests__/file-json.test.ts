@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { fromJson } from "@bufbuild/protobuf"
-import { FileSchema, MediaContentSchema, MediaKind } from "@morse/shared"
+import { FileSchema, MediaContentSchema, MediaKind } from "@bloom/shared"
 
 // The REST layer returns attachment metadata as protojson (enum names,
 // uint64-as-string). These cases pin that the client's decode honours the

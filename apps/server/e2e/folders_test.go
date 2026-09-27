@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 type folderDTO struct {
@@ -37,8 +37,8 @@ func emptyFolderFilter() map[string]any {
 func TestFoldersJourney(t *testing.T) {
 	s := start(t)
 
-	alice := s.signUp(t, "folders-alice-"+uuid.NewString()[:8]+"@morse.test", "alice-phone")
-	bob := s.signUp(t, "folders-bob-"+uuid.NewString()[:8]+"@morse.test", "bob-phone")
+	alice := s.signUp(t, "folders-alice-"+uuid.NewString()[:8]+"@bloom.test", "alice-phone")
+	bob := s.signUp(t, "folders-bob-"+uuid.NewString()[:8]+"@bloom.test", "bob-phone")
 
 	chatID := s.startDirect(t, alice.AccessToken, bob.User.ID)
 

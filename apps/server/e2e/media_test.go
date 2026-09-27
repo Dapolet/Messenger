@@ -17,7 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 const chunkedPart = 5 << 20 // S3 minimum for non-final parts
@@ -121,9 +121,9 @@ func tinyPNG(t *testing.T) []byte {
 func TestMediaMessageJourney(t *testing.T) {
 	s := start(t)
 
-	alice := s.signUp(t, "alice-media-"+uuid.NewString()[:8]+"@morse.test", "alice-media")
-	bob := s.signUp(t, "bob-media-"+uuid.NewString()[:8]+"@morse.test", "bob-media")
-	carol := s.signUp(t, "carol-media-"+uuid.NewString()[:8]+"@morse.test", "carol-media")
+	alice := s.signUp(t, "alice-media-"+uuid.NewString()[:8]+"@bloom.test", "alice-media")
+	bob := s.signUp(t, "bob-media-"+uuid.NewString()[:8]+"@bloom.test", "bob-media")
+	carol := s.signUp(t, "carol-media-"+uuid.NewString()[:8]+"@bloom.test", "carol-media")
 
 	chatID := s.startDirect(t, alice.AccessToken, bob.User.ID)
 
@@ -231,8 +231,8 @@ func TestMediaMessageJourney(t *testing.T) {
 // checksum) and the preview link round-trip (PATCH /v1/files/{id}/thumbnail).
 func TestChunkedUploadAndThumbnail(t *testing.T) {
 	s := start(t)
-	alice := s.signUp(t, "alice-chunk-"+uuid.NewString()[:8]+"@morse.test", "alice-chunk")
-	bob := s.signUp(t, "bob-chunk-"+uuid.NewString()[:8]+"@morse.test", "bob-chunk")
+	alice := s.signUp(t, "alice-chunk-"+uuid.NewString()[:8]+"@bloom.test", "alice-chunk")
+	bob := s.signUp(t, "bob-chunk-"+uuid.NewString()[:8]+"@bloom.test", "bob-chunk")
 
 	// -- chunked upload spread over two parts -------------------------------
 	payload := bytes.Repeat([]byte{0xcd, 0xdc}, (6<<20)/2) // 5 MiB + 1 MiB

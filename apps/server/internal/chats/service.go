@@ -12,11 +12,11 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"morse/server/internal/messages"
-	"morse/server/internal/presence"
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
-	"morse/server/internal/users"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/presence"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
+	"bloom/server/internal/users"
 )
 
 var (
@@ -31,14 +31,62 @@ var (
 	ErrForbidden = errors.New("chats: not permitted in this chat")
 )
 
+// Revoker drops a conversation from a user's live websocket sockets the moment
+// their access to it ends.
+//
+// It is declared here and implemented by wsgateway.Gateway rather than depending
+// on it directly, because the gateway already depends on this package: importing
+// it back would be a cycle. The interface is what breaks it -- the gateway
+// satisfies it structurally, so nothing here needs to know it exists.
+type Revoker interface {
+	// EvictChat revokes (userID, chatID). A blank userID revokes the chat from
+	// every local socket, which is what a delete-for-everyone needs.
+	EvictChat(userID, chatID string)
+}
+
 type Service struct {
 	db       *store.DB
 	users    *users.Service
 	presence *presence.Service
+
+	// revoker is set after construction by cmd/api, once the gateway exists. It is
+	// optional: a nil revoker degrades revocation to the gateway's membership
+	// reaper, which is slower but still correct.
+	revoker Revoker
 }
 
 func New(db *store.DB, users *users.Service, presence *presence.Service) *Service {
 	return &Service{db: db, users: users, presence: presence}
+}
+
+// SetRevoker wires the websocket gateway in after construction. Separating it
+// from New keeps the dependency one-directional at wiring time and leaves tests
+// that only need the data layer free to skip it.
+func (s *Service) SetRevoker(r Revoker) { s.revoker = r }
+
+// revoke tells the gateway that userID no longer has access to chatID, so live
+// sockets stop being entitled to it immediately.
+//
+// This is a correctness step, not a courtesy. Fan-out authorises a delivery from
+// the socket's cached chatIDs snapshot rather than querying the database per
+// message, so without this a removed member keeps receiving the conversation
+// until the gateway's reaper happens to run -- up to a full sweep interval of
+// readable traffic after a moderator has kicked them.
+//
+// It is safe to call inline: the gateway drops entitlement from its in-memory
+// snapshot synchronously and closes the sockets and notifies peer nodes
+// afterwards, so the call costs a map delete and does not wait on the network.
+func (s *Service) revoke(userID, chatID string) {
+	if s.revoker == nil {
+		return
+	}
+	s.revoker.EvictChat(userID, chatID)
+}
+
+// revokeChat tells the gateway a whole conversation is gone, so every local
+// socket reading it loses access. A blank user id means "all of them".
+func (s *Service) revokeChat(chatID string) {
+	s.revoke("", chatID)
 }
 
 // DTO is the chat-list ("dialogs") wire shape returned by REST. Peer and
@@ -280,7 +328,15 @@ func (s *Service) Mute(ctx context.Context, uid, chatID string, until *time.Time
 func (s *Service) Delete(ctx context.Context, uid, chatID string) error {
 	return s.withAccess(ctx, uid, chatID, func() error {
 		_, err := s.db.DeleteConversation(ctx, chatID)
-		return err
+		if err != nil {
+			return err
+		}
+		// The conversation no longer exists for anybody, so every socket
+		// reading it loses access at once. The rows are gone, so there is no
+		// user left to enumerate -- a blank user id is how the gateway is told
+		// "all local sockets for this chat".
+		s.revokeChat(chatID)
+		return nil
 	})
 }
 

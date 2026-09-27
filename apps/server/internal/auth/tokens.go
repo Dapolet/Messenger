@@ -99,7 +99,7 @@ func (s *AuthService) signAccessToken(userID, sessionID string) (string, time.Ti
 		SessionID: sessionID,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
-			Issuer:    "morse",
+			Issuer:    "bloom",
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(exp),
 		},

@@ -1,5 +1,5 @@
-import { EntityType } from "@morse/shared"
-import type { TextEntityInput } from "../morse"
+import { EntityType } from "@bloom/shared"
+import type { TextEntityInput } from "../bloom"
 
 // markdown.ts — the compose-side parser and the render-side segmenter for
 // rich-text messages.

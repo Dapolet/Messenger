@@ -14,9 +14,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/rpc"
-	"morse/server/internal/storage"
-	"morse/server/internal/store"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/storage"
+	"bloom/server/internal/store"
 )
 
 // Chunked upload constants.

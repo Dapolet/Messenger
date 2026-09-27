@@ -25,8 +25,8 @@ import (
 	"fmt"
 	"strings"
 
-	"morse/server/internal/perms"
-	"morse/server/internal/store"
+	"bloom/server/internal/perms"
+	"bloom/server/internal/store"
 )
 
 // MaxGroupTitleLen and MaxDescriptionLen bound what a client can store. They are
@@ -267,6 +267,10 @@ func (s *Service) RemoveMember(ctx context.Context, uid, chatID, targetID string
 		if _, err := s.db.RemoveMember(ctx, chatID, targetID); err != nil {
 			return err
 		}
+		// Close the target's sockets now rather than at the gateway's next
+		// sweep: until its snapshot is corrected it would keep receiving the
+		// group's traffic.
+		s.revoke(targetID, chatID)
 		return nil
 	})
 }
@@ -381,8 +385,12 @@ func (s *Service) Leave(ctx context.Context, uid, chatID string) error {
 	if role == perms.RoleOwner {
 		return fmt.Errorf("%w: the owner cannot leave; transfer ownership instead", ErrForbidden)
 	}
-	_, err = s.db.RemoveMember(ctx, chatID, uid)
-	return err
+	if _, err := s.db.RemoveMember(ctx, chatID, uid); err != nil {
+		return err
+	}
+	// A member who leaves is as entitled as a member who was removed.
+	s.revoke(uid, chatID)
+	return nil
 }
 
 // TransferOwnership hands a group to another member in a single transaction:

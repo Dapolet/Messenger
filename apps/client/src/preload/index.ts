@@ -2,8 +2,8 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron"
 import type {
   AppInfo,
   DeepLinkPayload,
-  MorseBridge,
-  MorseNotificationRequest,
+  BloomBridge,
+  BloomNotificationRequest,
   NavigationCommand,
   NotificationReply,
 } from "./api"
@@ -21,29 +21,29 @@ function ipcOn<T>(channel: string, cb: (payload: T) => void): Unsubscribe {
   return () => ipcRenderer.removeListener(channel, listener)
 }
 
-const bridge: MorseBridge = {
-  getRefreshToken: (): string | null => ipcRenderer.sendSync("morse:get-refresh-token"),
-  setRefreshToken: (token: string): boolean => ipcRenderer.sendSync("morse:set-refresh-token", token),
+const bridge: BloomBridge = {
+  getRefreshToken: (): string | null => ipcRenderer.sendSync("bloom:get-refresh-token"),
+  setRefreshToken: (token: string): boolean => ipcRenderer.sendSync("bloom:set-refresh-token", token),
   clearRefreshToken: (): void => {
-    ipcRenderer.sendSync("morse:clear-refresh-token")
+    ipcRenderer.sendSync("bloom:clear-refresh-token")
   },
 
-  getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke("morse:app-info"),
+  getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke("bloom:app-info"),
 
-  notify: (n: MorseNotificationRequest): Promise<boolean> => ipcRenderer.invoke("morse:notify", n),
+  notify: (n: BloomNotificationRequest): Promise<boolean> => ipcRenderer.invoke("bloom:notify", n),
   onNotificationReply: (cb: (reply: NotificationReply) => void): Unsubscribe =>
-    ipcOn<NotificationReply>("morse:notification-reply", cb),
+    ipcOn<NotificationReply>("bloom:notification-reply", cb),
 
-  setUnreadCount: (count: number): void => ipcRenderer.send("morse:set-unread-count", count),
+  setUnreadCount: (count: number): void => ipcRenderer.send("bloom:set-unread-count", count),
 
   onCommand: (cb: (cmd: NavigationCommand) => void): Unsubscribe =>
-    ipcOn<NavigationCommand>("morse:command", cb),
+    ipcOn<NavigationCommand>("bloom:command", cb),
   onDeepLink: (cb: (payload: DeepLinkPayload) => void): Unsubscribe =>
-    ipcOn<DeepLinkPayload>("morse:deep-link", cb),
+    ipcOn<DeepLinkPayload>("bloom:deep-link", cb),
 
-  getLoginItem: (): Promise<boolean> => ipcRenderer.invoke("morse:get-login-item"),
+  getLoginItem: (): Promise<boolean> => ipcRenderer.invoke("bloom:get-login-item"),
   setLoginItem: (enabled: boolean): Promise<boolean> =>
-    ipcRenderer.invoke("morse:set-login-item", enabled),
+    ipcRenderer.invoke("bloom:set-login-item", enabled),
 }
 
-contextBridge.exposeInMainWorld("morse", bridge)
+contextBridge.exposeInMainWorld("bloom", bridge)

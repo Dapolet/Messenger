@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"morse/server/internal/messages"
-	"morse/server/internal/rpc"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/rpc"
 )
 
 // dispatch routes one inbound envelope. Handlers run synchronously in the

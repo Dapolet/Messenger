@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"morse/server/internal/messages"
+	"bloom/server/internal/messages"
 )
 
 // TestSearchMessagesFullText exercises the per-chat full-text endpoint end to

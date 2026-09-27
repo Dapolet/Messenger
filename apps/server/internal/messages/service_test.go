@@ -8,7 +8,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"morse/server/internal/rpc"
+	"bloom/server/internal/rpc"
 )
 
 func textContent(text string) *rpc.MessageContent {

@@ -23,9 +23,9 @@ import (
 	"github.com/google/uuid"
 	_ "golang.org/x/image/webp"
 
-	"morse/server/internal/rpc"
-	"morse/server/internal/storage"
-	"morse/server/internal/store"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/storage"
+	"bloom/server/internal/store"
 )
 
 var (

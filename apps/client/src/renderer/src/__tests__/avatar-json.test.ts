@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { fromJson } from "@bufbuild/protobuf"
-import { UserSchema } from "@morse/shared"
+import { UserSchema } from "@bloom/shared"
 
 // The contacts/profile surface returns users as protojson; the avatar file id
 // is a peer-visible reference the client resolves via fileBlobUrl. These cases

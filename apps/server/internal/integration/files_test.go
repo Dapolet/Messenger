@@ -10,21 +10,26 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"os"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"morse/server/internal/files"
-	"morse/server/internal/messages"
-	"morse/server/internal/rpc"
-	"morse/server/internal/store"
+	"bloom/server/internal/files"
+	"bloom/server/internal/messages"
+	"bloom/server/internal/rpc"
+	"bloom/server/internal/store"
 )
 
 // requireFiles skips media tests unless MinIO is reachable.
 func (e *testEnv) requireFiles(t *testing.T) {
 	t.Helper()
 	if e.files == nil {
-		t.Skip("MinIO unreachable: media integration tests need docker compose up -d")
+		if os.Getenv("BLOOM_SKIP_WITHOUT_INFRA") == "1" {
+			t.Skip("MinIO unreachable: media integration tests need docker compose up -d")
+		}
+		t.Fatalf("MinIO unreachable: media integration tests need docker compose up -d " +
+			"(set BLOOM_SKIP_WITHOUT_INFRA=1 to skip instead of failing)")
 	}
 }
 
