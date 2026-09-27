@@ -56,18 +56,18 @@ jobs:
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
       ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # No pnpm version here on purpose: the action reads the `packageManager`
       # pin (pnpm@12.5.1) out of the root package.json, so the two cannot drift.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             .cache/electron
@@ -108,7 +108,11 @@ jobs:
 
       # No merge-multiple: each leg lands in its own directory so the collect
       # step below can detect a name collision instead of silently losing an asset.
-      - uses: actions/upload-artifact@v4
+      # download-artifact v8 stopped force-unzipping and decides by Content-Type,
+      # which is what upload-artifact v7 is built to pair with; the collect step
+      # globs for files, so a layout change here fails the metadata gate below
+      # rather than publishing an empty release.
+      - uses: actions/upload-artifact@v7
         with:
           name: bloom-${{ matrix.name }}
           path: apps/client/out-dist
@@ -120,7 +124,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
 
