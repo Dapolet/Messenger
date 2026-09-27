@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
-import { downloadAttachment, uploadAttachment, preparePhoto } from "../ui/media"
+import { downloadAttachment, uploadAttachment, preparePhoto, uploadRoundVideo } from "../ui/media"
 import * as api from "../api"
 
 vi.mock("../api", () => ({
@@ -133,6 +133,49 @@ describe("uploadAttachment pipeline (Slice F)", () => {
     expect(appendChild).toHaveBeenCalledWith(anchor)
     expect(click).toHaveBeenCalledTimes(1)
     expect(remove).toHaveBeenCalledTimes(1)
+  })
+
+  it("uploads a round video with its poster frame linked", async () => {
+    const clip = smallFile(4096, "round-video-1.webm", "video/webm")
+    const poster = smallFile(512, "poster.jpg", "image/jpeg")
+    vi.mocked(api.uploadFile)
+      .mockResolvedValueOnce({ id: "file-1" } as never) // the clip
+      .mockResolvedValueOnce({ id: "thumb-1" } as never) // the poster
+    vi.mocked(api.linkThumbnail).mockResolvedValue({ id: "file-1", thumbnailFileId: "thumb-1" } as never)
+
+    const out = await uploadRoundVideo(clip, poster, () => {})
+
+    // The clip goes out as kind=video; the poster is a separate thumb linked
+    // afterwards, so the server never has to transcode anything.
+    expect(api.uploadFile).toHaveBeenCalledWith(clip, "video", expect.any(Function), false, undefined)
+    expect(api.uploadFile).toHaveBeenCalledWith(poster, "thumb", undefined, false, undefined)
+    expect(api.linkThumbnail).toHaveBeenCalledWith("file-1", "thumb-1")
+    expect(out).toEqual({ id: "file-1", thumbnailFileId: "thumb-1" })
+  })
+
+  it("still sends the clip when no poster could be captured", async () => {
+    const clip = smallFile(4096, "round-video-1.webm", "video/webm")
+    vi.mocked(api.uploadFile).mockResolvedValue({ id: "file-1" } as never)
+
+    const out = await uploadRoundVideo(clip, undefined, () => {})
+
+    expect(api.linkThumbnail).not.toHaveBeenCalled()
+    expect(out).toEqual({ id: "file-1" })
+  })
+
+  it("returns the clip when only the poster link fails", async () => {
+    // The clip bytes are already stored by this point, so failing the whole
+    // send over a missing preview would throw away a good recording.
+    const clip = smallFile(4096, "round-video-1.webm", "video/webm")
+    const poster = smallFile(512, "poster.jpg", "image/jpeg")
+    vi.mocked(api.uploadFile)
+      .mockResolvedValueOnce({ id: "file-1" } as never) // the clip
+      .mockResolvedValueOnce({ id: "thumb-1" } as never) // the poster
+    vi.mocked(api.linkThumbnail).mockRejectedValue(new Error("nope"))
+
+    const out = await uploadRoundVideo(clip, poster, () => {})
+
+    expect(out).toEqual({ id: "file-1" })
   })
 
   it("allows blob media in the renderer CSP", () => {

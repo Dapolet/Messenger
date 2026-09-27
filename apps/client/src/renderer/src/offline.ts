@@ -32,7 +32,7 @@ const SEQ_WIDTH = 16
 export interface OutboxRow {
   clientMessageId: string
   chatId: string
-  kind: "text" | "media" | "forward" | "voice" | "sticker" | "location" | "contact" | "poll"
+  kind: "text" | "media" | "forward" | "voice" | "video" | "sticker" | "location" | "contact" | "poll"
   text?: string
   file?: FileShape
   caption?: string
@@ -42,7 +42,7 @@ export interface OutboxRow {
   /** Forward rows: where the copy is taken from. */
   sourceChatId?: string
   sourceMessageId?: string
-  /** Voice rows: recorder-measured duration in milliseconds. */
+  /** Voice and video rows: recorder-measured duration in milliseconds. */
   durationMs?: number
   /** Sticker rows: the emoji depicted by the artwork. */
   emoji?: string

@@ -252,6 +252,66 @@ describe("chat read cursors", () => {
   })
 })
 
+describe("globalSearch", () => {
+  it("queries the global endpoint and returns decoded messages", async () => {
+    const { api, calls } = await signedIn([{ body: { messages: [messageJSON()] } }])
+
+    const hits = await api.globalSearch("harbour cam")
+
+    expect(urlOf(calls[0])).toContain("/v1/search/messages?q=harbour+cam")
+    expect(hits).toHaveLength(1)
+    expect(hits[0]?.conversationId).toBe("chat-a")
+  })
+
+  it("percent-encodes a query carrying punctuation", async () => {
+    const { api, calls } = await signedIn([{ body: { messages: [] } }])
+
+    // Filenames are the main reason this search exists, and they are full of
+    // dots, dashes and underscores.
+    await api.globalSearch("harbour-cam.webm")
+
+    expect(urlOf(calls[0])).toContain("q=harbour-cam.webm")
+  })
+
+  it("omits the kind filter by default so every row kind is searched", async () => {
+    const { api, calls } = await signedIn([{ body: { messages: [] } }])
+
+    await api.globalSearch("report")
+
+    expect(urlOf(calls[0])).not.toContain("kind=")
+  })
+
+  it("narrows to a kind when one is given, so the server validates it", async () => {
+    const { api, calls } = await signedIn([{ body: { messages: [] } }])
+
+    await api.globalSearch("report", "video")
+
+    expect(urlOf(calls[0])).toContain("kind=video")
+  })
+
+  it("sends the opaque created_at + id cursor for backwards pagination", async () => {
+    const { api, calls } = await signedIn([{ body: { messages: [] } }])
+
+    // Global hits are ordered by (created_at, id), not by the per-chat seq that
+    // chatSearch pages on, so the cursor is a different shape entirely.
+    await api.globalSearch("report", "", 1700000000000n, "m-9")
+
+    const url = urlOf(calls[0])
+    expect(url).toContain("before_ts=1700000000000")
+    expect(url).toContain("before_id=m-9")
+  })
+
+  it("sends no cursor on the first page", async () => {
+    const { api, calls } = await signedIn([{ body: { messages: [] } }])
+
+    await api.globalSearch("report")
+
+    const url = urlOf(calls[0])
+    expect(url).not.toContain("before_ts")
+    expect(url).not.toContain("before_id")
+  })
+})
+
 describe("chatSearch", () => {
   it("percent-encodes the query so punctuation cannot break the URL", async () => {
     const { api, calls } = await signedIn([{ body: { messages: [], watermark: "0" } }])

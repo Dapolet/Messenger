@@ -27,6 +27,10 @@ const (
 	maxCaptionLen      = 1024
 	maxTextEntities    = 1000
 	maxVoiceDurationMs = 15 * 60 * 1000 // 15 minutes of recorded audio
+	// Round video is a chat bubble, not a video platform: a minute is long
+	// enough to say something and short enough that the upload stays inside
+	// MaxUploadBytes. Enforced here so a modified client cannot bypass it.
+	maxVideoDurationMs = 60 * 1000
 	maxLocationNameLen = 200
 	maxPollQuestionLen = 200
 	maxPollOptionLen   = 80
@@ -767,16 +771,25 @@ func (s *Service) resolveContent(ctx context.Context, ownerID string, c *rpc.Mes
 		}})
 	case *rpc.MessageContent_Voice:
 		voice := t.Voice
-		file, err := s.voiceFile(ctx, ownerID, fileRefOf(voice.GetFile()))
+		file, err := s.attachmentFile(ctx, ownerID, fileRefOf(voice.GetFile()))
 		if err != nil {
 			return nil, "", err
 		}
 		return marshalContent(&rpc.MessageContent{Type: &rpc.MessageContent_Voice{
 			Voice: &rpc.VoiceContent{File: file, DurationMs: voice.GetDurationMs()},
 		}})
+	case *rpc.MessageContent_Video:
+		video := t.Video
+		file, err := s.attachmentFile(ctx, ownerID, fileRefOf(video.GetFile()))
+		if err != nil {
+			return nil, "", err
+		}
+		return marshalContent(&rpc.MessageContent{Type: &rpc.MessageContent_Video{
+			Video: &rpc.VideoContent{File: file, DurationMs: video.GetDurationMs()},
+		}})
 	case *rpc.MessageContent_Sticker:
 		sticker := t.Sticker
-		file, err := s.voiceFile(ctx, ownerID, fileRefOf(sticker.GetFile()))
+		file, err := s.attachmentFile(ctx, ownerID, fileRefOf(sticker.GetFile()))
 		if err != nil {
 			return nil, "", err
 		}
@@ -815,9 +828,11 @@ func fileRefOf(f *rpc.File) string {
 	return f.GetId()
 }
 
-// voiceFile resolves a voice/sticker file reference through the authoritative
-// file service (the caller must own it and it must be a valid attachment).
-func (s *Service) voiceFile(ctx context.Context, ownerID, fileID string) (*rpc.File, error) {
+// attachmentFile resolves an owned attachment reference through the
+// authoritative file service (the caller must own it and it must be a valid
+// attachment). Named for the class of caller rather than the first one: voice,
+// sticker and video clips all route through here.
+func (s *Service) attachmentFile(ctx context.Context, ownerID, fileID string) (*rpc.File, error) {
 	f, err := s.files.Resolve(ctx, ownerID, fileID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: media file unavailable", ErrNotFound)
@@ -937,6 +952,21 @@ func marshalContent(c *rpc.MessageContent) ([]byte, string, error) {
 			Type: &rpc.MessageContent_Voice{Voice: voice},
 		})
 		return b, "voice", err
+	case *rpc.MessageContent_Video:
+		video := t.Video
+		if video == nil || video.GetFile() == nil || video.GetFile().GetId() == "" {
+			return nil, "", fmt.Errorf("%w: video file required", ErrInvalid)
+		}
+		if video.GetDurationMs() == 0 {
+			return nil, "", fmt.Errorf("%w: video duration required", ErrInvalid)
+		}
+		if video.GetDurationMs() > maxVideoDurationMs {
+			return nil, "", fmt.Errorf("%w: video message too long", ErrInvalid)
+		}
+		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
+			Type: &rpc.MessageContent_Video{Video: video},
+		})
+		return b, "video", err
 	case *rpc.MessageContent_Sticker:
 		sticker := t.Sticker
 		if sticker == nil || sticker.GetFile() == nil || sticker.GetFile().GetId() == "" {
@@ -1067,6 +1097,8 @@ func kindFromRow(kind string) rpc.MessageKind {
 		return rpc.MessageKind_MESSAGE_KIND_FILE
 	case "voice":
 		return rpc.MessageKind_MESSAGE_KIND_VOICE
+	case "video":
+		return rpc.MessageKind_MESSAGE_KIND_VIDEO
 	case "sticker":
 		return rpc.MessageKind_MESSAGE_KIND_STICKER
 	case "location":

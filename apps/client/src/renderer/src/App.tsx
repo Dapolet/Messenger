@@ -247,6 +247,13 @@ function Shell({ user }: { user: User }) {
             setProfilePeer(undefined)
             setActiveId(id)
           }}
+          // A message hit opens the same chat view; the jump request the palette
+          // queued is what scrolls to the message once it mounts.
+          onPickMessage={(id) => {
+            setView("chat")
+            setProfilePeer(undefined)
+            setActiveId(id)
+          }}
           onClose={() => setSwitcherOpen(false)}
         />
       )}

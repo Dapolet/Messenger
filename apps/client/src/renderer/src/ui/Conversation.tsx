@@ -20,7 +20,9 @@ import {
   wallpaperStyle,
 } from "../stores"
 import type { ChatItem } from "../stores"
+import { jump, jumpStore } from "../stores"
 import { Avatar } from "./Avatar"
+import { MessageSearch } from "./MessageSearch"
 import { FallingEffect } from "./Effects"
 import { GroupInfoDialog } from "./GroupInfo"
 import { ChannelPostFooter } from "./ChannelPost"
@@ -46,7 +48,17 @@ import * as api from "../api"
 import * as cache from "../offline"
 import { parseMarkdown, segmentize, TextSegment } from "./markdown"
 import type { TextEntityInput } from "../bloom"
-import { downloadAttachment, uploadAttachment, uploadStickerImage, uploadVoice } from "./media"
+import { capturePosterFrame, downloadAttachment, uploadAttachment, uploadRoundVideo, uploadStickerImage, uploadVoice } from "./media"
+import {
+  extensionForMime,
+  HOLD_TAP_MS,
+  isSendableVideo,
+  MAX_VIDEO_MS,
+  MIN_VIDEO_MS,
+  pickVideoMime,
+  VIDEO_ASPECT,
+  videoFileName,
+} from "./recording"
 import * as I from "./icons"
 import {
   barCount,
@@ -163,6 +175,7 @@ export function Conversation({
 }) {
   const { items, loading, loadingOlder, hasMore, error, pinned } = useStore(messagesStore)
   const { map: presenceMap } = useStore(presenceStore)
+  const jumpTarget = useStore(jumpStore)
   const { map: typingMap } = useStore(typingStore)
   // Global (per-device) chat wallpaper: background paint plus, for snow and
   // sakura, the particle overlay drawn behind the messages.
@@ -231,10 +244,26 @@ export function Conversation({
   const [pickerTab, setPickerTab] = useState<"emoji" | "sticker">("emoji")
   const [contactShareOpen, setContactShareOpen] = useState(false)
   const [pollComposerOpen, setPollComposerOpen] = useState(false)
+  // In-chat full-text search panel.
+  const [searchOpen, setSearchOpen] = useState(false)
   // Press-and-hold voice recording.
   const [recording, setRecording] = useState(false)
   const [recordPhase, setRecordPhase] = useState<"recording" | "cancel">("recording")
   const [recordElapsed, setRecordElapsed] = useState(0)
+  // A short tap on the mic button switches between voice and round video; a
+  // longer press records in whichever mode is active. The choice persists, so
+  // a user who only ever sends round video does not re-pick it every time.
+  const [recordMode, setRecordMode] = useState<"voice" | "video">(() => {
+    const stored = localStorage.getItem("bloom.recordMode")
+    return stored === "video" ? "video" : "voice"
+  })
+  // Live preview of the camera while recording. Held in state so the preview
+  // element mounts with the stream already attached and never shows a black
+  // frame on the first paint.
+  const [recStream, setRecStream] = useState<MediaStream | undefined>(undefined)
+  const recVideoElRef = useRef<HTMLVideoElement | undefined>(undefined)
+  const recMimeRef = useRef("")
+  const recPointerDownRef = useRef(0)
   const recorderRef = useRef<MediaRecorder | undefined>(undefined)
   const recStreamRef = useRef<MediaStream | undefined>(undefined)
   const recChunksRef = useRef<Blob[]>([])
@@ -517,6 +546,29 @@ export function Conversation({
     }
   }
 
+  // A global or in-chat search hit asks the shell to open this conversation
+  // around a seq. The request is matched on chat id so a hit clicked just before
+  // the user switched chats is dropped rather than yanking them back, and it is
+  // consumed exactly once so re-renders do not re-scroll.
+  useEffect(() => {
+    if (jumpTarget.token === 0 || jumpTarget.chatId !== chat.id) return
+    jump.clear()
+    const seq = jumpTarget.seq
+    if (seq <= 0n) return
+    const loaded = rowsRef.current.some((r) => r.type === "msg" && r.view.msg.seq === seq)
+    if (loaded) {
+      const row = rowsRef.current.find((r) => r.type === "msg" && r.view.msg.seq === seq)
+      if (row && row.type === "msg") scrollToMessage(row.view.msg.id, "center")
+      return
+    }
+    void conversation.openAt(chat.id, user.id, seq).then(() => {
+      window.requestAnimationFrame(() => {
+        const after = rowsRef.current.find((r) => r.type === "msg" && r.view.msg.seq === seq)
+        if (after && after.type === "msg") scrollToMessage(after.view.msg.id, "center")
+      })
+    })
+  }, [jumpTarget.token, jumpTarget.chatId, jumpTarget.seq, chat.id, user.id])
+
   function jumpToPinned(): void {
     const target = pinned
     if (!target) return
@@ -573,6 +625,17 @@ export function Conversation({
           if (media?.file) {
             conversation.enqueueMedia(media.file, media.caption, fresh, user.id, replyToSeq)
             if (!realtime.sendMedia(chat.id, fresh, media.file, media.caption, replyToSeq)) {
+              conversation.markFailed(fresh)
+            }
+          }
+          return
+        }
+        case "video": {
+          const v = content.type.value
+          const file = v.file
+          if (file) {
+            conversation.enqueueVideo(file, v.durationMs, fresh, user.id, replyToSeq)
+            if (!realtime.sendVideo(chat.id, fresh, file, v.durationMs, replyToSeq)) {
               conversation.markFailed(fresh)
             }
           }
@@ -807,30 +870,65 @@ export function Conversation({
   async function beginRecording(): Promise<void> {
     const attempt = ++recAttemptRef.current
     recCancelRef.current = false
+    const wantVideo = recordMode === "video"
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      // Portrait 9:16 at a modest ideal size: the bubble crops to a square, so
+      // asking for a large landscape frame would only spend bandwidth on pixels
+      // that get cropped away. The browser is free to ignore the ideal hint.
+      const constraints: MediaStreamConstraints = wantVideo
+        ? {
+            audio: true,
+            video: {
+              facingMode: "user",
+              width: { ideal: 720 },
+              height: { ideal: Math.round(720 * VIDEO_ASPECT) },
+            },
+          }
+        : { audio: true }
+      const stream = await navigator.mediaDevices.getUserMedia(constraints)
       if (recAttemptRef.current !== attempt) {
         stream.getTracks().forEach((tr) => tr.stop())
         return
       }
-      const rec = new MediaRecorder(stream)
+      // A video request can still come back audio-only, on a host with no camera
+      // or a permission that covers only the microphone. Fall back to voice
+      // rather than uploading a silent clip that looks broken.
+      const hasVideo = wantVideo && stream.getVideoTracks().length > 0
+      if (wantVideo && !hasVideo) {
+        setRecordMode("voice")
+        localStorage.setItem("bloom.recordMode", "voice")
+      }
+      const mime = hasVideo ? pickVideoMime().mimeType : ""
+      let rec: MediaRecorder
+      try {
+        rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+      } catch {
+        rec = new MediaRecorder(stream)
+      }
       recChunksRef.current = []
       rec.ondataavailable = (e) => {
         if (e.data.size > 0) recChunksRef.current.push(e.data)
       }
       recStreamRef.current = stream
       recorderRef.current = rec
+      recMimeRef.current = rec.mimeType || mime
       rec.start(250)
       recStartRef.current = Date.now()
       setRecording(true)
       setRecordPhase("recording")
+      if (hasVideo) setRecStream(stream)
       recTimerRef.current = window.setInterval(() => {
-        setRecordElapsed(Date.now() - recStartRef.current)
+        const elapsed = Date.now() - recStartRef.current
+        setRecordElapsed(elapsed)
+        // The server refuses anything past 60s, so the client stops on its own
+        // at the boundary rather than letting the timer drift over it on a busy
+        // main thread and produce a clip that gets rejected.
+        if (hasVideo && elapsed >= MAX_VIDEO_MS) void finishRecording(true)
       }, 200)
     } catch {
       if (recAttemptRef.current === attempt) {
         recActiveRef.current = false
-        setUploadError(t("conv.voiceFailed"))
+        setUploadError(t(wantVideo ? "conv.videoFailed" : "conv.voiceFailed"))
       }
     }
   }
@@ -844,24 +942,51 @@ export function Conversation({
     recTimerRef.current = undefined
     setRecordElapsed(0)
     setRecording(false)
+    setRecStream(undefined)
     recorderRef.current = undefined
     recStreamRef.current = undefined
     if (!rec) {
       stream?.getTracks().forEach((tr) => tr.stop())
       return
     }
+    // Whether this take is really a video is decided by what the browser gave
+    // us, not by what the button was set to: a camera-less host silently
+    // returns an audio-only stream, and sending that as a "video" would post a
+    // silent clip.
+    const isVideo = !!(stream?.getVideoTracks().length && rec.mimeType.startsWith("video/"))
+    // A pointer that went up before the hold threshold is a tap on the button,
+    // not a recording: switch modes and throw the sliver away. Doing this here
+    // rather than in a click handler means the sliver is never a candidate for
+    // a send in the first place.
+    if (shouldSend && Date.now() - recPointerDownRef.current < HOLD_TAP_MS) {
+      rec.stop()
+      stream?.getTracks().forEach((tr) => tr.stop())
+      setRecordMode((m) => {
+        const next = m === "voice" ? "video" : "voice"
+        localStorage.setItem("bloom.recordMode", next)
+        return next
+      })
+      return
+    }
     const done = new Promise<Blob>((resolve) => {
-      rec.onstop = () => resolve(new Blob(recChunksRef.current, { type: rec.mimeType || "audio/webm" }))
+      rec.onstop = () => resolve(new Blob(recChunksRef.current, { type: rec.mimeType || recMimeRef.current || "audio/webm" }))
     })
     rec.stop()
     stream?.getTracks().forEach((tr) => tr.stop())
     const blob = await done
     const durationMs = Date.now() - recStartRef.current
-    if (!shouldSend || recCancelRef.current || blob.size === 0 || durationMs < 300) return
+    if (!shouldSend || recCancelRef.current) return
+    if (blob.size === 0) return
+
+    if (isVideo) {
+      if (!isSendableVideo(durationMs, blob.size)) return
+      await sendRoundVideo(blob, durationMs)
+      return
+    }
     // The server refuses clips longer than 15 minutes; fail fast rather than
     // let the message sit in "sending".
-    if (durationMs > 15 * 60 * 1000) {
-      setUploadError(t("conv.voiceFailed"))
+    if (durationMs < MIN_VIDEO_MS || durationMs > 15 * 60 * 1000) {
+      if (durationMs >= MIN_VIDEO_MS) setUploadError(t("conv.voiceFailed"))
       return
     }
     const audio = new File([blob], `voice-${Date.now()}.webm`, { type: blob.type || "audio/webm" })
@@ -881,6 +1006,50 @@ export function Conversation({
     } catch (err) {
       if (err instanceof Error && err.message === "cancelled") return
       setUploadError(err instanceof Error ? err.message : t("conv.voiceFailed"))
+    } finally {
+      setUploading(undefined)
+    }
+  }
+
+  /**
+   * Uploads a recorded clip, its poster frame, and sends it as a round video.
+   *
+   * The poster is captured from a fresh object URL of the same bytes the user
+   * just recorded, which is why no server-side transcode is needed. Both the
+   * clip and the preview are best-effort after the bytes exist: a missing
+   * poster degrades to a play glyph, so it must not fail the send.
+   */
+  async function sendRoundVideo(blob: Blob, durationMs: number): Promise<void> {
+    const mime = blob.type || recMimeRef.current || "video/webm"
+    const ext = extensionForMime(mime)
+    const clip = new File([blob], videoFileName(ext), { type: mime })
+    // Revoked after the poster is read; a blob URL kept alive for the life of
+    // the renderer would pin the whole clip in memory.
+    const url = URL.createObjectURL(blob)
+    let poster: File | undefined
+    try {
+      poster = await capturePosterFrame(url)
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+    const controller = new AbortController()
+    setUploading({ name: clip.name, percent: 0, stage: "upload", cancel: () => controller.abort() })
+    try {
+      const f = await uploadRoundVideo(
+        clip,
+        poster,
+        (p) => setUploading({ name: clip.name, percent: p.percent, stage: p.stage, cancel: () => controller.abort() }),
+        controller.signal,
+      )
+      const clientMessageId = uuid()
+      conversation.enqueueVideo(f, durationMs, clientMessageId, user.id)
+      if (!realtime.sendVideo(chat.id, clientMessageId, f, durationMs)) {
+        conversation.markFailed(clientMessageId)
+      }
+      stickRef.current = true
+    } catch (err) {
+      if (err instanceof Error && err.message === "cancelled") return
+      setUploadError(err instanceof Error ? err.message : t("conv.videoFailed"))
     } finally {
       setUploading(undefined)
     }
@@ -1032,6 +1201,13 @@ export function Conversation({
             </div>
           </div>
         </button>
+        <button
+          onClick={() => setSearchOpen(true)}
+          className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
+          aria-label={t("search.title")}
+        >
+          <I.SearchIcon />
+        </button>
         {isGroup && (
           <button
             onClick={() => openInfo()}
@@ -1042,6 +1218,20 @@ export function Conversation({
           </button>
         )}
       </header>
+
+      {searchOpen && (
+        <MessageSearch
+          chatId={chat.id}
+          self={user}
+          onClose={() => setSearchOpen(false)}
+          onPick={(seq) => {
+            setSearchOpen(false)
+            // Route through the same jump store the global palette uses, so
+            // both entry points share one scroll-to-seq path.
+            jump.request(chat.id, seq)
+          }}
+        />
+      )}
 
       <div
         ref={scrollRef}
@@ -1421,6 +1611,7 @@ export function Conversation({
               e.currentTarget.setPointerCapture(e.pointerId)
               recActiveRef.current = true
               recCancelRef.current = false
+              recPointerDownRef.current = Date.now()
               recDragStartRef.current = e.clientX
               void beginRecording()
             }}
@@ -1441,23 +1632,49 @@ export function Conversation({
             }}
           >
             {recording ? (
-              <div
-                className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-white transition-colors ${
-                  recordPhase === "cancel" ? "bg-danger" : "bg-accent"
-                }`}
-              >
-                <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
-                {t(recordPhase === "cancel" ? "conv.releaseToCancel" : "conv.recording")}
-                <span className="tabular-nums">{fmtDuration(recordElapsed)}</span>
+              <div className="flex shrink-0 items-center gap-2">
+                {recStream && (
+                  // Mirrored: the user is recording themselves, so an unmirrored
+                  // preview is the one people reach for to check their framing.
+                  <div className="h-9 w-9 shrink-0 overflow-hidden rounded-full border border-elevated bg-black">
+                    <video
+                      ref={(el) => {
+                        recVideoElRef.current = el ?? undefined
+                        if (el) {
+                          el.srcObject = recStream
+                          void el.play().catch(() => {
+                            /* autoplay can be refused; the recorder is unaffected */
+                          })
+                        }
+                      }}
+                      className="h-full w-full scale-x-[-1] object-cover"
+                      autoPlay
+                      muted
+                      playsInline
+                    />
+                  </div>
+                )}
+                <div
+                  className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-white transition-colors ${
+                    recordPhase === "cancel" ? "bg-danger" : "bg-accent"
+                  }`}
+                >
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                  {t(recordPhase === "cancel" ? "conv.releaseToCancel" : "conv.recording")}
+                  <span className="tabular-nums">{fmtDuration(recordElapsed)}</span>
+                </div>
               </div>
             ) : (
               <button
                 disabled={!!uploading}
                 className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
-                aria-label={t("conv.holdToRecord")}
+                aria-label={
+                  recordMode === "voice" ? t("conv.holdToRecord") : t("conv.holdToRecordVideo")
+                }
+                title={recordMode === "voice" ? t("conv.recordModeVoice") : t("conv.recordModeVideo")}
                 tabIndex={-1}
               >
-                <I.MicIcon className="h-4.5 w-4.5" />
+                {recordMode === "video" ? <I.VideoIcon className="h-4.5 w-4.5" /> : <I.MicIcon className="h-4.5 w-4.5" />}
               </button>
             )}
           </div>
@@ -1981,6 +2198,10 @@ function BubbleContent({
   const entities = contentEntities(msg)
   const content = msg.content?.type
   if (!deleted) {
+    if (content?.case === "video") {
+      const video = content.value
+      return <RoundVideoBubble file={video.file as FileShape} durationMs={video.durationMs} />
+    }
     if (content?.case === "voice") {
       const voice = content.value
       return <VoiceBubble file={voice.file as FileShape} durationMs={voice.durationMs} mine={mine} />
@@ -2238,6 +2459,111 @@ function useWaveformPeaks(
     }
   }, [fileId, blob, durationMs])
   return peaks
+}
+
+/**
+ * A round video message.
+ *
+ * The poster frame is fetched first and is all a collapsed bubble shows, which
+ * keeps the common case (scrolling past) to a single 256px image request. The
+ * clip itself is only downloaded on the first tap, and its object URL is then
+ * kept for the life of the bubble: the server has no Range support, so seeking
+ * inside a partially downloaded file is not possible anyway, and a short clip
+ * replayed from a cached blob costs nothing.
+ */
+function RoundVideoBubble({ file, durationMs }: { file: FileShape; durationMs: number }) {
+  const { t } = useTranslation()
+  const thumbId = file.thumbnailFileId
+  const [poster, setPoster] = useState<string>()
+  const [videoUrl, setVideoUrl] = useState<string>()
+  const [loading, setLoading] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const videoRef = useRef<HTMLVideoElement>(null)
+
+  useEffect(() => {
+    if (!thumbId) return
+    let alive = true
+    void api
+      .fileBlobUrl(thumbId)
+      .then((u) => alive && setPoster(u))
+      .catch(() => {
+        /* a clip without a poster still plays; the play glyph stands in */
+      })
+    return () => {
+      alive = false
+    }
+  }, [thumbId])
+
+  async function play(): Promise<void> {
+    if (videoUrl) {
+      await videoRef.current?.play().catch(() => undefined)
+      return
+    }
+    setLoading(true)
+    try {
+      const url = await api.fileBlobUrl(file.id)
+      setVideoUrl(url)
+    } catch {
+      setFailed(true)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <div
+        className="relative h-44 w-44 overflow-hidden rounded-full bg-elevated"
+        style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.06)" }}
+      >
+        {videoUrl ? (
+          <video
+            ref={videoRef}
+            src={videoUrl}
+            autoPlay
+            playsInline
+            loop
+            // The feed is a scrolling list; a playing clip is the only thing
+            // here allowed to move, and it stops as soon as it scrolls away.
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onError={() => setFailed(true)}
+            className="h-full w-full object-cover"
+          />
+        ) : poster ? (
+          <img src={poster} alt="" className="h-full w-full object-cover" />
+        ) : (
+          <div className="h-full w-full animate-pulse bg-elevated" />
+        )}
+
+        {failed ? (
+          <div className="absolute inset-0 flex items-center justify-center text-muted">
+            <I.VideoIcon className="h-6 w-6 opacity-60" />
+          </div>
+        ) : !playing ? (
+          <button
+            type="button"
+            onClick={() => void play()}
+            disabled={loading}
+            aria-label={t("conv.playVideo")}
+            className="absolute inset-0 flex items-center justify-center bg-black/25 transition hover:bg-black/35 disabled:opacity-60"
+          >
+            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur">
+              <I.PlayIcon className="h-5 w-5 translate-x-px" />
+            </span>
+          </button>
+        ) : null}
+
+        {durationMs > 0 && (
+          <span className="absolute bottom-2 right-2 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white">
+            {fmtDuration(durationMs)}
+          </span>
+        )}
+      </div>
+      {file.name && <span className="max-w-44 truncate text-xs text-muted">{file.name}</span>}
+    </div>
+  )
 }
 
 function VoiceBubble({
