@@ -62,6 +62,7 @@ apps/server/e2e  end-to-end WS tests (run against the live compose stack)
 apps/client      Electron/Vite desktop client (React 19 + Tailwind v4)
 packages/shared  bloom.v1 protobuf — Go (buf) + TS (protobuf-es v2) via @bloom/shared
 docker-compose.yml  PostgreSQL + Redis + MinIO + Mailpit dev stack
+.github/workflows/  CI on every push, installers on a v* tag
 docs/            plan / progress session notes (gitignored)
 ```
 
@@ -232,7 +233,15 @@ the **server log** (`auth: otp code code=…`) or the **Mailpit inbox** at
 `http://localhost:8025`. Use two accounts in two windows to watch realtime
 messages, typing, presence, attachments, reactions, and polls.
 
-The packaged desktop build needs electron-builder ≥ 26 under pnpm 12.
+The packaged desktop build is unsigned: Gatekeeper blocks the first launch
+until it is cleared, and no CI secret is required to produce a release.
+
+Packaging needs **electron-builder ≥ 26**: v24 cannot collect the production
+dependencies out of pnpm's isolated `node_modules` layout and fails with an
+`ENOENT` on `electron-updater`'s siblings. (v24 also pulled in `app-builder-bin`
+4.0.0, whose Go runtime panics on arm64 macOS, and the usual 4.2.x override for
+that ships its binaries without the executable bit. v26 dropped the package
+entirely, so `pnpm-workspace.yaml` no longer needs the override.)
 
 ## Testing
 
@@ -267,6 +276,84 @@ pnpm --filter @bloom/client build
 The e2e suite covers the rich kinds end to end: poll vote/move/withdraw with
 live `PollUpdated` broadcasts and close guards, and voice/sticker send-ack plus
 auth-gated file downloads (`apps/server/e2e/rich_test.go`).
+
+## CI/CD
+
+Two workflows, no secrets required for either (release creation uses the
+repository's own `GITHUB_TOKEN`).
+
+**`.github/workflows/ci.yml`** — every PR and every push to `main`:
+
+| Job              | Runner           | What it proves                                                     |
+| ---------------- | ---------------- | ------------------------------------------------------------------ |
+| `client`         | ubuntu           | typecheck, `vitest`, the electron-vite build, the web build          |
+| `server`         | ubuntu           | `go vet` + `go test -race` (needs no infrastructure)                 |
+| `package-smoke`  | ubuntu           | `electron-builder --dir` — packaging config, without an installer    |
+| `server-integration` | ubuntu       | `-tags integration` and `-tags e2e` against compose, `-race`        |
+
+`server-integration` is the only slow job: it starts `postgres`, `redis` and
+`minio` from the repo's own `docker-compose.yml` and is skipped on pull
+requests, where a superseded commit has no use for those minutes. It runs on
+`main`, on tags, and on demand via *Actions → CI → Run workflow*. Its
+infrastructure comes up with `docker compose up -d --wait` and comes down with
+`down -v`, so a run never inherits the previous one's volumes. Every job
+cancels its predecessor on a PR and is left alone on `main`.
+
+The equivalent of each job runs locally as `pnpm lint`, `pnpm test:client`,
+`pnpm test:server`, `pnpm test:integration`, `pnpm test:e2e`,
+`pnpm --filter @bloom/client build` and
+`pnpm --filter @bloom/client desktop:package`.
+
+**`.github/workflows/release.yml`** — pushing a `v*` tag builds the desktop
+app for three targets and attaches them to one GitHub Release:
+
+| Runner            | Artifact                          | Update metadata    |
+| ----------------- | --------------------------------- | ------------------ |
+| `macos-26`        | universal `.dmg` + `.zip`         | `latest-mac.yml`   |
+| `windows-latest`  | NSIS `.exe`                       | `latest.yml`       |
+| `ubuntu-latest`   | `AppImage`                        | `latest-linux.yml` |
+
+macOS ships **one universal binary** rather than separate arm64 and x64 builds.
+The reason is in the updater: `Provider.getChannelFilePrefix` appends an arch
+suffix on Linux but not on darwin, so every Mac reads the same flat
+`latest-mac.yml`. Two architectures building that file separately would
+overwrite each other's metadata and hand one architecture the other's build.
+
+The tag is the source of truth for the version: the workflow stamps it into
+`apps/client/package.json` for the build, so bump the file when you want a
+different version and push a matching tag. Each leg builds on its own native
+host, and the filename sets do not collide. Blockmaps are uploaded too, so
+updates are differential rather than a fresh ~170 MB download every time. The
+job refuses to publish if any of the three `latest*.yml` files is missing,
+because a release whose metadata is absent installs fine and then never learns
+that a newer version exists.
+
+### Cutting a release
+
+```sh
+pnpm --filter @bloom/client build     # so a broken tree is caught locally first
+git tag v0.1.0
+git push origin v0.1.0                # CI builds, then publishes the release
+```
+
+Installers and the update feed are unsigned, so a user's first launch needs the
+quarantine flag dropped once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Bloom.app
+```
+
+Auto-update defaults to this repository's
+`releases/latest/download` feed (see `build.publish` in
+`apps/client/package.json` and `apps/client/src/main/updater.ts`); set
+`BLOOM_UPDATE_URL` to point a build somewhere else, or to an empty value to
+switch updating off entirely.
+
+Switching on signing later is a secrets change, not a workflow change: add
+`CSC_LINK` and `CSC_KEY_PASSWORD` to the repository and the two macOS legs
+start signing. Apple notarization additionally needs `APPLE_ID`,
+`APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID` wired into
+`electron-builder`'s `notarize` options.
 
 ## API & realtime wire
 

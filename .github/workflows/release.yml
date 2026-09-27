@@ -1,0 +1,191 @@
+name: Release
+
+# A v* tag is the single source of truth for the version: the tag supplies
+# apps/client's version for this build and becomes the GitHub Release the
+# auto-update feed points at.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  # Never cancel a release halfway: a partially uploaded set of installers is
+  # worse than a slow one, and the updater would see a version with no payload.
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "24"
+  # The macOS leg builds unsigned. Without this, electron-builder goes looking
+  # for an identity on the runner, and a machine that happens to have one would
+  # produce an artifact nobody can reproduce. Note that CSC_LINK must stay unset
+  # rather than empty: v26 reads an empty value as a path to a certificate and
+  # fails with "not a file". Adding CSC_LINK + CSC_KEY_PASSWORD as repo secrets
+  # switches signing on without touching this file.
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # One macOS leg, not two. electron-updater's channel file for darwin is
+          # a flat "latest-mac.yml" (Provider.getChannelFilePrefix has no arch
+          # suffix, unlike linux), so separate arm64 and x64 builds would
+          # overwrite each other's metadata and hand one architecture the other
+          # architecture's build. A universal binary is the shape this feed
+          # actually supports.
+          - name: macOS (universal)
+            os: macos-26
+            args: --universal
+          - name: Windows (x64)
+            os: windows-latest
+            args: ""
+          - name: Linux (x64)
+            os: ubuntu-latest
+            args: ""
+    env:
+      # Every leg pulls a ~100 MB Electron build, and the defaults live in
+      # per-OS directories that are awkward to cache. Pointing them at one
+      # workspace path makes a single cache entry work on all three runners.
+      ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+    steps:
+      - uses: actions/checkout@v4
+
+      # No pnpm version here on purpose: the action reads the `packageManager`
+      # pin (pnpm@12.5.1) out of the root package.json, so the two cannot drift.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .cache/electron
+            .cache/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # electron-builder takes the target list from build.mac/win/linux in
+      # apps/client/package.json, the architecture from the host, and the extra
+      # args from the matrix row, so nothing needs restating per leg.
+      - name: Set version from tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          echo "Building Bloom $version"
+          cd apps/client
+          current=$(node -p "require('./package.json').version")
+          if [ "$version" != "$current" ]; then
+            echo "::notice::apps/client/package.json says $current; the tag wins for this build"
+          fi
+          npm pkg set version="$version"
+
+      - name: Build (main, preload, renderer)
+        run: pnpm --filter @bloom/client build
+
+      # --publish never keeps electron-builder from writing to a release itself;
+      # the metadata it emits (latest*.yml) is uploaded with the artifacts below.
+      # That metadata matters as much as the installers: it is what a shipped
+      # app fetches to discover a newer version exists.
+      - name: Package
+        run: pnpm --filter @bloom/client exec electron-builder --publish never ${{ matrix.args }}
+        env:
+          GH_TOKEN: ""
+
+      - name: List artifacts
+        run: ls -la apps/client/out-dist
+
+      # No merge-multiple: each leg lands in its own directory so the collect
+      # step below can detect a name collision instead of silently losing an asset.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloom-${{ matrix.name }}
+          path: apps/client/out-dist
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      # Blockmaps ride along: they are small, and without them electron-updater
+      # falls back to a full download on every release.
+      - name: Collect assets
+        run: |
+          mkdir -p assets
+          for dir in dist/*/; do
+            for file in "$dir"*; do
+              [ -f "$file" ] || continue
+              name=$(basename "$file")
+              if [ -e "assets/$name" ]; then
+                echo "::error::two build legs produced the same asset name: $name"
+                exit 1
+              fi
+              cp "$file" assets/
+            done
+          done
+          ls -la assets
+
+      # A release with installers but no metadata ships users an app that can
+      # never see the next version, so this is checked rather than trusted.
+      - name: Verify update metadata
+        run: |
+          missing=0
+          for want in latest-mac.yml latest.yml latest-linux.yml; do
+            if [ ! -f "assets/$want" ]; then
+              echo "::error::missing update metadata: $want"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(ls -1 assets | wc -l | tr -d ' ')
+          echo "::notice::$count assets ready to publish"
+
+      # `gh` ships with the runner image, so this needs no third-party action.
+      # Re-running a tag replaces assets in place instead of failing.
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" assets/* --clobber
+          else
+            gh release create "$TAG" assets/* \
+              --verify-tag \
+              --title "Bloom $TAG" \
+              --generate-notes
+          fi
+
+      - name: Summarise
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo "### Release ${{ github.ref_name }}"
+            echo
+            echo '```'
+            gh release view "${{ github.ref_name }}" --json assets \
+              --jq '.assets[] | "\(.name)  \(.size) bytes"'
+            echo '```'
+            echo
+            echo "Auto-update feed: https://github.com/${{ github.repository }}/releases/latest/download"
+          } >> "$GITHUB_STEP_SUMMARY"
