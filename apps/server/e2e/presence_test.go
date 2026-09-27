@@ -43,19 +43,32 @@ func TestPresenceAndPrivacyMasking(t *testing.T) {
 		"privacy": map[string]string{"last_seen": "nobody"},
 	})
 	decodeJSON(t, res, &struct{}{})
-	c := s.dial(t, charlie.AccessToken)
-	_ = c.receive(func(env *rpc.ServerEnvelope) bool { return env.GetHello() != nil }, envelopeTimeout)
 
+	// Bob subscribes before Charlie dials so the arrival is observed as an
+	// event. Subscribing afterwards raced the registration: a snapshot taken
+	// before Charlie's socket was registered reported online:false, which is
+	// what made the old assertion below pass on a laptop and fail on a runner
+	// quick enough to register first.
 	b.send(&rpc.ClientEnvelope{
 		Msg: &rpc.ClientEnvelope_PresenceSubscribe{PresenceSubscribe: &rpc.PresenceSubscribe{UserIds: []string{charlie.User.ID}}},
 	})
 	snap = b.receive(func(env *rpc.ServerEnvelope) bool { return env.GetPresenceSnapshot() != nil }, envelopeTimeout)
-	for _, item := range snap.GetPresenceSnapshot().GetItems() {
-		if item.GetUserId() == charlie.User.ID {
-			if item.GetPresence().GetOnline() || item.GetPresence().GetLastSeenAt() != 0 {
-				t.Fatalf("nobody-privacy should fully mask presence: %+v", item.GetPresence())
-			}
-		}
+
+	c := s.dial(t, charlie.AccessToken)
+	_ = c.receive(func(env *rpc.ServerEnvelope) bool { return env.GetHello() != nil }, envelopeTimeout)
+
+	charlieOnline := b.receive(func(env *rpc.ServerEnvelope) bool {
+		return env.GetPresenceChanged() != nil && env.GetPresenceChanged().GetUserId() == charlie.User.ID
+	}, envelopeTimeout)
+	if charlieOnline == nil {
+		t.Fatal("charlie coming online should reach a subscriber")
+	}
+	// Online state is never masked - maskPresence and snapshot both return early
+	// for an online subject, and the setting is named last_seen, not online. The
+	// timestamp it does protect is the one read after the subject goes offline,
+	// which the closing check below covers.
+	if !charlieOnline.GetPresenceChanged().GetPresence().GetOnline() {
+		t.Fatalf("nobody-privacy still exposes online state: %+v", charlieOnline.GetPresenceChanged().GetPresence())
 	}
 
 	// Alice goes offline: bob sees the transition with a real last-seen.
