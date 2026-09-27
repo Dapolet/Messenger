@@ -51,11 +51,11 @@ import type { TextEntityInput } from "../bloom"
 import { capturePosterFrame, downloadAttachment, uploadAttachment, uploadRoundVideo, uploadStickerImage, uploadVoice } from "./media"
 import {
   extensionForMime,
-  HOLD_TAP_MS,
   isSendableVideo,
   MAX_VIDEO_MS,
   MIN_VIDEO_MS,
   pickVideoMime,
+  resolveRecordGesture,
   VIDEO_ASPECT,
   videoFileName,
 } from "./recording"
@@ -273,6 +273,10 @@ export function Conversation({
   const recDragStartRef = useRef(0)
   const recActiveRef = useRef(false)
   const recAttemptRef = useRef(0)
+  // The i18n key of a getUserMedia failure from the press currently in flight,
+  // held back until the button is released. A tap is a mode toggle rather than
+  // an attempt to record, so it must not surface a recording error.
+  const recFailedRef = useRef<string | undefined>(undefined)
   // How far into the history the user had read when this conversation opened.
   // Frozen per-open so the unread divider marks the pre-open boundary, not the
   // live read cursor.
@@ -867,6 +871,14 @@ export function Conversation({
 
   // ---- press-and-hold voice recording -------------------------------------------------
 
+  function toggleRecordMode(): void {
+    setRecordMode((m) => {
+      const next = m === "voice" ? "video" : "voice"
+      localStorage.setItem("bloom.recordMode", next)
+      return next
+    })
+  }
+
   async function beginRecording(): Promise<void> {
     const attempt = ++recAttemptRef.current
     recCancelRef.current = false
@@ -928,7 +940,12 @@ export function Conversation({
     } catch {
       if (recAttemptRef.current === attempt) {
         recActiveRef.current = false
-        setUploadError(t(wantVideo ? "conv.videoFailed" : "conv.voiceFailed"))
+        // Remember the failure instead of reporting it now. A denied mic or an
+        // absent camera rejects in a few milliseconds, long before the button is
+        // released, so reporting here would fire the error during a tap that
+        // only meant to switch modes. The release knows which of the two gestures
+        // actually happened and surfaces this only for a real hold.
+        recFailedRef.current = wantVideo ? "conv.videoFailed" : "conv.voiceFailed"
       }
     }
   }
@@ -945,6 +962,16 @@ export function Conversation({
     setRecStream(undefined)
     recorderRef.current = undefined
     recStreamRef.current = undefined
+    // A failed getUserMedia, reported now that the gesture is known. On a tap
+    // shouldSend is false, so switching modes stays silent even when the device
+    // has no camera or a blocked mic; on a real hold the user asked to record and
+    // deserves to know why nothing is happening.
+    const failed = recFailedRef.current
+    recFailedRef.current = undefined
+    if (failed) {
+      if (shouldSend) setUploadError(t(failed))
+      return
+    }
     if (!rec) {
       stream?.getTracks().forEach((tr) => tr.stop())
       return
@@ -954,20 +981,6 @@ export function Conversation({
     // returns an audio-only stream, and sending that as a "video" would post a
     // silent clip.
     const isVideo = !!(stream?.getVideoTracks().length && rec.mimeType.startsWith("video/"))
-    // A pointer that went up before the hold threshold is a tap on the button,
-    // not a recording: switch modes and throw the sliver away. Doing this here
-    // rather than in a click handler means the sliver is never a candidate for
-    // a send in the first place.
-    if (shouldSend && Date.now() - recPointerDownRef.current < HOLD_TAP_MS) {
-      rec.stop()
-      stream?.getTracks().forEach((tr) => tr.stop())
-      setRecordMode((m) => {
-        const next = m === "voice" ? "video" : "voice"
-        localStorage.setItem("bloom.recordMode", next)
-        return next
-      })
-      return
-    }
     const done = new Promise<Blob>((resolve) => {
       rec.onstop = () => resolve(new Blob(recChunksRef.current, { type: rec.mimeType || recMimeRef.current || "audio/webm" }))
     })
@@ -1611,6 +1624,7 @@ export function Conversation({
               e.currentTarget.setPointerCapture(e.pointerId)
               recActiveRef.current = true
               recCancelRef.current = false
+              recFailedRef.current = undefined
               recPointerDownRef.current = Date.now()
               recDragStartRef.current = e.clientX
               void beginRecording()
@@ -1624,6 +1638,22 @@ export function Conversation({
             onPointerUp={(e) => {
               if (!recActiveRef.current) return
               e.currentTarget.releasePointerCapture?.(e.pointerId)
+              // Decided here, on the way up, and only from how long the button
+              // was held. getUserMedia is slower than the tap threshold, so a
+              // press that ends before the recorder exists still has to be
+              // recognised as a tap; deciding any later would leave the toggle
+              // unreachable on exactly the quick presses it is meant to serve.
+              const gesture = resolveRecordGesture(Date.now() - recPointerDownRef.current)
+              if (gesture === "toggle") {
+                // Tear down first, and with shouldSend false so the sliver is
+                // discarded rather than uploaded. Bumping the attempt counter
+                // here also cancels an in-flight getUserMedia, which stops its
+                // own tracks on the way out. Toggling after that keeps the
+                // camera-less fallback from overwriting the mode just set.
+                void finishRecording(false)
+                toggleRecordMode()
+                return
+              }
               void finishRecording(true)
             }}
             onPointerCancel={() => {
@@ -1847,6 +1877,19 @@ function Bubble({
     msg.replyToSeq && msg.replyToSeq > 0n
       ? items.find((i) => i.msg.seq === msg.replyToSeq)
       : undefined
+  // A round video is its own bubble. Rendering the disc inside the usual
+  // rounded-2xl chrome put a circle in a padded rectangle, which is what made
+  // these messages read as square. So the chrome drops out entirely for them and
+  // the colours below have to be re-derived: the shell normally paints outgoing
+  // text in accent-ink, which is a shade meant to sit on the accent fill and is
+  // unreadable once that fill is gone.
+  const roundVideo = !deleted && msg.content?.type?.case === "video"
+  const shellClass = roundVideo
+    ? "relative max-w-full text-text"
+    : `relative max-w-full rounded-2xl px-3.5 py-2 ${
+        mine ? "bg-accent text-accent-ink rounded-br-md" : "border border-border bg-panel text-text rounded-bl-md"
+      }`
+  const metaClass = mine && !roundVideo ? "text-accent-ink/70" : "text-muted"
 
   const openCtx = useCallback((x: number, y: number) => setCtx({ x, y }), [])
   const clearLongPress = useCallback(() => {
@@ -1988,11 +2031,7 @@ function Bubble({
             document.body,
           )}
         <div
-          className={`relative max-w-full rounded-2xl px-3.5 py-2 ${
-            mine
-              ? "bg-accent text-accent-ink rounded-br-md"
-              : "border border-border bg-panel text-text rounded-bl-md"
-          } ${optimistic ? "opacity-70" : ""}`}
+          className={`${shellClass} ${optimistic ? "opacity-70" : ""}`}
         >
           {target && !deleted && (
             <button
@@ -2007,11 +2046,7 @@ function Bubble({
             </button>
           )}
           {forwardedFrom && !deleted && (
-            <div
-              className={`mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide ${
-                mine ? "text-accent-ink/70" : "text-muted"
-              }`}
-            >
+            <div className={`mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide ${metaClass}`}>
               <I.ForwardIcon className="h-3 w-3 shrink-0" />
               {t("conv.forwarded")}
             </div>
@@ -2027,12 +2062,8 @@ function Bubble({
             onVotePoll={(optionId) => onVotePoll(view, optionId)}
             onClosePoll={() => onClosePoll(view)}
           />
-          <div
-            className={`mt-1 flex items-center justify-end gap-1 text-[11px] ${
-              mine ? "text-accent-ink/70" : "text-muted"
-            }`}
-          >
-            {isPinned && <I.PinIcon className={`h-3 w-3 ${mine ? "text-accent-ink/90" : "text-accent"}`} />}
+          <div className={`mt-1 flex items-center justify-end gap-1 text-[11px] ${metaClass}`}>
+            {isPinned && <I.PinIcon className={`h-3 w-3 ${mine && !roundVideo ? "text-accent-ink/90" : "text-accent"}`} />}
             {edited && <span>{t("conv.edited")}</span>}
             {createdAt && <span>{fmtClock(createdAt)}</span>}
             {mine && <StatusTicks view={view} />}
@@ -2513,10 +2544,24 @@ function RoundVideoBubble({ file, durationMs }: { file: FileShape; durationMs: n
 
   return (
     <div className="flex flex-col items-start gap-1">
-      <div
-        className="relative h-44 w-44 overflow-hidden rounded-full bg-elevated"
-        style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.06)" }}
-      >
+      {/*
+        The circle is the bubble: no wrapper chrome, no padding, and the media
+        itself is rounded rather than the container clipping. Clipping the
+        container is what made this read as a rounded square with a circle
+        inside it, and it also sliced the duration pill, whose corner can never
+        sit inside a circular mask near the edge.
+      */}
+      <div className="relative aspect-square w-40 shrink-0 sm:w-48">
+        {/*
+          The capture is 9:16 portrait and this is a square, so object-cover
+          shows a horizontal band across the middle of the frame. Left at the
+          default centre that band lands on the sender's chest and crops their
+          head out, so the position is pulled up to a quarter height. This is an
+          inline style rather than a utility on purpose: object-[50%_25%] is
+          ambiguous with object-fit and Tailwind drops it without a warning, and
+          so is the object-[position:...] spelling, so both would silently leave
+          the crop centred.
+        */}
         {videoUrl ? (
           <video
             ref={videoRef}
@@ -2529,16 +2574,29 @@ function RoundVideoBubble({ file, durationMs }: { file: FileShape; durationMs: n
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
             onError={() => setFailed(true)}
-            className="h-full w-full object-cover"
+            className="h-full w-full rounded-full bg-elevated object-cover"
+            style={{ objectPosition: "50% 25%" }}
           />
         ) : poster ? (
-          <img src={poster} alt="" className="h-full w-full object-cover" />
+          <img
+            src={poster}
+            alt=""
+            className="h-full w-full rounded-full bg-elevated object-cover"
+            style={{ objectPosition: "50% 25%" }}
+          />
         ) : (
-          <div className="h-full w-full animate-pulse bg-elevated" />
+          <div className="h-full w-full animate-pulse rounded-full bg-elevated" />
         )}
 
+        {/* A separate ring, because an inset shadow on the container paints
+            under the media and would be invisible once a poster or clip loads. */}
+        <div
+          className="pointer-events-none absolute inset-0 rounded-full"
+          style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}
+        />
+
         {failed ? (
-          <div className="absolute inset-0 flex items-center justify-center text-muted">
+          <div className="absolute inset-0 flex items-center justify-center rounded-full bg-elevated/70 text-muted">
             <I.VideoIcon className="h-6 w-6 opacity-60" />
           </div>
         ) : !playing ? (
@@ -2547,7 +2605,7 @@ function RoundVideoBubble({ file, durationMs }: { file: FileShape; durationMs: n
             onClick={() => void play()}
             disabled={loading}
             aria-label={t("conv.playVideo")}
-            className="absolute inset-0 flex items-center justify-center bg-black/25 transition hover:bg-black/35 disabled:opacity-60"
+            className="absolute inset-0 flex items-center justify-center rounded-full bg-black/25 transition hover:bg-black/35 disabled:opacity-60"
           >
             <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur">
               <I.PlayIcon className="h-5 w-5 translate-x-px" />
@@ -2556,7 +2614,11 @@ function RoundVideoBubble({ file, durationMs }: { file: FileShape; durationMs: n
         ) : null}
 
         {durationMs > 0 && (
-          <span className="absolute bottom-2 right-2 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white">
+          // Centred on the lower edge rather than tucked in a corner: a corner
+          // pill cannot sit inside a circle without either clipping or visibly
+          // overhanging, whereas the bottom centre of a disc is the one place
+          // the curvature leaves room for it.
+          <span className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-black/65 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white">
             {fmtDuration(durationMs)}
           </span>
         )}

@@ -28,6 +28,25 @@ export const HOLD_TAP_MS = 180
 export const MIN_VIDEO_MS = 300
 
 /**
+ * What releasing the composer mic button should do, given how long it was held.
+ *
+ * - `toggle`: the press was a tap, so switch voice/video and throw away whatever
+ *   the recorder managed to capture.
+ * - `send`: the press was a real hold, so the recording is worth keeping.
+ *
+ * This takes the press duration and nothing else, on purpose. The earlier
+ * version decided this after awaiting getUserMedia, which meant the answer
+ * depended on whether a MediaRecorder happened to exist yet — and since the
+ * round trip is longer than HOLD_TAP_MS, a tap could never reach the toggle
+ * branch. Deciding from the duration alone keeps the UI toggle independent of
+ * device and permission latency, which is exactly what a tap needs to feel
+ * instant.
+ */
+export function resolveRecordGesture(durationMs: number): "toggle" | "send" {
+  return durationMs < HOLD_TAP_MS ? "toggle" : "send"
+}
+
+/**
  * Candidate containers in preference order. VP9/VP8 in WebM is first because it
  * is what Chromium records natively at a low CPU cost; MP4 is the Safari and
  * iOS fallback, and H264/MP4 is tried second so a Safari host can still land on

@@ -6,6 +6,7 @@ import {
   MAX_VIDEO_MS,
   MIN_VIDEO_MS,
   pickVideoMime,
+  resolveRecordGesture,
   VIDEO_ASPECT,
   videoFileName,
 } from "../ui/recording"
@@ -103,5 +104,36 @@ describe("videoFileName", () => {
 
   it("falls back to webm with no extension", () => {
     expect(videoFileName("", 1)).toBe("round-video-1.webm")
+  })
+})
+
+describe("resolveRecordGesture", () => {
+  it("reads a short press as a tap, not a recording", () => {
+    expect(resolveRecordGesture(0)).toBe("toggle")
+    expect(resolveRecordGesture(80)).toBe("toggle")
+    expect(resolveRecordGesture(HOLD_TAP_MS - 1)).toBe("toggle")
+  })
+
+  it("treats the threshold itself as a hold, not a tap", () => {
+    // Inclusive on the send side: a press landing exactly on the threshold has
+    // already cleared the tap window, so the two gestures never overlap.
+    expect(resolveRecordGesture(HOLD_TAP_MS)).toBe("send")
+    expect(resolveRecordGesture(HOLD_TAP_MS + 1)).toBe("send")
+    expect(resolveRecordGesture(MAX_VIDEO_MS)).toBe("send")
+  })
+
+  it("decides from the press alone, with no dependency on the recorder", () => {
+    // The regression this guards: the gesture used to be decided after awaiting
+    // getUserMedia, so a press shorter than the round trip found no recorder and
+    // could never reach the toggle branch. getUserMedia routinely takes longer
+    // than the whole tap window once a permission prompt is involved, which made
+    // the toggle unreachable in practice. Taking only a duration means the
+    // answer is the same whether the recorder exists yet, exists later, or the
+    // device has no camera at all.
+    const quick = 60
+    expect(resolveRecordGesture(quick)).toBe("toggle")
+    // Called repeatedly, as a slow device would: the verdict must not drift.
+    expect(resolveRecordGesture(quick)).toBe(resolveRecordGesture(quick))
+    expect(resolveRecordGesture(quick)).toBe("toggle")
   })
 })
