@@ -87,6 +87,25 @@ jobs:
       # electron-builder takes the target list from build.mac/win/linux in
       # apps/client/package.json, the architecture from the host, and the extra
       # args from the matrix row, so nothing needs restating per leg.
+      #
+      # Version convention: plain MAJOR.MINOR.PATCH, as in v0.0.1. The first
+      # number is for a major change, the second for a minor one, the third for
+      # small fixes, and apps/client/package.json is bumped to match so the
+      # notice below stays quiet. The tag still wins.
+      #
+      # The earlier 0.0.0-ci.N tags were not merely a different style. Because a
+      # tag with a prerelease identifier makes electron-builder name its
+      # metadata after that channel, a v0.0.0-ci.9 build published ci.yml,
+      # ci-mac.yml and ci-linux.yml. The shipped app does not ask for those: both
+      # the publish URL and initUpdater point at releases/latest/download, which
+      # serves latest*.yml. So every one of those releases was invisible to the
+      # updater, and a client on 0.0.0-ci.9 would 404 looking for latest.yml on
+      # the release it had been pointed at. A plain v0.0.1 writes latest*.yml and
+      # is the first tag that installed builds can actually see.
+      #
+      # So: no prerelease identifiers in release tags. If a pre-release feed is
+      # ever genuinely wanted, it needs a distinct publish URL and an explicit
+      # channel, not a tag the main feed cannot read.
       - name: Set version from tag
         run: |
           version="${GITHUB_REF_NAME#v}"

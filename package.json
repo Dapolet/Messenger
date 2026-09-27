@@ -1,7 +1,7 @@
 {
   "name": "bloom-messenger",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.0.1",
   "packageManager": "pnpm@12.5.1",
   "scripts": {
     "build": "pnpm --filter @bloom/shared build && pnpm --filter @bloom/client build",
