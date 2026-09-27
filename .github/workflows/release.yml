@@ -144,6 +144,13 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      # gh resolves the target repo from the git remote, and --generate-notes
+      # diffs commits, so this job needs a checkout even though it compiles
+      # nothing. Full history so the notes cover the tag, not just its last commit.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
