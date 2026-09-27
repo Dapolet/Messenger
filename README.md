@@ -310,7 +310,7 @@ app for three targets and attaches them to one GitHub Release:
 | Runner            | Artifact                          | Update metadata    |
 | ----------------- | --------------------------------- | ------------------ |
 | `macos-26`        | `Bloom-<v>-universal.dmg` + `.zip`| `latest-mac.yml`   |
-| `windows-latest`  | `Bloom Setup <v>.exe`             | `latest.yml`       |
+| `windows-latest`  | `Bloom-<v>-Setup.exe`             | `latest.yml`       |
 | `ubuntu-latest`   | `Bloom-<v>.AppImage`              | `latest-linux.yml` |
 
 macOS ships **one universal binary** rather than separate arm64 and x64 builds.
@@ -326,6 +326,13 @@ prerelease tag writes its channel instead: `v0.1.0-rc.1` produces `rc-mac.yml`,
 on `0.1.0-rc.1` requests the `rc` channel — so prerelease tags publish metadata
 that stable-channel clients deliberately do not read. The publish job derives
 the channel from the tag and fails if the metadata for it is absent.
+
+The Windows installer is named `Bloom-<v>-Setup.exe` rather than
+electron-builder's default `Bloom Setup <v>.exe` because GitHub rewrites spaces
+in asset filenames to dots on upload. The `latest.yml` written at build time
+keeps the original name, so a spaced asset uploads fine and then 404s on every
+subsequent update check. The publish job rejects any asset name containing
+whitespace so that failure cannot reach a release.
 
 The tag is the source of truth for the version: the workflow stamps it into
 `apps/client/package.json` for the build, so bump the file when you want a

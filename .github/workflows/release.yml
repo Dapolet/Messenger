@@ -205,6 +205,27 @@ jobs:
           count=$(ls -1 assets | wc -l | tr -d ' ')
           echo "::notice::$count assets ready to publish"
 
+      # GitHub rewrites spaces in asset filenames to dots on upload. The
+      # updater metadata keeps the name electron-builder wrote, so a spaced
+      # asset publishes successfully and then 404s on every update check -
+      # exactly what "Bloom Setup <v>.exe" did. A whitespace-free name is one
+      # GitHub cannot rewrite, so reject them here rather than ship them.
+      - name: Reject asset names GitHub would rewrite
+        run: |
+          bad=0
+          for file in assets/*; do
+            name=$(basename "$file")
+            case "$name" in
+              *[[:space:]]*)
+                echo "::error::asset name has whitespace, GitHub would rename it: $name"
+                bad=1
+                ;;
+            esac
+          done
+          if [ "$bad" -ne 0 ]; then
+            exit 1
+          fi
+
       # `gh` ships with the runner image, so this needs no third-party action.
       # Re-running a tag replaces assets in place instead of failing.
       - name: Create or update the release

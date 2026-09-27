@@ -92,6 +92,9 @@
         "nsis"
       ]
     },
+    "nsis": {
+      "artifactName": "${productName}-${version}-Setup.${ext}"
+    },
     "linux": {
       "icon": "build/icon.png",
       "target": [
