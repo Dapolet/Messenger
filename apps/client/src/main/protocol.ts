@@ -1,5 +1,5 @@
 import { protocol } from "electron"
-import { readFile } from "node:fs/promises"
+import { readFile, realpath } from "node:fs/promises"
 import { extname, resolve, sep } from "node:path"
 
 const SCHEME = "app"
@@ -58,14 +58,37 @@ function resolveFile(root: string, urlPath: string): string | null {
 }
 
 export function registerAppProtocol(root: string): void {
+  // Resolve the publish root's real path up front and compare every served
+  // file against it by realpath. The lexical resolveFile guard stops "..",
+  // but a symlink planted inside the bundle that points outside it would sail
+  // straight past a path-prefix check; resolving both sides is what closes
+  // that second hole (e.g. an extracted asset that links to ~/.ssh).
+  const rootReal = realpath(root)
   protocol.handle(SCHEME, async (request) => {
     const url = new URL(request.url)
     const file = resolveFile(root, url.pathname)
     if (!file) return new Response("forbidden", { status: 403 })
+    let real: string
     try {
-      const body = await readFile(file)
-      const type = MIME[extname(file).toLowerCase()] ?? "application/octet-stream"
-      return new Response(body, { headers: { "content-type": type } })
+      real = await realpath(file)
+    } catch {
+      // A missing or unreadable target answers the same as a missing asset.
+      return new Response("not found", { status: 404 })
+    }
+    if (!real.startsWith((await rootReal) + sep)) {
+      return new Response("forbidden", { status: 403 })
+    }
+    try {
+      const body = await readFile(real)
+      const type = MIME[extname(real).toLowerCase()] ?? "application/octet-stream"
+      return new Response(body, {
+        headers: {
+          "content-type": type,
+          // The bytes are named by extension, so a sniffing browser must not
+          // get to reinterpret them (e.g. treat a .txt as HTML).
+          "x-content-type-options": "nosniff",
+        },
+      })
     } catch {
       return new Response("not found", { status: 404 })
     }

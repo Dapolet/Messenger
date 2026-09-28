@@ -21,6 +21,7 @@ func clearEnv(t *testing.T) {
 		"BLOOM_S3_SECRET_KEY", "BLOOM_S3_BUCKET", "BLOOM_S3_REGION", "BLOOM_S3_USE_SSL",
 		"BLOOM_SMTP_HOST", "BLOOM_SMTP_PORT", "BLOOM_SMTP_FROM", "BLOOM_SMTP_ENABLE",
 		"BLOOM_VAPID_PUBLIC_KEY", "BLOOM_VAPID_PRIVATE_KEY", "BLOOM_VAPID_SUBJECT",
+		"BLOOM_CORS_ORIGINS",
 	} {
 		t.Setenv(key, "")
 	}
@@ -98,12 +99,15 @@ func TestLoadReadsEveryOverrideFromTheEnvironment(t *testing.T) {
 	t.Setenv("BLOOM_OTP_DEV_PRINT", "false")
 	t.Setenv("BLOOM_MAX_UPLOAD_BYTES", "1048576")
 	t.Setenv("BLOOM_S3_ENDPOINT", "s3.amazonaws.com")
+	t.Setenv("BLOOM_S3_ACCESS_KEY", "AKIAEXAMPLE")
+	t.Setenv("BLOOM_S3_SECRET_KEY", "not-the-dev-default")
 	t.Setenv("BLOOM_S3_BUCKET", "prod-media")
 	t.Setenv("BLOOM_S3_USE_SSL", "true")
 	t.Setenv("BLOOM_SMTP_PORT", "587")
 	t.Setenv("BLOOM_SMTP_ENABLE", "false")
 	t.Setenv("BLOOM_VAPID_PRIVATE_KEY", "priv")
 	t.Setenv("BLOOM_VAPID_SUBJECT", "mailto:ops@bloom.example")
+	t.Setenv("BLOOM_CORS_ORIGINS", "https://app.bloom.example, https://stage.bloom.example")
 
 	c, err := Load()
 	if err != nil {
@@ -148,6 +152,120 @@ func TestLoadReadsEveryOverrideFromTheEnvironment(t *testing.T) {
 	}
 	if c.VAPIDSubject != "mailto:ops@bloom.example" {
 		t.Errorf("VAPIDSubject = %q", c.VAPIDSubject)
+	}
+	if len(c.CORSOrigins) != 2 || c.CORSOrigins[0] != "https://app.bloom.example" || c.CORSOrigins[1] != "https://stage.bloom.example" {
+		t.Errorf("CORSOrigins = %v, overrides not applied", c.CORSOrigins)
+	}
+}
+
+func testProdConfig(t *testing.T) {
+	t.Helper()
+	// A minimal production-shaped environment: real secrets, dev print off and
+	// an explicit origin list. Individual tests then break one piece to assert
+	// the fail-closed property.
+	t.Setenv("BLOOM_APP_ENV", "production")
+	t.Setenv("BLOOM_JWT_SECRET", "a-properly-long-jwt-secret-0123456789")
+	t.Setenv("BLOOM_OTP_HMAC_SECRET", "a-properly-long-otp-secret-0123456789")
+	t.Setenv("BLOOM_DATABASE_URL", "postgres://bloom:correct-horse@db.internal:5432/bloom?sslmode=require")
+	t.Setenv("BLOOM_S3_ACCESS_KEY", "not-minioadmin")
+	t.Setenv("BLOOM_S3_SECRET_KEY", "not-minioadmin-secret")
+	t.Setenv("BLOOM_OTP_DEV_PRINT", "false")
+	t.Setenv("BLOOM_CORS_ORIGINS", "https://app.bloom.example")
+}
+
+func TestProductionLoadAcceptsAProperlyConfiguredEnvironment(t *testing.T) {
+	clearEnv(t)
+	testProdConfig(t)
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load() with a proper production env: %v", err)
+	}
+	if c.AppEnv != "production" {
+		t.Errorf("AppEnv = %q, want production", c.AppEnv)
+	}
+}
+
+func TestProductionLoadFailsClosedOnDevSecrets(t *testing.T) {
+	t.Run("default jwt secret", func(t *testing.T) {
+		clearEnv(t)
+		testProdConfig(t)
+		t.Setenv("BLOOM_JWT_SECRET", "")
+		_, err := Load()
+		if err == nil {
+			t.Fatal("Load() accepted the default JWT secret in production")
+		}
+		if !strings.Contains(err.Error(), "BLOOM_JWT_SECRET") {
+			t.Errorf("error should name BLOOM_JWT_SECRET, got %v", err)
+		}
+	})
+	t.Run("default otp secret", func(t *testing.T) {
+		clearEnv(t)
+		testProdConfig(t)
+		t.Setenv("BLOOM_OTP_HMAC_SECRET", "")
+		if _, err := Load(); err == nil {
+			t.Fatal("Load() accepted the default OTP secret in production")
+		}
+	})
+	t.Run("default database credentials", func(t *testing.T) {
+		clearEnv(t)
+		testProdConfig(t)
+		t.Setenv("BLOOM_DATABASE_URL", "postgres://bloom:bloom@localhost:5432/bloom?sslmode=disable")
+		if _, err := Load(); err == nil {
+			t.Fatal("Load() accepted the default database URL in production")
+		}
+	})
+	t.Run("default minio credentials", func(t *testing.T) {
+		clearEnv(t)
+		testProdConfig(t)
+		t.Setenv("BLOOM_S3_ACCESS_KEY", "")
+		t.Setenv("BLOOM_S3_SECRET_KEY", "")
+		if _, err := Load(); err == nil {
+			t.Fatal("Load() accepted default MinIO credentials in production")
+		}
+	})
+	t.Run("otp dev print", func(t *testing.T) {
+		clearEnv(t)
+		testProdConfig(t)
+		t.Setenv("BLOOM_OTP_DEV_PRINT", "true")
+		_, err := Load()
+		if err == nil {
+			t.Fatal("Load() accepted OTP_DEV_PRINT in production")
+		}
+		if !strings.Contains(err.Error(), "BLOOM_OTP_DEV_PRINT") {
+			t.Errorf("error should name BLOOM_OTP_DEV_PRINT, got %v", err)
+		}
+	})
+}
+
+func TestProductionLoadRequiresACorsAllowlist(t *testing.T) {
+	clearEnv(t)
+	testProdConfig(t)
+	t.Setenv("BLOOM_CORS_ORIGINS", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() accepted production without BLOOM_CORS_ORIGINS")
+	}
+	if !strings.Contains(err.Error(), "BLOOM_CORS_ORIGINS") {
+		t.Errorf("error should name BLOOM_CORS_ORIGINS, got %v", err)
+	}
+}
+
+func TestProductionFailsClosedReportEveryProblemAtOnce(t *testing.T) {
+	// Like the other Load tests, every problem is reported in one error rather
+	// than tucked behind the first.
+	clearEnv(t)
+	t.Setenv("BLOOM_APP_ENV", "production")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() accepted a bare production environment")
+	}
+	for _, want := range []string{"BLOOM_JWT_SECRET", "BLOOM_OTP_HMAC_SECRET", "BLOOM_DATABASE_URL", "BLOOM_S3_ACCESS_KEY", "BLOOM_OTP_DEV_PRINT", "BLOOM_CORS_ORIGINS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not mention %q; got:\n%v", want, err)
+		}
 	}
 }
 

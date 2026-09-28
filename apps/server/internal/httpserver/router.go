@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -48,7 +46,7 @@ func NewRouter(d *Deps) http.Handler {
 	r.Use(middleware.Recoverer)
 	r.Use(realIP(d.Config))
 	r.Use(securityHeaders)
-	r.Use(devCORS(d.Config))
+	r.Use(cors(d.Config))
 	r.Use(accessLog(d.Metrics))
 
 	r.Get("/healthz", d.Checker.Handle)
@@ -61,7 +59,6 @@ func NewRouter(d *Deps) http.Handler {
 		v.Post("/auth/request-code", h.requestCode)
 		v.Post("/auth/verify-code", h.verifyCode)
 		v.Post("/auth/refresh", h.refresh)
-		v.Get("/push/key", h.pushKey)
 
 		v.Group(func(a chi.Router) {
 			a.Use(h.requireAuth)
@@ -72,6 +69,7 @@ func NewRouter(d *Deps) http.Handler {
 			a.Get("/users/contacts", h.userContacts)
 			a.Get("/users/{id}", h.userGet)
 			a.Get("/auth/sessions", h.listSessions)
+			a.Get("/push/key", h.pushKey)
 			a.Post("/auth/sessions/{id}/revoke", h.revokeSession)
 			a.Post("/auth/logout", h.logout)
 
@@ -146,28 +144,14 @@ func NewRouter(d *Deps) http.Handler {
 // ignored entirely and the peer address is used, which is the fail-closed
 // direction: a shared bucket is inconvenient, an unbounded one is not.
 //
-// The leftmost entry is the original client, since each proxy appends.
+// The leftmost entry is the original client, since each proxy appends. The
+// resolve logic lives on Config.ClientIP so the websocket handshake keys on the
+// very same identity.
 func realIP(cfg *config.Config) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			host, _, err := net.SplitHostPort(r.RemoteAddr)
-			if err != nil {
-				host = r.RemoteAddr
-			}
-			ip := host
-
-			if peer, perr := netip.ParseAddr(host); perr == nil && cfg.TrustsProxy(peer) {
-				if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-					first := strings.TrimSpace(strings.Split(fwd, ",")[0])
-					// The entry is a bare address; a proxy that rewrote it with a
-					// port or a non-address would otherwise become the rate-limit
-					// key, so keep the connection address in that case.
-					if addr, aerr := netip.ParseAddr(first); aerr == nil {
-						ip = addr.String()
-					}
-				}
-			}
-			ctx := context.WithValue(r.Context(), ctxIP{}, ip)
+			ctx := context.WithValue(r.Context(), ctxIP{}, cfg.ClientIP(
+				r.RemoteAddr, r.Header.Get("X-Forwarded-For")))
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -183,28 +167,38 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// devCORS is permissive in development; production would pin a domain list.
-func devCORS(cfg *config.Config) func(http.Handler) http.Handler {
-	if cfg.AppEnv != "production" {
-		return func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				origin := r.Header.Get("Origin")
-				if origin != "" {
-					w.Header().Set("Access-Control-Allow-Origin", origin)
-					w.Header().Set("Access-Control-Allow-Credentials", "true")
-					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-					w.Header().Set("Access-Control-Max-Age", "3600")
-					if r.Method == http.MethodOptions {
-						w.WriteHeader(http.StatusNoContent)
-						return
-					}
-				}
-				next.ServeHTTP(w, r)
-			})
-		}
+// cors serves the allowlist of exact browser origins from BLOOM_CORS_ORIGINS.
+//
+// The refresh flow carries a credentials-mode cookie (the web build's storage
+// for the long-lived token), so Access-Control-Allow-Credentials can never be
+// paired with a reflected origin. Outside production the list may be empty and
+// the request origin is reflected for the one-box `go run` dev stack; in
+// production the config guard (config.validateProduction) refuses a boot
+// without the allowlist, so an unlisted origin simply gets no CORS headers and
+// the browser blocks the response.
+func cors(cfg *config.Config) func(http.Handler) http.Handler {
+	allowed := make(map[string]bool, len(cfg.CORSOrigins))
+	for _, o := range cfg.CORSOrigins {
+		allowed[o] = true
 	}
-	return func(next http.Handler) http.Handler { return next }
+	reflectUnknown := cfg.AppEnv != "production"
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+			if origin != "" && (allowed[origin] || reflectUnknown) {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Max-Age", "3600")
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func accessLog(metrics *observability.Metrics) func(http.Handler) http.Handler {

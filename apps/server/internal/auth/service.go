@@ -121,11 +121,16 @@ func (s *AuthService) RequestCode(ctx context.Context, rawDest, kind, ip string)
 			slog.Warn("auth: otp email delivery failed", "destination", dest, "error", err)
 		}
 	} else {
-		// Phone delivery (SMS gateway) arrives in Phase 2; the code is still
-		// issued and can be read from dev logs or the audit trail.
-		slog.Warn("auth: phone codes not yet delivered via SMS gateway",
-			"destination", dest, "dev_code", code)
+		// Phone delivery (SMS gateway) arrives in Phase 2; the code is issued
+		// and verified normally but never written to the log stream -- a code
+		// there is an account takeover for anyone with log access.
+		slog.Warn("auth: phone code delivery not yet wired", "destination", dest)
 	}
+	// OTPDevPrint exists so a bare dev shell can sign in without a mail
+	// server. The emitted code is the only way development and the e2e suite
+	// recover a one-time code -- the login_codes table stores an HMAC, not the
+	// plaintext -- and the flag itself is forced off in production
+	// (config.validateProduction), so the code cannot reach a prod log stream.
 	if s.cfg.OTPDevPrint && kind == "email" {
 		slog.Info("auth: otp code", "destination", dest, "code", code)
 	}
@@ -191,9 +196,23 @@ func (s *AuthService) VerifyCode(ctx context.Context, rawDest, kind, code, ip st
 	return res, nil
 }
 
+// defaultRefreshReuseWindow applies when the operator left
+// BLOOM_REFRESH_TOKEN_REUSE_WINDOW unset: 30 seconds is long enough for a
+// second tab's racing refresh to land, short enough that a stolen token stops
+// working almost immediately.
+const defaultRefreshReuseWindow = 30 * time.Second
+
+// reuseWindow returns how long a displaced verifier stays spendable.
+func (s *AuthService) reuseWindow() time.Duration {
+	if s.cfg.RefreshReuseWindow > 0 {
+		return s.cfg.RefreshReuseWindow
+	}
+	return defaultRefreshReuseWindow
+}
+
 // Refresh rotates the refresh token and returns a fresh token pair.
 func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip string, dev DeviceInfo) (*AuthResult, error) {
-	sess, err := s.db.SessionByTokenLookup(ctx, lookupHash(refreshToken))
+	sess, err := s.db.SessionByRefreshLookup(ctx, lookupHash(refreshToken))
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, ErrInvalidToken
 	}
@@ -207,8 +226,18 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip string, dev 
 		return nil, ErrInvalidToken
 	}
 	if !verifyRefreshToken(refreshToken, sess.RefreshHash) {
-		s.metrics.AuthFailures.Inc()
-		return nil, ErrInvalidToken
+		// The presented token is the disabled one (another tab raced this
+		// rotation). Accept it within the reuse window and rotate forward
+		// rather than signing the holder out; anything else is a wrong or
+		// stolen token.
+		reused := sess.PreviousRefreshAt != nil &&
+			time.Since(*sess.PreviousRefreshAt) <= s.reuseWindow() &&
+			verifyRefreshToken(refreshToken, sess.PreviousRefreshHash)
+		if !reused {
+			s.metrics.AuthFailures.Inc()
+			return nil, ErrInvalidToken
+		}
+		s.audit(ctx, sess.UserID, sess.ID, "auth.refresh.reuse", map[string]any{}, ip)
 	}
 
 	user, err := s.db.GetUserByID(ctx, sess.UserID)
@@ -224,7 +253,11 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip string, dev 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.db.RotateSessionToken(ctx, sess.ID, lookupHash(newToken), newHash); err != nil {
+	// The verifier that was current before this rotation becomes the reused one:
+	// that is the presented token on the normal path and the just-superceded one
+	// on the reuse path, and in both cases its lookup/verifier are what the row
+	// held as "current" when the request arrived.
+	if err := s.db.RotateSessionToken(ctx, sess.ID, sess.RefreshLookup, sess.RefreshHash, lookupHash(newToken), newHash); err != nil {
 		return nil, fmt.Errorf("auth: rotate session: %w", err)
 	}
 	s.cacheSession(ctx, sess.ID, user.ID)

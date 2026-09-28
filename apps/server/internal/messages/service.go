@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -1075,8 +1076,16 @@ func validateTextEntities(text *rpc.TextContent) error {
 		}
 		switch e.GetType() {
 		case rpc.EntityType_ENTITY_TYPE_BOLD, rpc.EntityType_ENTITY_TYPE_ITALIC,
-			rpc.EntityType_ENTITY_TYPE_MENTION, rpc.EntityType_ENTITY_TYPE_URL,
-			rpc.EntityType_ENTITY_TYPE_PRE:
+			rpc.EntityType_ENTITY_TYPE_MENTION, rpc.EntityType_ENTITY_TYPE_PRE:
+		case rpc.EntityType_ENTITY_TYPE_URL:
+			// A URL entity renders as an anchor in every client, so the covered
+			// span must only ever point at an http(s) target. Accepting a
+			// javascript:/data:/file: span here would hand the message content a
+			// clickable script; the renderer re-checks on display, but the write
+			// path is where it is cheaply refused for everyone.
+			if e.GetLength() == 0 || !safeURLEntity(text.GetText()[e.GetOffset() : e.GetOffset()+e.GetLength()]) {
+				return fmt.Errorf("%w: url entity has a disallowed scheme", ErrInvalid)
+			}
 		default:
 			return fmt.Errorf("%w: unknown entity type", ErrInvalid)
 		}
@@ -1085,6 +1094,19 @@ func validateTextEntities(text *rpc.TextContent) error {
 		}
 	}
 	return nil
+}
+
+// safeURLEntity reports whether a URL-entity span is an http(s) link. The span
+// is the exact text a client will turn into an <a href>, and scheme matching
+// (including the whitespace-free tail the entity may not cover) is all that
+// matters; anything else must not become clickable.
+func safeURLEntity(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return scheme == "http" || scheme == "https"
 }
 
 // kindFromRow maps the stored messages.kind to the wire MessageKind. Unknown

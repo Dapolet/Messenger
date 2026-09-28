@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# Regenerates the packaged app icons from the two full-bleed sources in build/.
+# Regenerates the packaged app icons from the two sources in build/.
 #
 # Both are derived from the in-app logo (src/renderer/public/sakura-tree.svg)
-# with its rx=115 rounded corners squared off. The corners are removed on
-# purpose: macOS applies its own squircle mask, while Windows and Linux apply
-# none at all, so a pre-rounded source would ship transparent corners on two of
-# the three targets.
+# and both draw their own squircle (rx=115). That shape cannot be left to the
+# platform: macOS draws .icns entries verbatim, and Windows and Linux draw .ico
+# and .png entries verbatim too, so a full-bleed square source ships a
+# hard-cornered tile on all three targets. The transparent corners outside the
+# squircle are load-bearing, not a leak.
 #
 # The two sources differ in gloss, not geometry:
 #   icon.svg      -> icon.icns (macOS). Keeps the baked glass arc and white rim
 #                    strokes, because Big Sur+ applies no system gloss and a
-#                    sheen is what makes a masked Mac tile look finished.
-#   icon-flat.svg -> icon.png + icon.ico (Linux/Windows). No glass arc or rim,
-#                    which on a square, gloss-less tile would read as a plain
-#                    white border around the artwork.
+#                    sheen is what makes a tile look finished.
+#   icon-flat.svg -> icon.png + icon.ico (Windows/Linux). No glass arc or rim,
+#                    which on a small desktop tile would read as a plain border
+#                    drawn around the artwork.
 #
 # Requires macOS (`sips` and `iconutil`). The .ico is assembled by a small
 # Python snippet because neither tool writes the Windows container, and an .ico
@@ -53,8 +54,8 @@ for name in icon_16x16 icon_16x16@2x icon_32x32 icon_32x32@2x \
 done
 iconutil -c icns "$iconset" -o "$build/icon.icns"
 
-# Linux uses the flat (gloss-free) artwork so a square desktop tile does not
-# carry the macOS-only sheen.
+# Linux uses the flat (gloss-free) artwork so a small desktop tile does not carry
+# the macOS-only sheen.
 sips -s format png -z 512 512 "$flatmaster" --out "$build/icon.png" >/dev/null
 
 # Resample each Windows size from the flat 1024px master rather than stepping

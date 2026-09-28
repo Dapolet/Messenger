@@ -5,6 +5,7 @@ import (
 	"embed"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
@@ -32,11 +33,17 @@ func Open(ctx context.Context, url string) (*DB, error) {
 	return &DB{Pool: pool}, nil
 }
 
-// sanitizeURL hides credentials before they reach logs.
-func sanitizeURL(url string) string {
-	// Production would use full redaction; dev URLs are localhost so a light
-	// scrub is enough: strip any userinfo.
-	return url
+// sanitizeURL hides credentials before they reach logs: no userinfo (the DSN
+// password is the whole point of the string) and no query string, since opaque
+// DSN parameters can carry their own credentials.
+func sanitizeURL(dsn string) string {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "<unparseable-dsn>"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	return u.String()
 }
 
 func (db *DB) Close() { db.Pool.Close() }

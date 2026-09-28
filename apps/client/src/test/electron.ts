@@ -333,6 +333,21 @@ export function resetElectron(): void {
 }
 
 /**
+ * A fake IPC event, defaulting to the trusted main frame the app runs in.
+ * ipc.ts now validates `senderFrame`, so invokers have to hand it a frame the
+ * way Electron would, or every channel would look untrusted. Passing a custom
+ * url (or a non-main frame) exercises the sender gates instead.
+ */
+export function makeIpcEvent(
+  url = "app://renderer/index.html",
+  isMainFrame = true,
+): { senderFrame: { parent: unknown; url: string } } {
+  return {
+    senderFrame: { parent: isMainFrame ? null : {}, url },
+  }
+}
+
+/**
  * Invokes a recorded `ipcMain.on` listener the way Electron does, including the
  * synchronous `returnValue` handshake the token channels rely on.
  */
@@ -342,7 +357,7 @@ export function invokeIpcListener(
 ): { returnValue?: unknown } | undefined {
   const listeners = calls.ipcListeners.get(channel)
   if (!listeners || listeners.length === 0) return undefined
-  const event: { returnValue?: unknown } = {}
+  const event: { returnValue?: unknown } & ReturnType<typeof makeIpcEvent> = makeIpcEvent()
   for (const listener of listeners) listener(event, ...args)
   return event
 }
@@ -351,5 +366,5 @@ export function invokeIpcListener(
 export function invokeIpcHandler(channel: string, args: unknown[] = []): unknown {
   const handler = calls.ipcHandlers.get(channel)
   if (!handler) throw new Error(`no ipcMain.handle registered for ${channel}`)
-  return handler({}, ...args)
+  return handler(makeIpcEvent(), ...args)
 }

@@ -376,6 +376,7 @@ var authedRoutes = []struct{ method, pattern string }{
 	{http.MethodGet, "/v1/users/contacts"},
 	{http.MethodGet, "/v1/users/{id}"},
 	{http.MethodGet, "/v1/auth/sessions"},
+	{http.MethodGet, "/v1/push/key"},
 	{http.MethodPost, "/v1/auth/sessions/{id}/revoke"},
 	{http.MethodPost, "/v1/auth/logout"},
 	{http.MethodPost, "/v1/chats/direct"},
@@ -436,7 +437,6 @@ var publicRoutes = []struct{ method, pattern string }{
 	{http.MethodPost, "/v1/auth/request-code"},
 	{http.MethodPost, "/v1/auth/verify-code"},
 	{http.MethodPost, "/v1/auth/refresh"},
-	{http.MethodGet, "/v1/push/key"},
 	{http.MethodGet, "/v1/ws"},
 }
 

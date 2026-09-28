@@ -41,6 +41,11 @@ export default defineConfig({
         "@shared": resolve("../../packages/shared/gen/ts"),
       },
     },
+    server: {
+      // Bind the dev renderer to loopback: Electron is the only client it
+      // serves, and nothing on the LAN should be able to reach it.
+      host: "127.0.0.1",
+    },
     build: {
       rollupOptions: {
         input: resolve("src/renderer/index.html"),

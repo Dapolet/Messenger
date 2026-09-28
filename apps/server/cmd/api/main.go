@@ -108,7 +108,7 @@ func run() error {
 
 	authSvc := auth.New(db, rdb, cfg, metrics, usersSvc)
 
-	gateway := wsgateway.New(logger, rdb, db, metrics, authSvc, chatsSvc, msgSvc, presenceSvc, typingSvc, syncSvc, usersSvc)
+	gateway := wsgateway.New(logger, cfg, rdb, db, metrics, authSvc, chatsSvc, msgSvc, presenceSvc, typingSvc, syncSvc, usersSvc)
 	gateway.SetPush(pushSvc)
 	// Revocation runs the other way round: the chats service has to be able to
 	// reach the gateway so a removed member's sockets stop being entitled the

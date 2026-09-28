@@ -162,7 +162,7 @@ func boot(t *testing.T) *stack {
 	msgSvc := messages.New(db, metrics, filesSvc)
 	chatsSvc := chats.New(db, usersSvc, presenceSvc)
 
-	authSvc := auth.New(db, rdb, &config.Config{
+	testCfg := &config.Config{
 		AppEnv:          "test",
 		JWTSecret:       []byte(jwtSecret),
 		OTPHMACSecret:   []byte(otpSecret),
@@ -175,10 +175,16 @@ func boot(t *testing.T) *stack {
 		// declared -- otherwise every client in the suite shares one address and
 		// the per-IP OTP ceilings (10 per 10m) start failing unrelated tests.
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
-	}, metrics, usersSvc)
+		// The whole suite shares one Redis and one simulated client address, so
+		// the websocket handshake ceiling must not collide with the tests.
+		// Keeping it far above any realistic test load is what lets the suite
+		// assert the subprotocol/rate-limit plumbing without fighting it.
+		WSHandshakeLimit: 100000,
+	}
+	authSvc := auth.New(db, rdb, testCfg, metrics, usersSvc)
 
 	logger := slog.Default()
-	gateway := wsgateway.New(logger, rdb, db, metrics, authSvc, chatsSvc, msgSvc, presenceSvc, typingSvc, syncSvc, usersSvc)
+	gateway := wsgateway.New(logger, testCfg, rdb, db, metrics, authSvc, chatsSvc, msgSvc, presenceSvc, typingSvc, syncSvc, usersSvc)
 	// Same wiring as cmd/api: revocation has to reach the gateway for a removed
 	// member to stop being entitled the moment their access ends, rather than at
 	// the gateway's next membership sweep.
@@ -480,9 +486,13 @@ type closeInfo struct {
 func (s *stack) dial(t *testing.T, token string) *wsClient {
 	t.Helper()
 	addr := strings.TrimPrefix(s.srv.URL, "http")
-	u := "ws://" + strings.TrimPrefix(addr, "://") + "/v1/ws?token=" + url.QueryEscape(token)
+	u := "ws://" + strings.TrimPrefix(addr, "://") + "/v1/ws"
 	conn, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{
-		HTTPHeader: http.Header{"X-Forwarded-For": []string{clientAddr}},
+		// The token travels as the Sec-WebSocket-Protocol subprotocol, never in
+		// the URL: the query string used to carry it and any proxy on the path
+		// kept it in its access logs. Must match wsgateway.wsPrefix.
+		Subprotocols: []string{"bloom.auth." + token},
+		HTTPHeader:   http.Header{"X-Forwarded-For": []string{clientAddr}},
 	})
 	if err != nil {
 		t.Fatalf("ws dial: %v", err)

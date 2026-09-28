@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"strconv"
@@ -44,8 +45,17 @@ type Config struct {
 	OTPHMACSecret   []byte
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
+	// RefreshReuseWindow is how long a refresh-token verifier displaced by
+	// rotation stays spendable, so two tabs sharing one device's session row do
+	// not sign each other out when they race a refresh. Larger windows are more
+	// forgiving to concurrency and lengthen a stolen token's exposure.
+	RefreshReuseWindow time.Duration
 	SMTP            SMTP
 	OTPDevPrint     bool
+	// CORSOrigins is the exact list of approved browser origins. Empty is
+	// fail-safe in production (Load rejects it) and permissive in development
+	// so a bare `go run ./cmd/api` against the compose stack "just works".
+	CORSOrigins []string
 	// MaxImageBytes / upload limits arrive with media in Phase 2.
 	MaxUploadBytes int64
 	S3             S3
@@ -62,7 +72,23 @@ type Config struct {
 	// header is not a cosmetic problem -- it lets a caller mint unlimited
 	// identities and walk past the OTP ceilings.
 	TrustedProxies []netip.Prefix
+
+	// WSHandshakeLimit is the max websocket upgrade attempts per minute per
+	// client address. It throttles token-guessing and connection churn on the
+	// realtime endpoint without touching the REST budget. Generous by default
+	// because many users legitimately share one NAT address (a school or office
+	// behind a single egress IP), and the reconnection backoff tops out around
+	// 60 attempts a minute even in a flapping loop.
+	WSHandshakeLimit int
 }
+
+// Dev defaults. Named constants so Load() and validateProduction() share one
+// truth for "did the operator leave the placeholder".
+const (
+	devJWTSecret   = "dev-only-secret-change-me-0123456789abcdef"
+	devOTPSecret   = "dev-only-otp-secret-0123456789abcdef"
+	devDatabaseURL = "postgres://bloom:bloom@localhost:5432/bloom?sslmode=disable"
+)
 
 func Load() (*Config, error) {
 	var l loader
@@ -71,15 +97,18 @@ func Load() (*Config, error) {
 		HTTPAddr:        getenv("BLOOM_HTTP_ADDR", ":8080"),
 		PublicURL:       getenv("BLOOM_PUBLIC_URL", "http://localhost:8080"),
 		LogLevel:        parseLogLevel(getenv("BLOOM_LOG_LEVEL", "info")),
-		DatabaseURL:     getenv("BLOOM_DATABASE_URL", "postgres://bloom:bloom@localhost:5432/bloom?sslmode=disable"),
+		DatabaseURL:     getenv("BLOOM_DATABASE_URL", devDatabaseURL),
 		RedisURL:        getenv("BLOOM_REDIS_URL", "redis://localhost:6379/0"),
-		JWTSecret:       []byte(getenv("BLOOM_JWT_SECRET", "dev-only-secret-change-me-0123456789abcdef")),
-		OTPHMACSecret:   []byte(getenv("BLOOM_OTP_HMAC_SECRET", "dev-only-otp-secret-0123456789abcdef")),
+		JWTSecret:       []byte(getenv("BLOOM_JWT_SECRET", devJWTSecret)),
+		OTPHMACSecret:   []byte(getenv("BLOOM_OTP_HMAC_SECRET", devOTPSecret)),
 		AccessTokenTTL:  l.duration("BLOOM_ACCESS_TOKEN_TTL", 15*time.Minute),
 		RefreshTokenTTL: l.duration("BLOOM_REFRESH_TOKEN_TTL", 365*24*time.Hour),
+		RefreshReuseWindow: l.duration("BLOOM_REFRESH_TOKEN_REUSE_WINDOW", 30*time.Second),
 		OTPDevPrint:     l.boolean("BLOOM_OTP_DEV_PRINT", true),
+		CORSOrigins:     l.list("BLOOM_CORS_ORIGINS"),
 		MaxUploadBytes:  l.int64Val("BLOOM_MAX_UPLOAD_BYTES", 25<<20), // 25 MiB
 		TrustedProxies:  l.proxies("BLOOM_TRUSTED_PROXIES"),
+		WSHandshakeLimit: l.intVal("BLOOM_WS_HANDSHAKE_LIMIT", 300),
 		S3: S3{
 			Endpoint:  getenv("BLOOM_S3_ENDPOINT", "localhost:9000"),
 			AccessKey: getenv("BLOOM_S3_ACCESS_KEY", "minioadmin"),
@@ -105,6 +134,7 @@ func Load() (*Config, error) {
 	if len(c.OTPHMACSecret) < 16 {
 		l.errs = append(l.errs, fmt.Errorf("BLOOM_OTP_HMAC_SECRET must be at least 16 bytes"))
 	}
+	c.validateProduction(&l)
 	if len(l.errs) > 0 {
 		// Report every problem at once: an operator fixing a misconfigured
 		// deployment should not have to restart once per typo.
@@ -113,12 +143,48 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
+// validateProduction turns BLOOM_APP_ENV=production into a fail-closed boot:
+// the server refuses to start with any dev default that would hand an attacker
+// the keys to the account store. The defaults are convenient for `go run`, so
+// they must be unusable exactly when the switch to production is declared.
+func (c *Config) validateProduction(l *loader) {
+	if c.AppEnv != "production" {
+		return
+	}
+	if string(c.JWTSecret) == devJWTSecret {
+		l.fail("BLOOM_JWT_SECRET must not be the default development value in production")
+	}
+	if string(c.OTPHMACSecret) == devOTPSecret {
+		l.fail("BLOOM_OTP_HMAC_SECRET must not be the default development value in production")
+	}
+	if c.DatabaseURL == devDatabaseURL || strings.Contains(c.DatabaseURL, "bloom:bloom@") {
+		l.fail("BLOOM_DATABASE_URL must not use the default development credentials in production")
+	}
+	if c.S3.AccessKey == "minioadmin" && c.S3.SecretKey == "minioadmin" {
+		l.fail("BLOOM_S3_ACCESS_KEY / BLOOM_S3_SECRET_KEY must not be the default development credentials in production")
+	}
+	if c.OTPDevPrint {
+		// Phone codes were never a problem here -- email codes are. Dev print
+		// puts codes on the log stream, and in production that is an account
+		// takeover for anyone who can read logs.
+		l.fail("BLOOM_OTP_DEV_PRINT must be false in production")
+	}
+	if len(c.CORSOrigins) == 0 {
+		// A production boot must name its browser origins explicitly; without
+		// the allowlist the server either reflects any origin or refuses
+		// everything, and neither is a safe default for a credentials-bearing
+		// session cookie.
+		l.fail("BLOOM_CORS_ORIGINS must list the exact client origins in production")
+	}
+}
+
 // AfterInit logs the effective non-secret settings for debugging.
 // It is called once from cmd/api at boot, before the server starts listening.
 func (c *Config) AfterInit() {
 	slog.Info("bloom server config",
 		"env", c.AppEnv, "http_addr", c.HTTPAddr,
 		"access_ttl", c.AccessTokenTTL, "refresh_ttl", c.RefreshTokenTTL,
+		"refresh_reuse_window", c.RefreshReuseWindow,
 		"smtp_enabled", c.SMTP.Enable && c.SMTP.Host != "",
 		"otp_dev_print", c.OTPDevPrint,
 		"s3_endpoint", c.S3.Endpoint, "s3_bucket", c.S3.Bucket,
@@ -216,6 +282,20 @@ func (l *loader) duration(key string, def time.Duration) time.Duration {
 	return d
 }
 
+func (l *loader) list(key string) []string {
+	v := os.Getenv(key)
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	var out []string
+	for _, field := range strings.Split(v, ",") {
+		if field = strings.TrimSpace(field); field != "" {
+			out = append(out, field)
+		}
+	}
+	return out
+}
+
 // proxies parses BLOOM_TRUSTED_PROXIES, a comma-separated list of bare IPs and
 // CIDR blocks.
 func (l *loader) proxies(key string) []netip.Prefix {
@@ -259,6 +339,31 @@ func (c *Config) TrustsProxy(addr netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// ClientIP resolves the effective client address: the socket peer, or the
+// leftmost X-Forwarded-For entry when the immediate peer is a configured
+// trusted proxy. It is the single definition of "who sent this request" shared
+// by the HTTP realIP middleware and the websocket handshake, so every per-IP
+// ceiling keys on the same identity and a spoofed header is never believed
+// from an untrusted hop.
+func (c *Config) ClientIP(remoteAddr, forwardedFor string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := host
+	if peer, perr := netip.ParseAddr(host); perr == nil && c.TrustsProxy(peer) {
+		if fwd := strings.TrimSpace(strings.Split(forwardedFor, ",")[0]); fwd != "" {
+			// The entry is a bare address; a proxy that rewrote it with a port
+			// or a non-address would otherwise become the rate-limit key, so
+			// keep the connection's address in that case.
+			if addr, aerr := netip.ParseAddr(fwd); aerr == nil {
+				ip = addr.String()
+			}
+		}
+	}
+	return ip
 }
 
 func parseLogLevel(v string) slog.Level {

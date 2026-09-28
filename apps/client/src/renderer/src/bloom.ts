@@ -35,6 +35,13 @@ import {
 // the typed event surface the UI store subscribes to. It does NOT own the
 // access token lifecycle or reconnection policy; RealtimeConnection does.
 
+// The access token rides in the Sec-WebSocket-Protocol subprotocol, never the
+// URL. The old ?token= query string was recorded verbatim by every reverse
+// proxy and access-log collector on the path; the subprotocol is negotiated on
+// the upgrade and does not land in the request line or the log fields most
+// formats emit. Must match wsgateway.wsPrefix on the server.
+export const WS_AUTH_SUBPROTOCOL = "bloom.auth."
+
 export interface AckEvent {
   requestId: string
   clientMessageId: string
@@ -125,7 +132,7 @@ export class BloomSocket {
   }
 
   connect(): void {
-    const ws = new WebSocket(`${this.wsURL}?token=${encodeURIComponent(this.accessToken)}`)
+    const ws = new WebSocket(this.wsURL, [WS_AUTH_SUBPROTOCOL + this.accessToken])
     ws.binaryType = "arraybuffer"
     this.ws = ws
 

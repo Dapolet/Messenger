@@ -28,42 +28,54 @@ export class ApiError extends Error {
 
 // ---- token lifecycle ------------------------------------------------------
 
+// Web mode (no preload bridge) keeps the long-lived refresh token only in the
+// server's HttpOnly cookie: it is never visible to JS, so the JS-visible
+// localStorage is not used for it. The desktop build keeps it in the OS
+// keychain through the preload bridge and therefore never sends the cookie.
+const cookieMode = bridge === undefined
+
 let accessToken: string | null = null
 
 function readStoredRefresh(): string | null {
-  // Both branches are guarded for the same reason: this runs at module scope, so
-  // a throw happens during `import("./api")` and the renderer fails to load
-  // rather than falling back to "no session". The localStorage read was already
-  // in a try/catch; the bridge read was not, which left the safer-looking
-  // desktop path as the one that takes the whole window down.
+  // Runs at module scope, so a throw here must not take the renderer down (the
+  // keychain can be unavailable). Web mode has no JS-visible refresh token.
   try {
-    if (bridge) return bridge.getRefreshToken()
-    return localStorage.getItem("bloom.refresh")
+    return bridge?.getRefreshToken() ?? null
   } catch {
     return null
   }
 }
 
-let refreshToken: string | null = readStoredRefresh()
+let refreshToken: string | null = bridge ? readStoredRefresh() : null
 
-function persistRefresh(token: string | null): void {
-  if (bridge) {
-    if (token) bridge.setRefreshToken(token)
-    else bridge.clearRefreshToken()
-    return
-  }
+// A pre-cookie-rotation install may have left the refresh token in localStorage
+// for an XSS to read. This is the one chance to clear it without a session.
+if (!bridge) {
   try {
-    if (token) localStorage.setItem("bloom.refresh", token)
-    else localStorage.removeItem("bloom.refresh")
+    if (localStorage.getItem("bloom.refresh")) localStorage.removeItem("bloom.refresh")
   } catch {
     /* storage unavailable */
   }
 }
 
+function persistRefresh(token: string | null): void {
+  if (bridge) {
+    if (token) bridge.setRefreshToken(token)
+    else bridge.clearRefreshToken()
+  }
+  // Web mode persists nothing: the cookie the server set on this response is the
+  // whole story, and there is no durable JS-visible state to update.
+}
+
 function setTokens(res: AuthResponse): void {
   accessToken = res.access_token
-  refreshToken = res.refresh_token
-  persistRefresh(res.refresh_token)
+  // Web mode keeps refreshToken at null on purpose: "is there a session?" is a
+  // server question in cookie mode, answered by trying the refresh rather than
+  // by checking local state. Only the keychain path stores the value.
+  if (bridge) {
+    refreshToken = res.refresh_token
+    persistRefresh(res.refresh_token)
+  }
 }
 
 export function hasRefreshToken(): boolean {
@@ -129,6 +141,10 @@ async function request<T>(
     headers,
     body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
     signal,
+    // Web mode sends and stores the refresh cookie, so cross-origin requests
+    // must carry credentials; the desktop build keeps the token in the keychain
+    // and has no cookie to attach.
+    credentials: cookieMode ? "include" : "same-origin",
   })
   if (res.status === 401 && init?.auth && !retried) {
     const ok = await tryRefresh()
@@ -151,11 +167,17 @@ async function request<T>(
 }
 
 async function tryRefresh(): Promise<boolean> {
-  if (!refreshToken) return false
+  // Web mode has no local refresh token to guard on: the credential is the
+  // cookie, so the request either returns a fresh pair or 401s. Only the
+  // keychain path can short-circuit a run without a token.
+  if (bridge && !refreshToken) return false
   try {
     const res = await request<AuthResponse>("/v1/auth/refresh", {
       method: "POST",
-      body: { refresh_token: refreshToken, device: deviceInfo() },
+      body: bridge
+        ? { refresh_token: refreshToken, device: deviceInfo() }
+        : // Cookie mode: the refresh token goes in the cookie, not the body.
+          { device: deviceInfo() },
     })
     setTokens(res)
     return true
@@ -191,7 +213,9 @@ export async function verifyCode(
 
 /** Attempts a session restore from the persisted refresh token. */
 export async function restoreSession(): Promise<User | null> {
-  if (!refreshToken) return null
+  // Web mode cannot see whether the cookie exists, so a signed-out boot costs
+  // one 401 round-trip; the keychain path knows locally and skips the call.
+  if (bridge && !refreshToken) return null
   const ok = await tryRefresh()
   if (!ok) {
     clearTokens()
@@ -230,6 +254,9 @@ export function logoutSession(): void {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
       signal,
+      // Web mode: the response's Set-Cookie clearing bloom_refresh must be
+      // accepted even though the access token was already dropped.
+      credentials: cookieMode ? "include" : "same-origin",
     })
 
   const timeout = (): AbortSignal | undefined =>
@@ -653,7 +680,7 @@ export type PushSubscriptionJson = {
 
 /** The VAPID application server key; `enabled:false` when push is not configured. */
 export async function pushKey(): Promise<PushKeyResponse> {
-  return request<PushKeyResponse>("/v1/push/key")
+  return request<PushKeyResponse>("/v1/push/key", { auth: true })
 }
 
 export async function pushSubscribe(sub: PushSubscriptionJson): Promise<void> {

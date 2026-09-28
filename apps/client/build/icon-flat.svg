@@ -1,10 +1,14 @@
 <svg viewBox="0 0 500 500" xmlns="http://www.w3.org/2000/svg">
   <!-- Packaged-app-icon source for Windows and Linux (build/icon.ico / icon.png).
-       Windows Explorer and Linux menus draw the file as-is on a square tile, so
-       this variant is full-bleed (corners squared, no stale transparency) and
-       carries no glass arc or white rim strokes — those read as a bordered
-       square on platforms that apply no gloss themselves. The macOS build uses
-       icon.svg instead, which keeps the sheen for its own masked corner. -->
+       Shares geometry with icon.svg and differs only in gloss: no glass arc and
+       no white rim strokes, which on a small desktop tile read as a border drawn
+       around the artwork rather than as light catching an edge.
+
+       The squircle is drawn in the artwork (rx=115) and must stay. Windows
+       Explorer, the shell, and Linux menus all draw the file as-is, so a
+       full-bleed square source renders as a hard-cornered tile on all three.
+       Transparent corners outside the clip are the intended result, not a
+       regression to guard against. -->
   <defs>
     <!-- Background Gradients & Filters -->
     <radialGradient id="bgGrad" cx="50%" cy="40%" r="70%">
@@ -47,17 +51,16 @@
     <!-- Custom Petal Shape -->
     <path id="petal" d="M0,0 C6,-2 12,4 10,10 C8,16 2,20 0,22 C-2,20 -8,16 -10,10 C-12,4 -6,-2 0,0 Z"/>
 
-    <!-- Clip (no-op after squaring; kept for structure) -->
+    <!-- Squircle Shape -->
     <clipPath id="squircleClip">
-      <rect width="500" height="500"/>
+      <rect width="500" height="500" rx="115" ry="115"/>
     </clipPath>
   </defs>
 
-  <!-- App Icon Background (full-bleed, corers square on purpose) -->
-  <rect width="500" height="500" fill="url(#bgGrad)" filter="url(#appShadow)"/>
-  
-  <!-- Content clipped (no-op clip, kept for structure) -->
   <g clip-path="url(#squircleClip)">
+
+    <!-- App Icon Background -->
+    <rect width="500" height="500" rx="115" ry="115" fill="url(#bgGrad)" filter="url(#appShadow)"/>
     
     <!-- Ambient Glow behind the tree -->
     <circle cx="250" cy="250" r="180" fill="#ff8296" opacity="0.06" filter="blur(30px)"/>

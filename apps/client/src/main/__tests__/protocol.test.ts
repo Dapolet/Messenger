@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
@@ -234,8 +234,9 @@ describe("registerAppProtocol", () => {
     //
     // The security property that matters is therefore "never returns the
     // bytes", not "returns 403". The resolveFile guard stays as a second line
-    // of defence (see the sibling-prefix case), but the 403 branch below is
-    // only reachable through a malformed escape.
+    // of defence (see the sibling-prefix case), and the 403 branch is reached
+    // through a malformed escape or a symlink planted at an outside file (see
+    // below).
     for (const attempt of [
       "/../secrets/id_rsa",
       "/%2e%2e/secrets/id_rsa",
@@ -281,6 +282,41 @@ describe("registerAppProtocol", () => {
     const res = await request("/assets/nope.js")
     expect(res.status).toBe(404)
     expect(await res.text()).toBe("not found")
+  })
+
+  it("refuses a symlink inside the bundle that points outside it", async () => {
+    // The lexical guard cannot see a symlink; whatever `assets/leak` links to,
+    // the serve path has to refuse it. This closes the case where an extracted
+    // asset or an attacker-placed link escapes the renderer root.
+    await symlink(join(outside, "id_rsa"), join(root, "assets", "leak"))
+    const res = await request("/assets/leak")
+    expect(res.status).toBe(403)
+    expect(await res.text()).toBe("forbidden")
+  })
+
+  it("answers a broken symlink as not found, without leaking where it pointed", async () => {
+    await symlink(join(outside, "gone"), join(root, "assets", "dangling"))
+    const res = await request("/assets/dangling")
+    expect(res.status).toBe(404)
+    const body = await res.text()
+    expect(body).not.toContain("gone")
+    expect(body).not.toContain(outside)
+  })
+
+  it("still serves a symlink that stays inside the root", async () => {
+    // A legitimate alias in the bundle remains readable; containment is about
+    // the resolved target, not about forbidding links altogether.
+    await symlink(join(root, "index.html"), join(root, "assets", "alias.html"))
+    const res = await request("/assets/alias.html")
+    expect(res.status).toBe(200)
+    expect(await res.text()).toContain("Bloom")
+  })
+
+  it("labels every response nosniff, so a sniffing browser cannot reinterpret it", async () => {
+    const res = await request("/assets/app.js")
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff")
+    const html = await request("/")
+    expect(html.headers.get("x-content-type-options")).toBe("nosniff")
   })
 
   it("never leaks a path outside the root in a response body", async () => {

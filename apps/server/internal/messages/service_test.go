@@ -112,6 +112,47 @@ func TestMarshalContentTextEntities(t *testing.T) {
 	}
 }
 
+func TestMarshalContentURLEntitySchemes(t *testing.T) {
+	// A URL entity renders as an anchor in the client, so only http(s) spans
+	// may be stored (see safeURLEntity). Every other scheme — and a span that
+	// does not parse as an absolute URL at all — must be refused so a message
+	// can never carry a clickable script or file.
+	urlEntity := func(url, text string) *rpc.MessageContent {
+		offset := strings.Index(text, url)
+		return textWithEntities(text, []*rpc.TextEntity{ent(rpc.EntityType_ENTITY_TYPE_URL, uint32(offset), uint32(len(url)))})
+	}
+
+	for _, url := range []string{
+		"https://bloom.dev/x?q=1",
+		"https://example.com/a%20b",
+		"http://192.168.0.2:9000/obj",
+		"HTTP://EXAMPLE.com/Uppercase",
+	} {
+		if _, _, err := marshalContent(urlEntity(url, "see "+url+" now")); err != nil {
+			t.Errorf("url %q: err = %v, want accepted", url, err)
+		}
+	}
+
+	for _, url := range []string{
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"file:///etc/hosts",
+		"ftp://example.com/file",
+		"about:blank",
+		"example.com/no-scheme",
+	} {
+		if _, _, err := marshalContent(urlEntity(url, "go "+url)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("url %q: err = %v, want ErrInvalid", url, err)
+		}
+	}
+
+	// A whole-text entity equal to a plain http(s) URL with no surrounding
+	// prose is the common compose shape and stays accepted.
+	if _, _, err := marshalContent(urlEntity("https://bloom.dev", "https://bloom.dev")); err != nil {
+		t.Errorf("bare url: err = %v, want accepted", err)
+	}
+}
+
 func TestMarshalContentText(t *testing.T) {
 	if _, _, err := marshalContent(nil); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("nil content: err = %v, want ErrInvalid", err)

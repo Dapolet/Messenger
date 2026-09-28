@@ -1,11 +1,15 @@
 <svg viewBox="0 0 500 500" xmlns="http://www.w3.org/2000/svg">
-  <!-- Packaged-app-icon source for macOS (build/icon.icns). The round-trip:
-       the in-app logo (public/sakura-tree.svg) ships pre-rounded (rx=115) and
-       with a baked glass sheen, which is right for a logo on a page but wrong
-       for a platform icon. macOS applies its own squircle mask, so the artwork
-       must be full-bleed (corners squared here) or the icon reads too round;
-       the glass arc is kept because Big Sur+ applies no system gloss, and a
-       drawable sheen is what makes the tile look finished. -->
+  <!-- Packaged-app-icon source for macOS (build/icon.icns). Shares geometry with
+       the in-app logo (public/sakura-tree.svg) and differs only in gloss: the
+       glass arc and rim strokes are kept here because Big Sur+ applies no system
+       gloss, and a drawable sheen is what makes the tile look finished.
+
+       The squircle is drawn in the artwork (rx=115) and must stay. macOS draws
+       .icns entries verbatim: it ships the squircle as a design guideline, not a
+       mask, so a full-bleed square source renders as a hard-cornered tile. The
+       drop shadow on the background is clipped to the squircle with everything
+       else, which turns it into an inner vignette rather than a halo bleeding
+       into the transparent corners. -->
   <defs>
     <!-- Background Gradients & Filters -->
     <radialGradient id="bgGrad" cx="50%" cy="40%" r="70%">
@@ -54,17 +58,16 @@
     <!-- Custom Petal Shape -->
     <path id="petal" d="M0,0 C6,-2 12,4 10,10 C8,16 2,20 0,22 C-2,20 -8,16 -10,10 C-12,4 -6,-2 0,0 Z"/>
 
-    <!-- Squircle Shape (squared: macOS supplies the real mask) -->
+    <!-- Squircle Shape -->
     <clipPath id="squircleClip">
-      <rect width="500" height="500"/>
+      <rect width="500" height="500" rx="115" ry="115"/>
     </clipPath>
   </defs>
 
-  <!-- App Icon Background (no pre-rounded corners) -->
-  <rect width="500" height="500" fill="url(#bgGrad)" filter="url(#appShadow)"/>
-  
-  <!-- Content clipped (no-op clip, kept for structure) -->
   <g clip-path="url(#squircleClip)">
+
+    <!-- App Icon Background -->
+    <rect width="500" height="500" rx="115" ry="115" fill="url(#bgGrad)" filter="url(#appShadow)"/>
     
     <!-- Ambient Glow behind the tree -->
     <circle cx="250" cy="250" r="180" fill="#ff8296" opacity="0.06" filter="blur(30px)"/>
@@ -219,11 +222,11 @@
     <ellipse cx="250" cy="-20" rx="320" ry="150" fill="url(#glassArc)"/>
     
     <!-- Subtle Inner Rim Light -->
-    <rect width="500" height="500" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+    <rect width="500" height="500" rx="115" ry="115" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
     
   </g>
   
   <!-- Outer Edge Stroke -->
-  <rect width="500" height="500" fill="none" stroke="#ffffff" stroke-opacity="0.05" stroke-width="1"/>
+  <rect width="500" height="500" rx="115" ry="115" fill="none" stroke="#ffffff" stroke-opacity="0.05" stroke-width="1"/>
   
 </svg>

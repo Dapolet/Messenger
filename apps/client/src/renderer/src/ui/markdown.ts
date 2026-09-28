@@ -91,6 +91,22 @@ export function parseMarkdown(raw: string, resolveMention?: (username: string) =
   }))
 }
 
+/**
+ * True when a URL-entity span may become a clickable link href. Only http(s)
+ * qualifies. This is the display side of the server's safeURLEntity gate
+ * (internal/messages/service.go): entities stored before that rule, or crafted
+ * by a compromised server, must still render as inert text rather than an
+ * anchor whose href can carry a javascript:/data: payload.
+ */
+export function isSafeLinkHref(url: string): boolean {
+  try {
+    const u = new URL(url)
+    return u.protocol === "http:" || u.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
 function entityKind(type: EntityType): TextSegmentKind {
   switch (type) {
     case EntityType.BOLD:

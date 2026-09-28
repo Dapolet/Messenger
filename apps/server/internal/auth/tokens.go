@@ -109,14 +109,17 @@ func (s *AuthService) signAccessToken(userID, sessionID string) (string, time.Ti
 	return ss, exp, err
 }
 
-// ParseAccessToken validates a bearer token and returns its claims.
+// ParseAccessToken validates a bearer token and returns its claims. The keys
+// are constrained: issuer must be "bloom" (nothing else may sign for this API)
+// and the algorithm must be exactly HS256, never "none" or a family that lets
+// a mixed-key confusion attack through.
 func (s *AuthService) ParseAccessToken(tokenStr string) (*AccessClaims, error) {
 	tok, err := jwt.ParseWithClaims(tokenStr, &AccessClaims{}, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, errors.New("auth: unexpected signing method")
 		}
 		return []byte(s.cfg.JWTSecret), nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer("bloom"))
 	if err != nil {
 		return nil, err
 	}

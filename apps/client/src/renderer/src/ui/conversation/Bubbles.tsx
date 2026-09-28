@@ -18,7 +18,7 @@ import { MediaKind } from "@bloom/shared"
 import type { ViewMessage, PlaybackTrack } from "../../stores"
 import { playback, playbackStore, useStore } from "../../stores"
 import type { TextEntityInput } from "../../bloom"
-import { segmentize, type TextSegment } from "../markdown"
+import { isSafeLinkHref, segmentize, type TextSegment } from "../markdown"
 import {
   displayName,
   fmtBytes,
@@ -661,7 +661,7 @@ function RichText({
 function EntitySpan({ segment, mine }: { segment: TextSegment; mine: boolean }) {
   const { t } = useTranslation()
   const kind = segment.kind
-  const interactive = kind === "url"
+  const interactive = kind === "url" && isSafeLinkHref(segment.text)
   const Wrapper = interactive ? "a" : "span"
   const href = interactive ? segment.text : undefined
   return (

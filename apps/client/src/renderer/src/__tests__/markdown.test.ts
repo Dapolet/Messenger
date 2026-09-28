@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { EntityType } from "@bloom/shared"
-import { parseMarkdown, segmentize } from "../ui/markdown"
+import { isSafeLinkHref, parseMarkdown, segmentize } from "../ui/markdown"
 
 function sliceBytes(raw: string, start: number, length: number): string {
   const bytes = new TextEncoder().encode(raw)
@@ -60,5 +60,27 @@ describe("segmentize", () => {
   it("returns a single plain segment when entities are empty", () => {
     const segs = segmentize("hi there", [])
     expect(segs).toEqual([{ kind: "plain", text: "hi there" }])
+  })
+})
+
+describe("isSafeLinkHref", () => {
+  it("accepts http and https targets", () => {
+    expect(isSafeLinkHref("https://bloom.dev/x")).toBe(true)
+    expect(isSafeLinkHref("http://example.com/")).toBe(true)
+    // URL parser normalises the scheme case before the comparison.
+    expect(isSafeLinkHref("HTTPS://EXAMPLE.com")).toBe(true)
+  })
+
+  it("refuses schemes that must never become an href", () => {
+    expect(isSafeLinkHref("javascript:alert(1)")).toBe(false)
+    expect(isSafeLinkHref("data:text/html,<script>alert(1)</script>")).toBe(false)
+    expect(isSafeLinkHref("file:///etc/hosts")).toBe(false)
+    expect(isSafeLinkHref("ftp://example.com/f")).toBe(false)
+  })
+
+  it("refuses a scheme-less string and garbage", () => {
+    expect(isSafeLinkHref("example.com/no-scheme")).toBe(false)
+    expect(isSafeLinkHref("not a url")).toBe(false)
+    expect(isSafeLinkHref("")).toBe(false)
   })
 })

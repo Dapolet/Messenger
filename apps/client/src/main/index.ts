@@ -1,6 +1,7 @@
-import { app, BrowserWindow } from "electron"
+import { app, BrowserWindow, shell } from "electron"
 import { join, resolve } from "node:path"
 import { registerIpc } from "./ipc"
+import { isAllowedPageUrl, isOpenableExternal } from "./navigation"
 import { registerPermissions } from "./permissions"
 import { DEEP_LINK_SCHEMES, parseDeepLink } from "./deeplink"
 import { registerAppProtocol, registerAppSchemePrivileges } from "./protocol"
@@ -44,9 +45,34 @@ function createWindow(): void {
       preload: join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
       sandbox: true,
+      // Lock in Electron's secure defaults explicitly so a future default
+      // drift or a refactor that flips a flag cannot silently widen the
+      // boundary: no Node in the page, real origins only, no privileged
+      // https→http downgrade.
+      nodeIntegration: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
     },
     show: false,
   })
+
+  // Window-open and navigation lock. The renderer renders remote message
+  // content, so an outbound link is an untrusted request: it must not navigate
+  // the main window away from the app or spawn a child BrowserWindow (a child
+  // would share the session and this same preload surface). http(s) targets are
+  // the user clicking an external link, so those are handed to the OS browser;
+  // every other URL is refused outright. The renderer opens message links with
+  // target="_blank", which is exactly what setWindowOpenHandler mediates.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isOpenableExternal(url)) void shell.openExternal(url)
+    return { action: "deny" }
+  })
+  win.webContents.on("will-navigate", (event, url) => {
+    if (isAllowedPageUrl(url)) return
+    event.preventDefault()
+    if (isOpenableExternal(url)) void shell.openExternal(url)
+  })
+
   attachShortcuts(win)
   win.once("ready-to-show", () => win?.show())
   win.on("closed", () => {

@@ -164,6 +164,9 @@ func (h *Handlers) verifyCode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "verification failed")
 		return
 	}
+	// The web build keeps its long-lived token in this cookie instead of JS
+	// storage; the desktop build reads the same token from the response body.
+	setRefreshCookie(w, r, res.RefreshToken, h.deps.Config.RefreshTokenTTL)
 	writeJSON(w, http.StatusOK, authJSON(res))
 }
 
@@ -181,18 +184,77 @@ func (h *Handlers) refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	res, err := h.deps.Auth.Refresh(r.Context(), body.RefreshToken, h.ip(r),
+	// The cookie is the web build's transport for the refresh token; the body is
+	// the desktop build's (the keychain path, where the value must not live in a
+	// cookie). An empty body means cookie mode.
+	token := body.RefreshToken
+	if token == "" {
+		if c, err := r.Cookie(refreshCookieName); err == nil {
+			token = c.Value
+		}
+	}
+	res, err := h.deps.Auth.Refresh(r.Context(), token, h.ip(r),
 		auth.DeviceInfo{Name: body.Device.Name, Platform: body.Device.Platform,
 			UserAgent: body.Device.UserAgent, IP: h.ip(r), ID: body.Device.ID})
 	switch {
 	case errors.Is(err, auth.ErrInvalidToken), errors.Is(err, auth.ErrSessionRevoked):
+		// The presented token is gone; drop the cookie so a stale web build does
+		// not keep re-presenting it on every boot.
+		clearRefreshCookie(w, r)
 		writeError(w, http.StatusUnauthorized, "invalid session token")
 		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "refresh failed")
 		return
 	}
+	// The rotated token replaces the cookie, keeping web mode in step with the
+	// rotation the body path goes through.
+	setRefreshCookie(w, r, res.RefreshToken, h.deps.Config.RefreshTokenTTL)
 	writeJSON(w, http.StatusOK, authJSON(res))
+}
+
+// refreshCookieName is the HttpOnly refresh-token cookie that the web build
+// uses in place of JS-visible storage (localStorage is readable by any injected
+// script). The desktop build never reads it: its requests carry no credentials,
+// so the value is only ever returned in the response body for the keychain.
+// Several tabs on the same device share that device's single session row, so
+// the rotation races here are exactly the ones the shared localStorage scheme
+// already had -- cookie mode is no worse.
+const refreshCookieName = "bloom_refresh"
+
+func setRefreshCookie(w http.ResponseWriter, r *http.Request, token string, ttl time.Duration) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isSecureRequest(r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(ttl.Seconds()),
+	})
+	w.Header().Add("Vary", "Cookie")
+}
+
+func clearRefreshCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isSecureRequest(r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
+	w.Header().Add("Vary", "Cookie")
+}
+
+// isSecureRequest reports whether the response travels over TLS, either
+// directly or through a proxy that forwarded the scheme.
+func isSecureRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 func authJSON(res *auth.AuthResult) map[string]any {
@@ -240,6 +302,9 @@ func (h *Handlers) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.deps.Gateway.RevokeSession(r.Context(), sid)
+	// The web build's refresh cookie must not outlive the session it names, or
+	// the next boot would revive a session the user just revoked.
+	clearRefreshCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
