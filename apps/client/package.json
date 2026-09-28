@@ -1,6 +1,6 @@
 {
   "name": "@bloom/client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Bloom desktop messenger for macOS (Electron + electron-vite + Vite renderer)",
   "private": true,
   "type": "module",
