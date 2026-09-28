@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { createPortal } from "react-dom"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslation } from "react-i18next"
 import { create } from "@bufbuild/protobuf"
@@ -12,43 +11,47 @@ import {
   chatsStore,
   conversation,
   messagesStore,
+  playback,
   presenceStore,
   typingStore,
   useStore,
   ViewMessage,
   wallpaperStore,
   wallpaperStyle,
+  type PlaybackTrack,
 } from "../stores"
+import { useAvatarUrl } from "../hooks"
 import type { ChatItem } from "../stores"
 import { jump, jumpStore } from "../stores"
 import { Avatar } from "./Avatar"
+import { NowPlayingBar } from "./NowPlayingBar"
 import { MessageSearch } from "./MessageSearch"
 import { FallingEffect } from "./Effects"
 import { GroupInfoDialog } from "./GroupInfo"
 import { ChannelPostFooter } from "./ChannelPost"
+import { Dialog, IconButton, Menu, Popover } from "./primitives"
+import { PICKER_EMOJI, STICKERS } from "./conversation/pickerData"
+import { fmtDayLabel, fmtDuration } from "./conversation/format"
+import { buildRows } from "./conversation/rows"
+import { Bubble } from "./conversation/Bubbles"
+import { ContactShareModal, PhotoGallery, PollComposerModal } from "./conversation/Modals"
 import {
   displayName,
-  fmtBytes,
-  fmtClock,
   fmtLastSeen,
+  insertEmojiAtCursor,
   isSelf,
   msgExcerpt,
   msgMedia,
   msgText,
   pollOf,
-  QUICK_REACTIONS,
   recomputePoll,
   recomputeReactions,
   uuid,
-  insertEmojiAtCursor,
-  type PollOptionRow,
-  type PollSnapshot,
 } from "./helpers"
 import * as api from "../api"
 import * as cache from "../offline"
-import { parseMarkdown, segmentize, TextSegment } from "./markdown"
-import type { TextEntityInput } from "../bloom"
-import { capturePosterFrame, downloadAttachment, uploadAttachment, uploadRoundVideo, uploadStickerImage, uploadVoice } from "./media"
+import { parseMarkdown } from "./markdown"
+import { capturePosterFrame, uploadAttachment, uploadRoundVideo, uploadStickerImage, uploadVoice } from "./media"
 import {
   extensionForMime,
   isSendableVideo,
@@ -60,107 +63,6 @@ import {
   videoFileName,
 } from "./recording"
 import * as I from "./icons"
-import {
-  barCount,
-  cachedPeaks,
-  collapsePeaks,
-  WAVEFORM_TRACK_H,
-  waveformPeaks,
-  waveformTrackWidth,
-} from "./waveform"
-
-// Emoji offered by the picker, in the order they are shown: the everyday ones
-// first so the common cases are one tap from the top, then themed runs that a
-// user scrolls to deliberately.
-//
-// Two constraints shape the list. Every entry must be usable as a reaction, not
-// just as message text, because the same strings back the reaction bar. And
-// every entry must stay inside the server's 16-rune cap (maxEmojiLen in
-// internal/messages) — which rules out the long ZWJ sequences (family and
-// profession emoji) that are well past it and that platforms also render
-// inconsistently, so a reaction would either be refused or look unlike the
-// button that sent it.
-//
-// The grid is a fixed 8 columns in a scrolling box, so length costs a scroll and
-// not layout.
-const PICKER_EMOJI = [
-  // The first two rows are the ones a user reaches for constantly, and they are
-  // the only ones visible without scrolling — so they are ordered by how often
-  // they get sent rather than grouped by theme. Everything after them is a
-  // themed run to scroll to on purpose.
-  "😂", "😭", "😍", "🥰", "🥳", "😎", "😁", "🤣",
-  "😊", "😘", "😇", "🤩", "🤗", "😀", "🙂", "🤔",
-  // The rest of the faces and feelings.
-  "🤯", "🫠", "🫡", "🤫", "🤥", "🥲", "😌", "😴",
-  "😢", "😤", "😡", "🤠", "😈", "💀", "🤡", "👻",
-  // Gestures and people.
-  "👍", "👎", "👌", "✌️", "🤞", "🤟", "🤘", "👊",
-  "✊", "🤛", "🤜", "👏", "🙌", "👐", "🤲", "🙏",
-  "💪", "👋", "🤝", "🫶", "👀", "🧠", "👶", "🧑‍💻",
-  // Hearts and symbols of affection.
-  "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍",
-  "🤎", "💔", "❣️", "💕", "💞", "💓", "💗", "💖",
-  // Hands and approval.
-  "✅", "❌", "❗", "❓", "⚠️", "🚫", "🔞", "♻️",
-  // Celebration and emphasis. 👏 is the applause gesture and appears once, with
-  // the other gestures above.
-  "🎉", "🎊", "🔥", "✨", "💯", "⭐", "🌟", "💫",
-  "🎈", "🎁", "🏆", "🥇", "🎯", "🎵", "🎶", "💃",
-  // Nature and weather.
-  "🌈", "☀️", "🌤️", "⛅", "🌧️", "⛈️", "❄️", "☃️",
-  "🌊", "🍀", "🌸", "🌺", "🌻", "🌹", "🌷", "🌿",
-  "🍂", "🌙", "🌍", "🌎", "🌏", "🌞", "🪐", "☄️",
-  // Animals.
-  "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼",
-  "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐔",
-  "🐧", "🐦", "🦆", "🦉", "🦇", "🐺", "🐗", "🐴",
-  "🦄", "🐝", "🦋", "🐌", "🐞", "🐢", "🐙", "🦀",
-  "🐠", "🐟", "🐬", "🐳", "🦈", "🌵", "🌲", "🌴",
-  // Food and drink.
-  "🍏", "🍎", "🍐", "🍊", "🍋", "🍌", "🍉", "🍇",
-  "🍓", "🫐", "🍈", "🍒", "🍑", "🥭", "🍍", "🥥",
-  "🥝", "🍅", "🥑", "🥦", "🥕", "🌽", "🌶️", "🥔",
-  "🍞", "🥐", "🧀", "🍳", "🥓", "🍔", "🍟", "🍕",
-  "🌭", "🌮", "🌯", "🥗", "🍝", "🍜", "🍲", "🍣",
-  "🍰", "🎂", "🍪", "🍩", "🍫", "🍬", "☕", "🍵",
-  "🧋", "🥤", "🍺", "🍻", "🥂", "🍷", "🍸", "🧃",
-  // Activity and travel.
-  "⚽", "🏀", "🏈", "⚾", "🎾", "🏐", "🏉", "🎱",
-  "🏓", "🏸", "🥅", "⛳", "🏹", "🎣", "🥊", "🛹",
-  "🚴", "🏃", "🧗", "🏊", "🤸", "🧘", "🎿", "⛷️",
-  "🏂", "🏋️", "🚗", "🚕", "🚌", "🚎", "🏎️", "🚓",
-  "🚑", "🚒", "✈️", "🚀", "🛸", "🚁", "⛵", "🚢",
-  "🚂", "🗺️", "🏔️", "🏕️", "🏖️", "🏝️", "🗼", "🗽",
-  // Objects and work.
-  "⌚", "📱", "💻", "⌨️", "🖥️", "🖨️", "🖲️", "💾",
-  "💿", "📷", "📹", "🎥", "📞", "☎️", "📺", "📻",
-  "⏰", "⌛", "🔋", "🔌", "💡", "🔦", "📔", "📚",
-  "📝", "✏️", "📌", "📎", "✂️", "🔑", "🔒", "🔓",
-  "🛠️", "⚙️", "🧰", "🧲", "⚖️", "🔧", "🔨", "🧪",
-  "💊", "💉", "🩺", "🧬", "🔬", "🔭", "📡", "🕯️",
-]
-
-// Bundled client-side sticker artworks (simple PNGs; served via the upload
-// pipeline so they behave like any photo attachment). Emoji is the sticker the
-// artwork depicts.
-const STICKERS: { src: string; emoji: string }[] = [
-  { src: new URL("../assets/stickers/heart.png", import.meta.url).toString(), emoji: "❤️" },
-  { src: new URL("../assets/stickers/star.png", import.meta.url).toString(), emoji: "⭐" },
-  { src: new URL("../assets/stickers/bolt.png", import.meta.url).toString(), emoji: "⚡" },
-  { src: new URL("../assets/stickers/smile.png", import.meta.url).toString(), emoji: "😀" },
-]
-
-function fmtCoordinate(v: number): string {
-  return v.toFixed(6)
-}
-
-/** HH:MM:SS-friendly elapsed for voice bubbles. */
-function fmtDuration(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000))
-  const m = Math.floor(s / 60)
-  const r = s % 60
-  return `${m}:${r.toString().padStart(2, "0")}`
-}
 
 export function Conversation({
   chat,
@@ -200,11 +102,60 @@ export function Conversation({
   // keys is what keeps the composer and the reply box from drifting together.
   const canReply = myPermissions?.includes("can_comment") ?? false
   const peerName = isSaved ? t("chats.savedMessages") : (chat.title ?? displayName(peer))
+  // Only 1:1 chats carry a peer object, so the avatar is exclusive to them.
+  // Group and channel senders are referenced by id only (no per-sender lookup
+  // exists server-side), so those chats keep the avatar-less bubbles.
+  const peerAvatar = useAvatarUrl(peer?.avatarFileId)
+  const showPeerAvatar = Boolean(peer) && !isSaved
   const presence = peer ? presenceMap[peer.id] : undefined
   const peerTyping = peer ? typingMap[peer.id] === true : false
 
+  // The now-playing bar's playlist is the open chat's media messages (voice
+  // and round video) in list order, rebuilt as the loaded window changes.
+  // setPlaylist also stops a track whose chat is no longer the one open.
+  useEffect(() => {
+    const tracks: PlaybackTrack[] = []
+    for (const item of items) {
+      const voiceOrVideo = item.msg.content?.type
+      if (voiceOrVideo?.case === "voice") {
+        const voice = voiceOrVideo.value
+        if (!voice?.file?.id) continue
+        tracks.push({
+          key: `${chat.id}/${item.msg.id}`,
+          chatId: chat.id,
+          kind: "voice",
+          title: peerName,
+          fileId: voice.file.id,
+          durationMs: voice.durationMs,
+        })
+        continue
+      }
+      if (voiceOrVideo?.case === "video") {
+        const video = voiceOrVideo.value
+        if (!video?.file?.id) continue
+        tracks.push({
+          key: `${chat.id}/${item.msg.id}`,
+          chatId: chat.id,
+          kind: "video",
+          title: peerName,
+          fileId: video.file.id,
+          durationMs: video.durationMs,
+        })
+      }
+    }
+    playback.setPlaylist(tracks)
+  }, [items, chat.id, peerName])
+
+  // Leaving the conversation clears the bar: a clip from a closed chat must
+  // not keep playing invisibly while Settings or Contacts are open.
+  useEffect(() => () => playback.stop(), [])
+
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
+  // Mirrors stickRef for rendering: when the user scrolls up we surface a
+  // back-to-latest affordance above the composer, and it must be a state
+  // change to appear/disappear.
+  const [atLatest, setAtLatest] = useState(true)
   const itemEls = useRef(new Map<string, HTMLDivElement>())
   const fileRef = useRef<HTMLInputElement>(null)
   const mediaRef = useRef<HTMLInputElement>(null)
@@ -235,11 +186,27 @@ export function Conversation({
   draftRef.current = draft
   const [replyingTo, setReplyingTo] = useState<ViewMessage>()
   const [editing, setEditing] = useState<ViewMessage>()
+  // The composer grows up to a cap with its content instead of always sitting
+  // one line deep; the cap equals max-h-40 on the textarea so the two agree.
+  // Refitting on draft/edit/reply changes keeps the box honest when content is
+  // set programmatically (edit) or cleared (send/cancel), and on window resize
+  // because re-wrap changes scrollHeight.
+  const fitComposer = useCallback(() => {
+    const el = taRef.current
+    if (!el) return
+    el.style.height = "auto"
+    el.style.height = `${el.scrollHeight}px`
+  }, [])
+  useEffect(() => {
+    fitComposer()
+    const onResize = () => fitComposer()
+    window.addEventListener("resize", onResize)
+    return () => window.removeEventListener("resize", onResize)
+  }, [fitComposer, draft, editing, replyingTo])
   const [draftBeforeEdit, setDraftBeforeEdit] = useState("")
   const [fwdSource, setFwdSource] = useState<ViewMessage>()
   const [highlightId, setHighlightId] = useState<string>()
   // Rich-send popovers/composers.
-  const [attachOpen, setAttachOpen] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerTab, setPickerTab] = useState<"emoji" | "sticker">("emoji")
   const [contactShareOpen, setContactShareOpen] = useState(false)
@@ -371,11 +338,22 @@ export function Conversation({
     el.scrollTop = el.scrollHeight
   }, [items.length, loading])
 
+  // Explicit return to the latest message from the affordance. Routing through
+  // the virtualizer keeps the scroll extent exact; align "end" rests the last
+  // row at the container's bottom edge like a native jump.
+  function goLatest(): void {
+    stickRef.current = true
+    setAtLatest(true)
+    const last = rowsRef.current.length - 1
+    if (last >= 0) virtualizer.scrollToIndex(last, { align: "end" })
+  }
+
   function onScroll(): void {
     const el = scrollRef.current
     if (!el) return
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
     stickRef.current = nearBottom
+    setAtLatest(nearBottom)
     if (nearBottom) {
       const newest = items.reduce(
         (acc, i) => (i.msg.seq > acc ? i.msg.seq : acc),
@@ -762,7 +740,6 @@ export function Conversation({
   }
 
   function shareLocation(): void {
-    setAttachOpen(false)
     setLocationError(undefined)
     // Whichever action started most recently owns the banner, so starting a
     // location lookup clears a stale upload error and vice versa.
@@ -1138,7 +1115,7 @@ export function Conversation({
     getItemKey: (index) => {
       const row = rows[index]
       if (!row) return index
-      return row.type === "divider" ? "divider" : row.view.msg.id
+      return row.type === "msg" ? row.view.msg.id : row.type
     },
   })
   const virtualItems = virtualizer.getVirtualItems()
@@ -1170,7 +1147,7 @@ export function Conversation({
 
   return (
     <section
-      className="relative flex h-full min-w-0 flex-1 flex-col bg-bg"
+      className="animate-rise-in relative flex h-full min-w-0 flex-1 flex-col bg-bg"
       onDragOver={(e) => {
         if (e.dataTransfer?.types.includes("Files")) e.preventDefault()
       }}
@@ -1189,48 +1166,42 @@ export function Conversation({
     >
       {dragOver && (
         <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-bg/70 backdrop-blur-sm">
-          <p className="text-sm font-medium text-accent">{t("conv.dropToSend")}</p>
+          <p className="text-body font-medium text-accent">{t("conv.dropToSend")}</p>
         </div>
       )}
       <header className="flex items-center gap-3 border-b border-border px-4 py-3">
-        <button
-          onClick={onBack}
-          className="-ml-1 rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
-          aria-label={t("common.backToChats")}
-        >
+        <IconButton onClick={onBack} label={t("common.backToChats")} className="-ml-1">
           <I.BackIcon />
-        </button>
+        </IconButton>
         <button
           onClick={() => (isGroup ? openInfo() : peer && onOpenProfile(peer))}
-          className="flex min-w-0 items-center gap-3 rounded-lg p-1 text-left transition hover:bg-elevated/60"
+          className="flex min-w-0 items-center gap-3 rounded-lg p-1 text-left transition hover:bg-elevated/60 active:bg-elevated/60"
           disabled={!isGroup && !peer}
           aria-label={isGroup ? t("group.settings") : t("conv.viewProfile", { name: peerName })}
         >
           <Avatar name={peerName} online={presence?.online} size="sm" />
           <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-text">{peerName}</div>
-            <div className={`truncate text-xs ${peerTyping ? "text-teal" : "text-muted"}`}>
+            <div className="truncate text-body font-semibold text-text">{peerName}</div>
+            <div className={`truncate text-meta ${peerTyping ? "text-teal" : "text-muted"}`}>
               {headerPresence}
             </div>
           </div>
         </button>
-        <button
-          onClick={() => setSearchOpen(true)}
-          className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
-          aria-label={t("search.title")}
-        >
+        <IconButton onClick={() => setSearchOpen(true)} label={t("search.title")}>
           <I.SearchIcon />
-        </button>
+        </IconButton>
         {isGroup && (
-          <button
+          <IconButton
             onClick={() => openInfo()}
-            className="ml-auto rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
-            aria-label={t("group.settings")}
+            label={t("group.settings")}
+            className="ml-auto"
           >
             <I.GearIcon />
-          </button>
+          </IconButton>
         )}
       </header>
+
+      <NowPlayingBar />
 
       {searchOpen && (
         <MessageSearch
@@ -1263,30 +1234,122 @@ export function Conversation({
             <FallingEffect kind={wallpaperCss.effect} />
           </div>
         )}
+
+        {recording && recStream && recordMode === "video" && (
+          // While a round video is on the camera, the mic hole is nowhere near
+          // the framing people reach for, so the take moves out of the composer
+          // and onto the chat itself: the messages blur behind a big mirrored
+          // preview, and the take is either slipped into the chat with Send or
+          // discarded with Cancel — the same two outcomes the hold gesture can
+          // still produce. The shell is mouse-transparent so the captured
+          // pointer that is guiding the hold keeps sliding over it; only the
+          // two buttons take events.
+          <div
+            className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-6 overflow-hidden bg-bg/70 backdrop-blur-md"
+            role="dialog"
+            aria-label={t("conv.recording")}
+          >
+            <div className="relative aspect-square w-64 shrink-0 overflow-hidden rounded-full bg-black sm:w-80">
+              <video
+                ref={(el) => {
+                  recVideoElRef.current = el ?? undefined
+                  if (el) {
+                    el.srcObject = recStream
+                    void el.play().catch(() => {
+                      /* autoplay can be refused; the recorder is unaffected */
+                    })
+                  }
+                }}
+                className="h-full w-full scale-x-[-1] object-cover"
+                autoPlay
+                muted
+                playsInline
+              />
+              {/* A ring like the one on the sent disc: an inset box-shadow here
+                  would paint under the media, so it sits on a layer above. */}
+              <div
+                className="pointer-events-none absolute inset-0 rounded-full"
+                style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}
+              />
+            </div>
+            <div
+              className={`flex h-9 items-center justify-center gap-1.5 rounded-full px-4 text-meta font-medium text-white transition-colors ${
+                recordPhase === "cancel" ? "bg-danger" : "bg-accent"
+              }`}
+            >
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full bg-white ${recordPhase === "cancel" ? "" : "animate-pulse"}`}
+              />
+              <span className="shrink-0 tabular-nums">{fmtDuration(recordElapsed)}</span>
+              <span className="min-w-0 truncate">{t(recordPhase === "cancel" ? "conv.releaseToCancel" : "conv.recording")}</span>
+            </div>
+            <div className="flex items-center gap-5">
+              <IconButton
+                onClick={() => void finishRecording(false)}
+                size="lg"
+                label={t("common.cancel")}
+                className="rounded-full border border-border bg-panel text-text hover:bg-elevated active:brightness-95"
+              >
+                <I.CloseIcon className="h-5 w-5" />
+              </IconButton>
+              <IconButton
+                onClick={() => void finishRecording(true)}
+                size="lg"
+                label={t("common.send")}
+                className="rounded-full bg-accent text-accent-ink hover:brightness-110 active:brightness-95"
+              >
+                <I.SendIcon className="h-5 w-5" />
+              </IconButton>
+            </div>
+          </div>
+        )}
+
         <div className="relative z-10">
         {loading && items.length === 0 && (
-          <p className="py-8 text-center text-sm text-muted">{t("conv.loading")}</p>
+          <div className="flex items-center justify-center gap-2 py-8 text-meta text-muted">
+            <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
+            {t("conv.loading")}
+          </div>
         )}
-        {error && items.length === 0 && <p className="py-8 text-center text-sm text-danger">{error}</p>}
+        {error && items.length === 0 && (
+          <div className="py-8 text-center">
+            <p className="text-body text-danger">{error}</p>
+            <button
+              type="button"
+              onClick={() => void conversation.open(chat.id, user.id)}
+              className="mt-3 rounded-lg bg-elevated px-3 py-1.5 text-body text-text transition hover:bg-elevated active:brightness-95"
+            >
+              {t("conv.retry")}
+            </button>
+          </div>
+        )}
         {!loading && items.length === 0 && !error && (
-          <p className="py-8 text-center text-sm text-muted">{t("conv.empty")}</p>
+          <div className="py-8 text-center">
+            <p className="text-body text-muted">{t("conv.empty")}</p>
+            <p className="mt-1 text-meta text-muted">{t("conv.emptyHint")}</p>
+          </div>
         )}
-        {loadingOlder && <p className="py-2 text-center text-xs text-muted">{t("conv.loadingOlder")}</p>}
+        {loadingOlder && (
+          <div className="flex items-center justify-center gap-2 py-2 text-meta text-muted">
+            <span className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
+            {t("conv.loadingOlder")}
+          </div>
+        )}
 
         {pinned && !pinnedDeleted && (
           <button
             type="button"
             onClick={jumpToPinned}
-            className="mb-3 flex w-full items-center gap-2 rounded-xl border border-border bg-panel px-3 py-2 text-left transition hover:bg-elevated"
+            className="mb-3 flex w-full items-center gap-2 rounded-xl border border-border bg-panel px-3 py-2 text-left transition hover:bg-elevated active:brightness-95"
             data-pinned-banner
             aria-label={t("conv.jumpToMessage")}
           >
             <I.PinIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
             <div className="min-w-0 flex-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-accent">
+              <div className="text-micro font-semibold uppercase tracking-wider text-accent">
                 {t("conv.pinned")}
               </div>
-              <div className="truncate text-xs text-muted">
+              <div className="truncate text-meta text-muted">
                 {pinned.senderId === user.id ? t("common.you") : peerName}: {msgExcerpt(pinned)}
               </div>
             </div>
@@ -1298,25 +1361,45 @@ export function Conversation({
           {virtualItems.map((vi) => {
             const row = rows[vi.index]
             if (!row) return null
-            if (row.type === "divider") {
+            // Day rows and the unread marker are the same overline divider with
+            // a different label, so one <li> shell serves both. Keys are per
+            // index because a long chat can hold several of either.
+            if (row.type === "divider" || row.type === "day") {
+              const isDay = row.type === "day"
               return (
                 <li
-                  key="divider"
+                  key={`${isDay ? "day" : "unread"}-${vi.index}`}
                   data-index={vi.index}
                   ref={virtualizer.measureElement}
                   className="absolute left-0 top-0 w-full"
                   style={{ transform: `translateY(${vi.start}px)` }}
                 >
-                  <div data-unread-divider>
-                    <div className="my-2 flex items-center gap-3 text-[11px] font-semibold uppercase tracking-wider text-accent">
-                      <span className="h-px flex-1 bg-border" />
-                      {t("conv.newMessages")}
-                      <span className="h-px flex-1 bg-border" />
+                  {isDay ? (
+                    <div data-day-divider>
+                      <div className={`flex items-center gap-3 text-micro font-semibold uppercase tracking-wider my-3 text-muted`}>
+                        <span className="h-px flex-1 bg-border" />
+                        {fmtDayLabel(row.date)}
+                        <span className="h-px flex-1 bg-border" />
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div data-unread-divider>
+                      <div className="my-2 flex items-center gap-3 text-micro font-semibold uppercase tracking-wider text-accent">
+                        <span className="h-px flex-1 bg-border" />
+                        {t("conv.newMessages")}
+                        <span className="h-px flex-1 bg-border" />
+                      </div>
+                    </div>
+                  )}
                 </li>
               )
             }
+            // The previous visible row decides whether this bubble opens a new
+            // cluster. A divider row always starts one: a message after a day
+            // change or the unread marker is a fresh run even if the sender
+            // happened not to change.
+            const prev = vi.index > 0 ? rows[vi.index - 1] : undefined
+            const groupStart = prev?.type !== "msg" || prev.view.msg.senderId !== row.view.msg.senderId
             return (
               <li
                 key={row.view.msg.id}
@@ -1329,7 +1412,11 @@ export function Conversation({
                 <Bubble
                   view={row.view}
                   user={user}
+                  chatId={chat.id}
                   peerName={peerName}
+                  groupStart={groupStart}
+                  showPeerAvatar={showPeerAvatar}
+                  peerAvatar={peerAvatar}
                   items={items}
                   itemEls={itemEls}
                   pinned={pinned && !pinnedDeleted ? pinned : undefined}
@@ -1361,13 +1448,30 @@ export function Conversation({
             )
           })}
         </ul>
+        <div className="pointer-events-none sticky bottom-2 z-20 flex justify-end">
+          {!atLatest && (
+            <button
+              onClick={goLatest}
+              className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full border border-border bg-panel px-3 text-meta font-medium text-text shadow-sm transition hover:bg-elevated active:brightness-95"
+              aria-label={t("conv.backToLatest")}
+              title={t("conv.backToLatest")}
+            >
+              {Number(chat.unreadCount) > 0 && (
+                <span className="min-w-4 rounded-full bg-accent px-1 text-center text-micro font-semibold text-accent-ink">
+                  {Number(chat.unreadCount)}
+                </span>
+              )}
+              <I.ArrowDownIcon className="h-4 w-4" />
+            </button>
+          )}
+        </div>
         </div>
       </div>
 
       {canPost && (
       <footer className="border-t border-border px-4 py-3">
         {(uploading || uploadError || locating || locationError) && (
-          <div className="mb-2 flex items-center gap-2 rounded-xl bg-panel px-3 py-1.5 text-xs">
+          <div className="mb-2 flex items-center gap-2 rounded-xl bg-panel px-3 py-1.5 text-meta">
             {uploading ? (
               <>
                 <span className="shrink-0 animate-pulse">
@@ -1382,13 +1486,14 @@ export function Conversation({
                   />
                 </div>
                 {uploading.cancel && (
-                  <button
+                  <IconButton
                     onClick={uploading.cancel}
-                    className="shrink-0 rounded p-0.5 text-muted transition hover:bg-elevated hover:text-text"
-                    aria-label={t("conv.cancelUpload")}
+                    label={t("conv.cancelUpload")}
+                    size="sm"
+                    className="shrink-0"
                   >
                     <I.CloseIcon className="h-3.5 w-3.5" />
-                  </button>
+                  </IconButton>
                 )}
               </>
             ) : locationError ? (
@@ -1403,19 +1508,20 @@ export function Conversation({
           </div>
         )}
         {(replyingTo || editing) && (
-          <div className="mb-2 flex items-center gap-2 rounded-xl bg-panel px-3 py-2 text-xs">
+          <div className="mb-2 flex items-center gap-2 rounded-xl bg-panel px-3 py-2 text-meta">
             {editing ? (
               <>
                 <I.EditIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
                 <span className="shrink-0 font-medium">{t("conv.editing")}</span>
                 <span className="truncate text-muted">{msgExcerpt(editing.msg)}</span>
-                <button
+                <IconButton
                   onClick={cancelEdit}
-                  className="ml-auto shrink-0 rounded p-0.5 text-muted transition hover:bg-elevated hover:text-text"
-                  aria-label={t("conv.cancelEdit")}
+                  label={t("conv.cancelEdit")}
+                  size="sm"
+                  className="ml-auto"
                 >
                   <I.CloseIcon className="h-3.5 w-3.5" />
-                </button>
+                </IconButton>
               </>
             ) : replyingTo ? (
               <>
@@ -1426,13 +1532,14 @@ export function Conversation({
                   })}
                 </span>
                 <span className="truncate text-muted">· {msgExcerpt(replyingTo.msg)}</span>
-                <button
+                <IconButton
                   onClick={() => setReplyingTo(undefined)}
-                  className="ml-auto shrink-0 rounded p-0.5 text-muted transition hover:bg-elevated hover:text-text"
-                  aria-label={t("conv.cancelReply")}
+                  label={t("conv.cancelReply")}
+                  size="sm"
+                  className="ml-auto"
                 >
                   <I.CloseIcon className="h-3.5 w-3.5" />
-                </button>
+                </IconButton>
               </>
             ) : null}
           </div>
@@ -1451,110 +1558,94 @@ export function Conversation({
             className="hidden"
             onChange={(e) => void onFilePicked(e)}
           />
-          <div className="relative">
-            <button
-              onClick={() => setAttachOpen((o) => !o)}
-              disabled={!!uploading || locating}
-              className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
-              aria-label={t("conv.attach")}
-              aria-expanded={attachOpen}
-            >
-              <I.PaperclipIcon className="h-4.5 w-4.5" />
-            </button>
-            {attachOpen && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setAttachOpen(false)} />
-                <div className="absolute bottom-full left-0 z-40 mb-2 w-44 overflow-hidden rounded-xl border border-border bg-panel p-1 shadow-2xl">
-                  <button
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-text transition hover:bg-elevated"
-                    onClick={() => {
-                      setAttachOpen(false)
-                      mediaRef.current?.click()
-                    }}
-                  >
-                    <I.ImageIcon className="h-4 w-4 text-accent" />
-                    {t("conv.attachMedia")}
-                  </button>
-                  <button
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-text transition hover:bg-elevated"
-                    onClick={() => {
-                      setAttachOpen(false)
-                      fileRef.current?.click()
-                    }}
-                  >
-                    <I.FileIcon className="h-4 w-4 text-accent" />
-                    {t("conv.attachFile")}
-                  </button>
-                  <button
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-text transition hover:bg-elevated"
-                    onClick={shareLocation}
-                  >
-                    <I.MapPinIcon className="h-4 w-4 text-accent" />
-                    {t("conv.shareLocation")}
-                  </button>
-                  <button
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-text transition hover:bg-elevated"
-                    onClick={() => {
-                      setAttachOpen(false)
-                      setContactShareOpen(true)
-                    }}
-                  >
-                    <I.PersonIcon className="h-4 w-4 text-accent" />
-                    {t("conv.shareContact")}
-                  </button>
-                  <button
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-text transition hover:bg-elevated"
-                    onClick={() => {
-                      setAttachOpen(false)
-                      setPollComposerOpen(true)
-                    }}
-                  >
-                    <I.PollIcon className="h-4 w-4 text-accent" />
-                    {t("conv.attachPoll")}
-                  </button>
-                </div>
-              </>
+          <Menu
+            side="top"
+            align="start"
+            className="w-44"
+            trigger={(tp) => (
+              <IconButton
+                ref={tp.ref}
+                onClick={tp.onClick}
+                aria-expanded={tp["aria-expanded"]}
+                aria-haspopup={tp["aria-haspopup"]}
+                label={t("conv.attach")}
+                disabled={!!uploading || locating}
+              >
+                <I.PaperclipIcon className="h-4.5 w-4.5" />
+              </IconButton>
             )}
-          </div>
-          <div className="relative">
-            <button
-              onClick={() => setPickerOpen((o) => !o)}
-              disabled={!!uploading || locating}
-              className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
-              aria-label={t("conv.emojiTab")}
-              aria-expanded={pickerOpen}
-            >
-              <I.SmileIcon className="h-4.5 w-4.5" />
-            </button>
-            {pickerOpen && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setPickerOpen(false)} />
-                <div className="absolute bottom-full left-0 z-40 mb-2 w-80 overflow-hidden rounded-xl border border-border bg-panel shadow-2xl">
-                  <div className="flex border-b border-border text-xs font-medium">
+          >
+            <Menu.Item onClick={() => mediaRef.current?.click()}>
+              <I.ImageIcon className="h-4 w-4 text-accent" />
+              {t("conv.attachMedia")}
+            </Menu.Item>
+            <Menu.Item onClick={() => fileRef.current?.click()}>
+              <I.FileIcon className="h-4 w-4 text-accent" />
+              {t("conv.attachFile")}
+            </Menu.Item>
+            <Menu.Item onClick={shareLocation}>
+              <I.MapPinIcon className="h-4 w-4 text-accent" />
+              {t("conv.shareLocation")}
+            </Menu.Item>
+            <Menu.Item onClick={() => setContactShareOpen(true)}>
+              <I.PersonIcon className="h-4 w-4 text-accent" />
+              {t("conv.shareContact")}
+            </Menu.Item>
+            <Menu.Item onClick={() => setPollComposerOpen(true)}>
+              <I.PollIcon className="h-4 w-4 text-accent" />
+              {t("conv.attachPoll")}
+            </Menu.Item>
+          </Menu>
+          <Popover
+            open={pickerOpen}
+            onOpenChange={setPickerOpen}
+            label={t("conv.emojiTab")}
+            className="w-80"
+            trigger={(pp) => (
+              <IconButton
+                ref={pp.ref}
+                onClick={pp.onClick}
+                aria-expanded={pp["aria-expanded"]}
+                aria-haspopup={pp["aria-haspopup"]}
+                label={t("conv.emojiTab")}
+                disabled={!!uploading || locating}
+              >
+                <I.SmileIcon className="h-4.5 w-4.5" />
+              </IconButton>
+            )}
+          >
+            <div className="border-b border-border text-meta font-medium">
+              <div role="tablist" className="flex">
                     <button
-                      className={`flex-1 px-3 py-2 transition ${pickerTab === "emoji" ? "text-accent" : "text-muted hover:text-text"}`}
+                      role="tab"
+                      aria-selected={pickerTab === "emoji"}
+                      className={`flex-1 px-3 py-2 transition ${pickerTab === "emoji" ? "text-accent" : "text-muted hover:text-text active:text-text"}`}
                       onClick={() => setPickerTab("emoji")}
                     >
                       {t("conv.emojiTab")}
                     </button>
                     <button
-                      className={`flex-1 px-3 py-2 transition ${pickerTab === "sticker" ? "text-accent" : "text-muted hover:text-text"}`}
+                      role="tab"
+                      aria-selected={pickerTab === "sticker"}
+                      className={`flex-1 px-3 py-2 transition ${pickerTab === "sticker" ? "text-accent" : "text-muted hover:text-text active:text-text"}`}
                       onClick={() => setPickerTab("sticker")}
                     >
                       {t("conv.stickerTab")}
                     </button>
-                  </div>
+              </div>
+            </div>
                   {pickerTab === "emoji" ? (
                     <div className="grid max-h-64 grid-cols-8 overflow-y-auto p-2">
                       {PICKER_EMOJI.map((em) => (
-                        <button
+                        <IconButton
                           key={em}
                           onClick={() => insertEmoji(em)}
-                          className="rounded-lg p-1 text-xl transition hover:bg-elevated"
-                          aria-label={t("conv.insertEmoji")}
+                          label={t("conv.insertEmoji", { emoji: em })}
+                          size="sm"
+                          className="text-title"
                         >
                           {em}
-                        </button>
+                        </IconButton>
                       ))}
                     </div>
                   ) : (
@@ -1563,22 +1654,19 @@ export function Conversation({
                         <button
                           key={st.src}
                           onClick={() => void sendSticker(st)}
-                          className="rounded-lg p-1.5 transition hover:bg-elevated"
+                          className="rounded-control p-1.5 transition hover:bg-elevated active:brightness-95"
                           aria-label={t("conv.sendSticker")}
                         >
                           <img
                             src={st.src}
                             alt={st.emoji}
-                            className="h-16 w-16 rounded-lg object-contain"
+                            className="h-16 w-16 rounded-control object-contain"
                           />
                         </button>
                       ))}
                     </div>
                   )}
-                </div>
-              </>
-            )}
-          </div>
+          </Popover>
           <textarea
             ref={taRef}
             rows={1}
@@ -1586,6 +1674,7 @@ export function Conversation({
             onChange={(e) => {
               const next = e.target.value
               setDraft(next)
+              fitComposer()
               if (!editing) scheduleDraftSave(next)
               handleTyping()
             }}
@@ -1613,7 +1702,11 @@ export function Conversation({
               }
             }}
             placeholder={editing ? t("conv.editPlaceholder") : t("conv.messagePlaceholder", { name: peerName })}
-            className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-sm text-text outline-none placeholder:text-muted/70"
+            // Matches the placeholder, but a placeholder is not an accessible
+            // name: without this the composer announces as a bare "edit text",
+            // which is the single most-used control in the app.
+            aria-label={editing ? t("conv.editing") : t("conv.messagePlaceholder", { name: peerName })}
+            className="max-h-40 min-w-24 flex-1 resize-none overflow-y-auto bg-transparent py-1.5 text-body text-text outline-none placeholder:text-placeholder"
           />
           <div
             className="flex shrink-0 touch-none items-center"
@@ -1661,7 +1754,12 @@ export function Conversation({
               void finishRecording(false)
             }}
           >
-            {recording ? (
+            {recording && recStream && recordMode === "video" ? (
+              // The take's preview moved onto the chat itself, so the composer
+              // slot only has to hold its shape: the hold pointer is still
+              // captured here, and its release is what commits the take.
+              <div className="h-9 w-40 shrink-0" aria-hidden="true" />
+            ) : recording ? (
               <div className="flex shrink-0 items-center gap-2">
                 {recStream && (
                   // Mirrored: the user is recording themselves, so an unmirrored
@@ -1685,43 +1783,47 @@ export function Conversation({
                   </div>
                 )}
                 <div
-                  className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-white transition-colors ${
+                  className={`flex h-9 w-40 shrink-0 items-center justify-center gap-1.5 overflow-hidden rounded-full text-meta font-medium text-white transition-colors ${
                     recordPhase === "cancel" ? "bg-danger" : "bg-accent"
                   }`}
                 >
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
-                  {t(recordPhase === "cancel" ? "conv.releaseToCancel" : "conv.recording")}
-                  <span className="tabular-nums">{fmtDuration(recordElapsed)}</span>
+                  <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-white" />
+                  {/* Fixed-width pill, truncated label: the slot never resizes
+                      mid-recording, so the composer's right side holds still. */}
+                  <span className="min-w-0 truncate">{t(recordPhase === "cancel" ? "conv.releaseToCancel" : "conv.recording")}</span>
+                  <span className="shrink-0 tabular-nums">{fmtDuration(recordElapsed)}</span>
                 </div>
               </div>
             ) : (
-              <button
+              <IconButton
                 disabled={!!uploading}
-                className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
-                aria-label={
+                size="lg"
+                className="rounded-full hover:bg-elevated active:brightness-95 hover:text-text active:text-text disabled:opacity-40"
+                label={
                   recordMode === "voice" ? t("conv.holdToRecord") : t("conv.holdToRecordVideo")
                 }
                 title={recordMode === "voice" ? t("conv.recordModeVoice") : t("conv.recordModeVideo")}
                 tabIndex={-1}
               >
                 {recordMode === "video" ? <I.VideoIcon className="h-4.5 w-4.5" /> : <I.MicIcon className="h-4.5 w-4.5" />}
-              </button>
+              </IconButton>
             )}
           </div>
-          <button
+          <IconButton
             onClick={send}
             disabled={!draft.trim()}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-accent-ink transition hover:brightness-110 disabled:opacity-40"
-            aria-label={t("common.send")}
+            size="lg"
+            className="rounded-full bg-accent text-accent-ink hover:brightness-110 active:brightness-95 disabled:opacity-40"
+            label={t("common.send")}
           >
             <I.SendIcon className="h-4 w-4" />
-          </button>
+          </IconButton>
         </div>
       </footer>
       )}
 
       {!canPost && (
-        <footer className="border-t border-border px-4 py-3 text-center text-xs text-muted">
+        <footer className="border-t border-border px-4 py-3 text-center text-meta text-muted">
           {/* A channel subscriber can read and comment but not post. Saying so is
               better than an empty box that silently refuses every send. */}
           {t("group.cannotPost")}
@@ -1767,1592 +1869,40 @@ export function Conversation({
       )}
 
       {fwdSource && (
-        <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setFwdSource(undefined)}
-          data-forward-picker
+        <Dialog
+          onClose={() => setFwdSource(undefined)}
+          label={t("conv.forwardTo")}
+          size="sm"
         >
-          <div
-            className="w-full max-w-sm overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-text">{t("conv.forwardTo")}</h3>
-                {fwdName && <div className="truncate text-xs text-muted">{`${fwdName}: ${msgExcerpt(fwdSource.msg)}`}</div>}
-              </div>
+          <Dialog.Header title={t("conv.forwardTo")} onClose={() => setFwdSource(undefined)}>
+            {fwdName && (
+              <span className="max-w-40 truncate text-meta text-muted">
+                {`${fwdName}: ${msgExcerpt(fwdSource.msg)}`}
+              </span>
+            )}
+          </Dialog.Header>
+          <Dialog.Body className="p-0 py-1">
+            {forwardTargets.map((c) => (
               <button
-                onClick={() => setFwdSource(undefined)}
-                className="shrink-0 rounded-md p-1 text-muted transition hover:bg-elevated hover:text-text"
-                aria-label={t("common.close")}
+                key={c.id}
+                onClick={() => doForward(c)}
+                className="flex w-full items-center gap-3 px-5 py-2 text-left transition hover:bg-elevated active:brightness-95"
               >
-                <I.CloseIcon className="h-4 w-4" />
+                <Avatar name={displayName(c.peer)} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-body text-text">{displayName(c.peer)}</div>
+                  {c.lastMessage && (
+                    <div className="truncate text-meta text-muted">{msgExcerpt(c.lastMessage)}</div>
+                  )}
+                </div>
               </button>
-            </header>
-            <ul className="max-h-80 overflow-y-auto py-1">
-              {forwardTargets.map((c) => (
-                <li key={c.id}>
-                  <button
-                    onClick={() => doForward(c)}
-                    className="flex w-full items-center gap-3 px-4 py-2 text-left transition hover:bg-elevated"
-                  >
-                    <Avatar name={displayName(c.peer)} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm text-text">{displayName(c.peer)}</div>
-                      {c.lastMessage && (
-                        <div className="truncate text-xs text-muted">{msgExcerpt(c.lastMessage)}</div>
-                      )}
-                    </div>
-                  </button>
-                </li>
-              ))}
-              {forwardTargets.length === 0 && (
-                <li className="px-4 py-6 text-center text-sm text-muted">{t("chats.empty")}</li>
-              )}
-            </ul>
-          </div>
-        </div>
+            ))}
+            {forwardTargets.length === 0 && (
+              <p className="px-5 py-6 text-center text-body text-muted">{t("chats.empty")}</p>
+            )}
+          </Dialog.Body>
+        </Dialog>
       )}
     </section>
   )
-}
-
-function Bubble({
-  view,
-  user,
-  peerName,
-  items,
-  itemEls,
-  pinned,
-  highlighted,
-  onRetry,
-  onReply,
-  onEdit,
-  onDelete,
-  onCopy,
-  onJumpTo,
-  onReact,
-  onForward,
-  onTogglePin,
-  onOpenPhoto,
-  onOpenProfile,
-  onVotePoll,
-  onClosePoll,
-}: {
-  view: ViewMessage
-  user: User
-  peerName: string
-  items: ViewMessage[]
-  itemEls: React.MutableRefObject<Map<string, HTMLDivElement>>
-  pinned?: ViewMessage["msg"]
-  highlighted: boolean
-  onRetry: (clientMessageId: string) => void
-  onReply: (view: ViewMessage) => void
-  onEdit: (view: ViewMessage) => void
-  onDelete: (view: ViewMessage, forEveryone: boolean) => void
-  onCopy: (view: ViewMessage) => void
-  onJumpTo: (view: ViewMessage) => void
-  onReact: (view: ViewMessage, emoji: string) => void
-  onForward: (view: ViewMessage) => void
-  onTogglePin: (view: ViewMessage) => void
-  onOpenPhoto: (fileId: string) => void
-  onOpenProfile: (peer: User) => void
-  onVotePoll: (view: ViewMessage, optionId: number) => void
-  onClosePoll: (view: ViewMessage) => void
-}) {
-  const { msg, optimistic, sendStatus } = view
-  const { t } = useTranslation()
-  const mine = isSelf(msg, user.id)
-  const deleted = msg.deletedAt !== undefined && msg.deletedAt > 0n
-  const text = msgText(msg)
-  const media = msgMedia(msg)
-  const edited = msg.editedAt !== undefined && msg.editedAt > 0n
-  const forwardedFrom = msg.forwardedFrom
-  const isPinned = pinned?.id === msg.id
-  const createdAt = msg.createdAt !== undefined ? new Date(Number(msg.createdAt)) : undefined
-  const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null)
-  const longPress = useRef<{ t: number; x: number; y: number } | null>(null)
-  const reactions = msg.reactions ?? []
-  const target =
-    msg.replyToSeq && msg.replyToSeq > 0n
-      ? items.find((i) => i.msg.seq === msg.replyToSeq)
-      : undefined
-  // A round video is its own bubble. Rendering the disc inside the usual
-  // rounded-2xl chrome put a circle in a padded rectangle, which is what made
-  // these messages read as square. So the chrome drops out entirely for them and
-  // the colours below have to be re-derived: the shell normally paints outgoing
-  // text in accent-ink, which is a shade meant to sit on the accent fill and is
-  // unreadable once that fill is gone.
-  const roundVideo = !deleted && msg.content?.type?.case === "video"
-  const shellClass = roundVideo
-    ? "relative max-w-full text-text"
-    : `relative max-w-full rounded-2xl px-3.5 py-2 ${
-        mine ? "bg-accent text-accent-ink rounded-br-md" : "border border-border bg-panel text-text rounded-bl-md"
-      }`
-  const metaClass = mine && !roundVideo ? "text-accent-ink/70" : "text-muted"
-
-  const openCtx = useCallback((x: number, y: number) => setCtx({ x, y }), [])
-  const clearLongPress = useCallback(() => {
-    if (longPress.current) {
-      window.clearTimeout(longPress.current.t)
-      longPress.current = null
-    }
-  }, [])
-
-  // Right-click opens the menu at the cursor.
-  const handleCtx = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault()
-      clearLongPress()
-      setCtx({ x: e.clientX, y: e.clientY })
-    },
-    [clearLongPress],
-  )
-
-  // Touch long-press (hold) opens the menu at the finger; scrolling or moving
-  // the finger before the delay cancels it so the list keeps working.
-  const lpStart = useRef<{ x: number; y: number } | null>(null)
-  const handlePointerDown = useCallback(
-    (e: React.PointerEvent) => {
-      if (e.pointerType !== "touch") return
-      const x = e.clientX
-      const y = e.clientY
-      lpStart.current = { x, y }
-      longPress.current = {
-        t: window.setTimeout(() => {
-          longPress.current = null
-          lpStart.current = null
-          navigator.vibrate?.(12)
-          setCtx({ x, y })
-        }, 500),
-        x,
-        y,
-      }
-    },
-    [],
-  )
-  const cancelLongPress = useCallback(() => {
-    lpStart.current = null
-    clearLongPress()
-  }, [clearLongPress])
-  const handlePointerMove = useCallback(
-    (e: React.PointerEvent) => {
-      const s = lpStart.current
-      if (s && Math.hypot(e.clientX - s.x, e.clientY - s.y) > 12) cancelLongPress()
-    },
-    [cancelLongPress],
-  )
-
-  useEffect(() => cancelLongPress, [cancelLongPress])
-
-  // Dismiss the menu on Escape, an outside press, or any list scroll.
-  useEffect(() => {
-    if (!ctx) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setCtx(null)
-    }
-    const onDown = (e: PointerEvent) => {
-      if (!(e.target as Element | null)?.closest?.("[data-ctxmenu]")) setCtx(null)
-    }
-    const onScroll = () => setCtx(null)
-    window.addEventListener("keydown", onKey, true)
-    window.addEventListener("pointerdown", onDown, true)
-    window.addEventListener("scroll", onScroll, true)
-    return () => {
-      window.removeEventListener("keydown", onKey, true)
-      window.removeEventListener("pointerdown", onDown, true)
-      window.removeEventListener("scroll", onScroll, true)
-    }
-  }, [ctx])
-
-  const rows: (MessageMenuRow | { separator: true })[] = []
-  if (!optimistic && !deleted) {
-    rows.push(
-      { label: t("conv.replyBtn"), icon: <I.ReplyIcon className="h-4 w-4" />, onClick: () => onReply(view) },
-      { label: t("conv.forwardBtn"), icon: <I.ForwardIcon className="h-4 w-4" />, onClick: () => onForward(view) },
-    )
-    if (mine && (text || media?.file)) rows.push({ label: t("conv.editBtn"), icon: <I.EditIcon className="h-4 w-4" />, onClick: () => onEdit(view) })
-    rows.push({
-      label: isPinned ? t("conv.unpinBtn") : t("conv.pinBtn"),
-      icon: <I.PinIcon className="h-4 w-4" />,
-      onClick: () => onTogglePin(view),
-      accent: isPinned,
-    })
-  }
-  if (text && !optimistic && !deleted) {
-    rows.push({ label: t("conv.copyBtn"), icon: <I.CopyIcon className="h-4 w-4" />, onClick: () => void onCopy(view) })
-  }
-  if (sendStatus === "failed") {
-    rows.push({ label: t("conv.retry"), icon: <I.RetryIcon className="h-4 w-4" />, onClick: () => onRetry(msg.clientMessageId) })
-  }
-  if (!optimistic) {
-    rows.push({ separator: true } as const)
-    rows.push({ label: t("conv.forMe"), icon: <I.TrashIcon className="h-4 w-4" />, onClick: () => onDelete(view, false), danger: true })
-    if (mine && !deleted) {
-      rows.push({ label: t("conv.forEveryone"), icon: <I.TrashIcon className="h-4 w-4" />, onClick: () => onDelete(view, true), danger: true })
-    }
-  }
-
-  return (
-    <div
-      ref={(el) => {
-        if (el) itemEls.current.set(msg.id, el)
-        else itemEls.current.delete(msg.id)
-      }}
-      className={`flex rounded-xl transition-shadow ${mine ? "justify-end" : "justify-start"} ${
-        highlighted ? "shadow-[0_0_0_2px_var(--color-accent)]" : ""
-      }`}
-      onContextMenu={handleCtx}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={cancelLongPress}
-      onPointerCancel={cancelLongPress}
-    >
-      <div className={`flex max-w-[75%] flex-col gap-1 ${mine ? "items-end" : "items-start"}`}>
-        {ctx &&
-          createPortal(
-            <MessageMenu
-              x={ctx.x}
-              y={ctx.y}
-              label={t("conv.messageActions")}
-              onClose={() => setCtx(null)}
-              react={
-                !optimistic && !deleted
-                  ? QUICK_REACTIONS.map((em) => ({
-                      emoji: em,
-                      label: t("conv.reactLabel", { emoji: em }),
-                      active: reactions.some((r) => r.emoji === em && r.mine),
-                    }))
-                  : undefined
-              }
-              onReact={(em) => onReact(view, em)}
-              rows={rows}
-            />,
-            document.body,
-          )}
-        <div
-          className={`${shellClass} ${optimistic ? "opacity-70" : ""}`}
-        >
-          {target && !deleted && (
-            <button
-              onClick={() => onJumpTo(target)}
-              className="mb-1 block max-w-full border-l-2 border-current/40 pl-2 text-left transition hover:opacity-80"
-              aria-label={t("conv.jumpToReply")}
-            >
-              <div className="text-[11px] font-semibold">
-                {target.msg.senderId === user.id ? t("common.you") : peerName}
-              </div>
-              <div className="truncate text-xs opacity-80">{msgExcerpt(target.msg)}</div>
-            </button>
-          )}
-          {forwardedFrom && !deleted && (
-            <div className={`mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide ${metaClass}`}>
-              <I.ForwardIcon className="h-3 w-3 shrink-0" />
-              {t("conv.forwarded")}
-            </div>
-          )}
-          <BubbleContent
-            msg={msg}
-            text={text}
-            media={media}
-            mine={mine}
-            user={user}
-            onOpenPhoto={onOpenPhoto}
-            onOpenProfile={onOpenProfile}
-            onVotePoll={(optionId) => onVotePoll(view, optionId)}
-            onClosePoll={() => onClosePoll(view)}
-          />
-          <div className={`mt-1 flex items-center justify-end gap-1 text-[11px] ${metaClass}`}>
-            {isPinned && <I.PinIcon className={`h-3 w-3 ${mine && !roundVideo ? "text-accent-ink/90" : "text-accent"}`} />}
-            {edited && <span>{t("conv.edited")}</span>}
-            {createdAt && <span>{fmtClock(createdAt)}</span>}
-            {mine && <StatusTicks view={view} />}
-          </div>
-          {sendStatus === "failed" && (
-            <button
-              onClick={() => onRetry(msg.clientMessageId)}
-              className="absolute -bottom-6 right-0 flex items-center gap-1 rounded-md bg-danger/15 px-2 py-1 text-xs text-danger"
-            >
-              <I.RetryIcon className="h-3 w-3" /> {t("conv.retry")}
-            </button>
-          )}
-        </div>
-        {reactions.length > 0 && (
-          <div className={`flex max-w-full flex-wrap gap-1 ${mine ? "justify-end" : "justify-start"}`}>
-            {reactions.map((r) => (
-              <button
-                key={r.emoji}
-                onClick={() => onReact(view, r.emoji)}
-                className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition ${
-                  r.mine
-                    ? "border-accent bg-accent/10 text-accent"
-                    : "border-border bg-panel text-text hover:bg-elevated"
-                }`}
-                aria-label={t("conv.reactionLabel", { emoji: r.emoji })}
-                title={`${r.emoji} × ${r.count}`}
-              >
-                <span>{r.emoji}</span>
-                {Number(r.count) > 1 && <span>{Number(r.count)}</span>}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-type MessageMenuRow = {
-  label: string
-  icon?: ReactNode
-  danger?: boolean
-  accent?: boolean
-  onClick: () => void
-}
-
-function MessageMenu({
-  x,
-  y,
-  label,
-  onClose,
-  react,
-  onReact,
-  rows,
-}: {
-  x: number
-  y: number
-  label: string
-  onClose: () => void
-  react: { emoji: string; label: string; active: boolean }[] | undefined
-  onReact: (emoji: string) => void
-  rows: (MessageMenuRow | { separator: true })[]
-}) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState({ x, y })
-
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
-    if (rect.width === 0 && rect.height === 0) return
-    setPos({
-      x: Math.max(4, Math.min(x, window.innerWidth - rect.width - 8)),
-      y: Math.max(4, Math.min(y, window.innerHeight - rect.height - 8)),
-    })
-  }, [x, y])
-
-  return createPortal(
-    <div
-      ref={ref}
-      role="menu"
-      aria-label={label}
-      data-ctxmenu
-      className="fixed z-50 min-w-[13rem] rounded-xl border border-border bg-panel p-1 shadow-2xl"
-      style={{ left: pos.x, top: pos.y }}
-      onContextMenu={(e) => e.preventDefault()}
-    >
-      {react && (
-        <div className="mb-1 flex items-center gap-0.5 border-b border-border px-1 pb-1">
-          {react.map((em) => (
-            <button
-              key={em.emoji}
-              role="menuitem"
-              onClick={() => {
-                onReact(em.emoji)
-                onClose()
-              }}
-              className={`rounded-full p-1 text-xl transition hover:bg-elevated ${
-                em.active ? "bg-accent/15" : ""
-              }`}
-              aria-label={em.label}
-              title={em.label}
-            >
-              {em.emoji}
-            </button>
-          ))}
-        </div>
-      )}
-      {rows.map((row, i) =>
-        "separator" in row ? (
-          <div key={i} className="my-1 h-px bg-border" />
-        ) : (
-          <button
-            key={i}
-            role="menuitem"
-            onClick={() => {
-              row.onClick()
-              onClose()
-            }}
-            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm transition hover:bg-elevated ${
-              row.danger ? "text-danger hover:bg-danger/10" : ""
-            } ${row.accent ? "text-accent" : ""}`}
-          >
-            {row.icon}
-            {row.label}
-          </button>
-        ),
-      )}
-    </div>,
-    document.body,
-  )
-}
-
-function contentEntities(msg: ViewMessage["msg"]): TextEntityInput[] {
-  const type = msg.content?.type
-  if (type?.case === "text") return type.value.entities
-  return []
-}
-
-function BubbleContent({
-  msg,
-  text,
-  media,
-  mine,
-  user,
-  onOpenPhoto,
-  onOpenProfile,
-  onVotePoll,
-  onClosePoll,
-}: {
-  msg: ViewMessage["msg"]
-  text: string
-  media: ReturnType<typeof msgMedia>
-  mine: boolean
-  user: User
-  onOpenPhoto: (fileId: string) => void
-  onOpenProfile: (peer: User) => void
-  onVotePoll: (optionId: number) => void
-  onClosePoll: () => void
-}) {
-  const { t } = useTranslation()
-  const deleted = msg.deletedAt !== undefined && msg.deletedAt > 0n
-  const entities = contentEntities(msg)
-  const content = msg.content?.type
-  if (!deleted) {
-    if (content?.case === "video") {
-      const video = content.value
-      return <RoundVideoBubble file={video.file as FileShape} durationMs={video.durationMs} />
-    }
-    if (content?.case === "voice") {
-      const voice = content.value
-      return <VoiceBubble file={voice.file as FileShape} durationMs={voice.durationMs} mine={mine} />
-    }
-    if (content?.case === "sticker") {
-      const sticker = content.value
-      return <StickerBubble file={sticker.file as FileShape} alt={sticker.emoji || t("helper.sticker")} />
-    }
-    if (content?.case === "location") {
-      const loc = content.value
-      return (
-        <LocationBubble
-          lat={loc.latitude}
-          lng={loc.longitude}
-          name={loc.name ?? ""}
-          mine={mine}
-        />
-      )
-    }
-    if (content?.case === "contact") {
-      const userId = content.value.userId
-      if (userId) {
-        return (
-          <ContactBubble
-            userId={userId}
-            mine={mine}
-            onOpenProfile={onOpenProfile}
-          />
-        )
-      }
-    }
-    if (content?.case === "poll") {
-      const poll = content.value.poll
-      if (poll) {
-        return (
-          <PollBubble
-            poll={poll}
-            mine={mine}
-            ownerIsYou={msg.senderId === user.id}
-            onVote={onVotePoll}
-            onClose={onClosePoll}
-          />
-        )
-      }
-    }
-  }
-  if (media && !deleted) {
-    const photo = media.file?.kind === MediaKind.PHOTO
-    return (
-      <div className="flex flex-col gap-1">
-        {photo && media.file ? (
-          <MediaImage
-            file={media.file}
-            alt={media.file.name || t("conv.photo")}
-            onClick={() => onOpenPhoto(media.file!.id)}
-          />
-        ) : media.file ? (
-          <FileBubble file={media.file} mine={mine} />
-        ) : (
-          <div className="flex items-center gap-2 pr-2 text-sm">
-            <I.PaperclipIcon className="h-4 w-4 shrink-0" />
-            <div className="min-w-0">
-              <div className="truncate font-medium">{t("conv.file")}</div>
-              <div className="text-xs opacity-70">{fmtBytes(0n)}</div>
-            </div>
-          </div>
-        )}
-        {media.caption && (
-          <RichText text={media.caption} entities={entities} mine={mine} deleted={deleted} />
-        )}
-      </div>
-    )
-  }
-  return <RichText text={text} entities={entities} mine={mine} deleted={deleted} />
-}
-
-function RichText({
-  text,
-  entities,
-  mine,
-  deleted,
-}: {
-  text: string
-  entities: TextEntityInput[]
-  mine: boolean
-  deleted: boolean
-}) {
-  const { t } = useTranslation()
-  const segments =
-    !deleted && text && entities && entities.length > 0 ? segmentize(text, entities) : undefined
-  return (
-    <p className="whitespace-pre-wrap break-words text-sm leading-snug">
-      {segments && segments.length > 0 ? (
-        segments.map((seg, i) =>
-          seg.kind !== "plain" ? (
-            <EntitySpan key={i} segment={seg} mine={mine} />
-          ) : (
-            <span key={i}>{seg.text}</span>
-          ),
-        )
-      ) : (
-        text || (
-          <span className={mine ? "text-accent-ink/70" : "text-muted italic"}>
-            {deleted ? t("conv.messageDeleted") : t("conv.unsupported")}
-          </span>
-        )
-      )}
-    </p>
-  )
-}
-
-function EntitySpan({ segment, mine }: { segment: TextSegment; mine: boolean }) {
-  const { t } = useTranslation()
-  const kind = segment.kind
-  const interactive = kind === "url"
-  const Wrapper = interactive ? "a" : "span"
-  const href = interactive ? segment.text : undefined
-  return (
-    <Wrapper
-      href={href}
-      target={interactive ? "_blank" : undefined}
-      rel={interactive ? "noreferrer" : undefined}
-      className={
-        kind === "bold"
-          ? "font-semibold"
-          : kind === "italic"
-            ? "italic"
-            : kind === "pre"
-              ? `rounded px-1 text-[0.92em] ${mine ? "bg-white/15" : "bg-elevated"}`
-              : kind === "url"
-                ? "underline underline-offset-2 hover:opacity-80"
-                : `font-medium ${mine ? "text-accent-ink/90" : "text-accent"}`
-      }
-      title={kind === "mention" ? t("conv.mention") : undefined}
-    >
-      {segment.text}
-    </Wrapper>
-  )
-}
-
-function MediaImage({
-  file,
-  alt,
-  onClick,
-}: {
-  file: FileShape
-  alt: string
-  onClick: () => void
-}) {
-  const thumbId = file.thumbnailFileId
-  const [url, setUrl] = useState<string>()
-
-  // Thumb-nail first: render the tiny preview immediately, then swap in the
-  // full-resolution object URL (lazy full-res for Slice F).
-  const targetId = thumbId || file.id
-  useEffect(() => {
-    let alive = true
-    api
-      .fileBlobUrl(thumbId || file.id)
-      .then((u) => {
-        if (!alive) return
-        setUrl(u)
-        if (!thumbId) return
-        // Kick off the full-res fetch in the background so a gallery open is
-        // instant; the message <img> still serves the preview.
-        void api.fileBlobUrl(file.id).catch(() => {})
-      })
-      .catch(() => {
-        if (alive && !thumbId) return
-        void api.fileBlobUrl(file.id).then((u) => alive && setUrl(u)).catch(() => {})
-      })
-    return () => {
-      alive = false
-    }
-  }, [targetId, file.id, thumbId])
-
-  if (!url) {
-    return <div className="h-44 w-60 animate-pulse rounded-xl bg-elevated" />
-  }
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="overflow-hidden rounded-xl p-0 text-left"
-      aria-label={alt}
-    >
-      <img
-        src={url}
-        alt={alt}
-        className="max-h-64 w-full min-w-40 cursor-zoom-in rounded-xl object-cover"
-        draggable={false}
-        loading="lazy"
-      />
-    </button>
-  )
-}
-
-/** Resolves a file id to an object URL once, handling the blob cache. */
-function useFileUrl(fileId: string): {
-  url?: string
-  blob?: Blob
-  failed: boolean
-  retry: () => void
-} {
-  const [url, setUrl] = useState<string>()
-  const [blob, setBlob] = useState<Blob>()
-  const [failed, setFailed] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-  useEffect(() => {
-    let alive = true
-    setUrl(undefined)
-    setBlob(undefined)
-    setFailed(false)
-    // fileBlobUrl is a thin wrapper over fileBlob, and both are memoized on the
-    // same download, so asking for both costs one read of the bytes.
-    api
-      .fileBlob(fileId)
-      .then((b) => alive && setBlob(b))
-      .catch(() => alive && setFailed(true))
-    api
-      .fileBlobUrl(fileId)
-      .then((u) => alive && setUrl(u))
-      .catch(() => alive && setFailed(true))
-    return () => {
-      alive = false
-    }
-  }, [fileId, attempt])
-  return { url, blob, failed, retry: () => setAttempt((n) => n + 1) }
-}
-
-/**
- * Amplitude peaks for a rendered voice bubble, or undefined while the clip is
- * still being decoded. The virtualizer unmounts bubbles as they scroll away, so
- * the cache is what keeps scrolling from re-decoding and flashing the skeleton.
- */
-function useWaveformPeaks(
-  fileId: string,
-  blob: Blob | undefined,
-  durationMs: number,
-): number[] | undefined {
-  const [peaks, setPeaks] = useState<number[] | undefined>(() => cachedPeaks(fileId))
-  useEffect(() => {
-    if (!blob) return
-    const hit = cachedPeaks(fileId)
-    if (hit) {
-      setPeaks(hit)
-      return
-    }
-    let alive = true
-    void waveformPeaks(fileId, blob, durationMs).then((p) => {
-      if (alive) setPeaks(p)
-    })
-    return () => {
-      alive = false
-    }
-  }, [fileId, blob, durationMs])
-  return peaks
-}
-
-/**
- * A round video message.
- *
- * The poster frame is fetched first and is all a collapsed bubble shows, which
- * keeps the common case (scrolling past) to a single 256px image request. The
- * clip itself is only downloaded on the first tap, and its object URL is then
- * kept for the life of the bubble: the server has no Range support, so seeking
- * inside a partially downloaded file is not possible anyway, and a short clip
- * replayed from a cached blob costs nothing.
- */
-function RoundVideoBubble({ file, durationMs }: { file: FileShape; durationMs: number }) {
-  const { t } = useTranslation()
-  const thumbId = file.thumbnailFileId
-  const [poster, setPoster] = useState<string>()
-  const [videoUrl, setVideoUrl] = useState<string>()
-  const [loading, setLoading] = useState(false)
-  const [playing, setPlaying] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const videoRef = useRef<HTMLVideoElement>(null)
-
-  useEffect(() => {
-    if (!thumbId) return
-    let alive = true
-    void api
-      .fileBlobUrl(thumbId)
-      .then((u) => alive && setPoster(u))
-      .catch(() => {
-        /* a clip without a poster still plays; the play glyph stands in */
-      })
-    return () => {
-      alive = false
-    }
-  }, [thumbId])
-
-  async function play(): Promise<void> {
-    if (videoUrl) {
-      await videoRef.current?.play().catch(() => undefined)
-      return
-    }
-    setLoading(true)
-    try {
-      const url = await api.fileBlobUrl(file.id)
-      setVideoUrl(url)
-    } catch {
-      setFailed(true)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  return (
-    <div className="flex flex-col items-start gap-1">
-      {/*
-        The circle is the bubble: no wrapper chrome, no padding, and the media
-        itself is rounded rather than the container clipping. Clipping the
-        container is what made this read as a rounded square with a circle
-        inside it, and it also sliced the duration pill, whose corner can never
-        sit inside a circular mask near the edge.
-      */}
-      <div className="relative aspect-square w-40 shrink-0 sm:w-48">
-        {/*
-          The capture is 9:16 portrait and this is a square, so object-cover
-          shows a horizontal band across the middle of the frame. Left at the
-          default centre that band lands on the sender's chest and crops their
-          head out, so the position is pulled up to a quarter height. This is an
-          inline style rather than a utility on purpose: object-[50%_25%] is
-          ambiguous with object-fit and Tailwind drops it without a warning, and
-          so is the object-[position:...] spelling, so both would silently leave
-          the crop centred.
-        */}
-        {videoUrl ? (
-          <video
-            ref={videoRef}
-            src={videoUrl}
-            autoPlay
-            playsInline
-            loop
-            // The feed is a scrolling list; a playing clip is the only thing
-            // here allowed to move, and it stops as soon as it scrolls away.
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
-            onError={() => setFailed(true)}
-            className="h-full w-full rounded-full bg-elevated object-cover"
-            style={{ objectPosition: "50% 25%" }}
-          />
-        ) : poster ? (
-          <img
-            src={poster}
-            alt=""
-            className="h-full w-full rounded-full bg-elevated object-cover"
-            style={{ objectPosition: "50% 25%" }}
-          />
-        ) : (
-          <div className="h-full w-full animate-pulse rounded-full bg-elevated" />
-        )}
-
-        {/* A separate ring, because an inset shadow on the container paints
-            under the media and would be invisible once a poster or clip loads. */}
-        <div
-          className="pointer-events-none absolute inset-0 rounded-full"
-          style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}
-        />
-
-        {failed ? (
-          <div className="absolute inset-0 flex items-center justify-center rounded-full bg-elevated/70 text-muted">
-            <I.VideoIcon className="h-6 w-6 opacity-60" />
-          </div>
-        ) : !playing ? (
-          <button
-            type="button"
-            onClick={() => void play()}
-            disabled={loading}
-            aria-label={t("conv.playVideo")}
-            className="absolute inset-0 flex items-center justify-center rounded-full bg-black/25 transition hover:bg-black/35 disabled:opacity-60"
-          >
-            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur">
-              <I.PlayIcon className="h-5 w-5 translate-x-px" />
-            </span>
-          </button>
-        ) : null}
-
-        {durationMs > 0 && (
-          // Centred on the lower edge rather than tucked in a corner: a corner
-          // pill cannot sit inside a circle without either clipping or visibly
-          // overhanging, whereas the bottom centre of a disc is the one place
-          // the curvature leaves room for it.
-          <span className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-black/65 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white">
-            {fmtDuration(durationMs)}
-          </span>
-        )}
-      </div>
-      {file.name && <span className="max-w-44 truncate text-xs text-muted">{file.name}</span>}
-    </div>
-  )
-}
-
-function VoiceBubble({
-  file,
-  durationMs,
-  mine,
-}: {
-  file: FileShape
-  durationMs: number
-  mine: boolean
-}) {
-  const { t } = useTranslation()
-  const { url, blob, failed: urlFailed, retry } = useFileUrl(file.id)
-  const audioRef = useRef<HTMLAudioElement>(null)
-  const [playing, setPlaying] = useState(false)
-  const [mediaError, setMediaError] = useState(false)
-  const [elapsed, setElapsed] = useState(0)
-  const [mediaDuration, setMediaDuration] = useState<number>(durationMs || 0)
-  const shown = mediaDuration > 0 ? mediaDuration : durationMs
-  const pct = shown > 0 ? Math.min(100, (elapsed * 1000) / shown) : 0
-  const playbackFailed = urlFailed || mediaError
-  // The bar is a fixed bucket count, so one decode covers every width and the
-  // track can grow from its minimum to the real length without re-decoding. A
-  // narrow track draws a collapsed subset of the peaks rather than sub-pixel bars.
-  const peaks = useWaveformPeaks(file.id, blob, shown)
-  const trackW = waveformTrackWidth(shown)
-  const bars = peaks ? collapsePeaks(peaks, barCount(trackW)) : undefined
-  // Bars before the playhead read as played, counted in whole bars so a
-  // partially-elapsed clip lights a discrete step like every other progress
-  // indicator in the app.
-  const playedBars = bars ? Math.round((pct / 100) * bars.length) : 0
-  const playedBg = mine ? "bg-white/80" : "bg-accent"
-  const restBg = mine ? "bg-white/25" : "bg-elevated"
-
-  function toggle(): void {
-    const audio = audioRef.current
-    if (!audio) return
-    if (playing) {
-      audio.pause()
-      return
-    }
-    if (!url) {
-      if (urlFailed) retry()
-      return
-    }
-    if (mediaError && audio.error) audio.load()
-    setMediaError(false)
-    void audio.play().catch(() => {
-      setMediaError(true)
-      setPlaying(false)
-    })
-  }
-
-  function seek(e: React.MouseEvent<HTMLDivElement>): void {
-    e.stopPropagation()
-    const audio = audioRef.current
-    if (!audio || !url || shown <= 0) return
-    const rect = e.currentTarget.getBoundingClientRect()
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
-    audio.currentTime = (ratio * shown) / 1000
-    setElapsed(audio.currentTime)
-  }
-
-  function onKey(e: React.KeyboardEvent<HTMLDivElement>): void {
-    if (e.key === " " || e.key === "Enter") {
-      e.preventDefault()
-      toggle()
-    }
-  }
-
-  return (
-    <div
-      onClick={toggle}
-      onKeyDown={onKey}
-      role="button"
-      tabIndex={0}
-      aria-label={playbackFailed ? t("conv.voicePlaybackFailed") : t("helper.voiceMessage")}
-      className={`flex w-fit max-w-full cursor-pointer select-none items-center gap-2 py-0.5 ${mine ? "text-accent-ink" : "text-text"}`}
-    >
-      <audio
-        ref={audioRef}
-        preload="metadata"
-        src={url}
-        onError={() => {
-          setPlaying(false)
-          setMediaError(true)
-        }}
-        onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration
-          if (d && Number.isFinite(d) && d > 0) setMediaDuration(Math.round(d * 1000))
-          setMediaError(false)
-        }}
-        onCanPlay={() => setMediaError(false)}
-        onTimeUpdate={(e) => setElapsed(e.currentTarget.currentTime)}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => {
-          setPlaying(false)
-          setElapsed(0)
-        }}
-      />
-      <button
-        onClick={(e) => {
-          e.stopPropagation()
-          toggle()
-        }}
-        disabled={!url && !urlFailed}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/20 text-white transition hover:brightness-110 disabled:opacity-40"
-        aria-label={playbackFailed ? t("conv.voicePlaybackFailed") : t("helper.voiceMessage")}
-      >
-        {playbackFailed ? (
-          <I.RetryIcon className="h-3.5 w-3.5" />
-        ) : playing ? (
-          <I.PauseIcon className="h-3.5 w-3.5" />
-        ) : (
-          <I.PlayIcon className="h-3.5 w-3.5" />
-        )}
-      </button>
-      <div
-        onClick={seek}
-        className="flex shrink cursor-pointer items-center overflow-hidden"
-        style={{ width: trackW, height: WAVEFORM_TRACK_H }}
-      >
-        {bars ? (
-          <div aria-hidden className="flex h-full w-full items-center gap-px">
-            {bars.map((p, i) => (
-              <div
-                key={i}
-                className={`flex-1 rounded-full ${i < playedBars ? playedBg : restBg}`}
-                style={{ height: `${Math.max(10, Math.round(p * 100))}%` }}
-              />
-            ))}
-          </div>
-        ) : (
-          <div className={`h-1.5 w-full overflow-hidden rounded-full ${restBg}`}>
-            <div className={`h-full rounded-full ${playedBg}`} style={{ width: `${pct}%` }} />
-          </div>
-        )}
-      </div>
-      <span className={`shrink-0 text-[11px] tabular-nums ${mine ? "text-accent-ink/70" : "text-muted"}`}>
-        {fmtDuration(shown - elapsed * 1000)}
-      </span>
-    </div>
-  )
-}
-
-function FileBubble({ file, mine }: { file: FileShape; mine: boolean }) {
-  const { t } = useTranslation()
-  const [status, setStatus] = useState<"idle" | "downloading" | "error">("idle")
-  const label = file?.name || t("conv.file")
-
-  async function download(): Promise<void> {
-    if (!file) return
-    setStatus("downloading")
-    try {
-      await downloadAttachment(file)
-      setStatus("idle")
-    } catch {
-      setStatus("error")
-    }
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={() => void download()}
-      disabled={!file || status === "downloading"}
-      aria-label={t("conv.downloadFile", { name: label })}
-      className={`flex w-full min-w-44 max-w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition disabled:cursor-wait disabled:opacity-60 ${mine ? "hover:bg-white/10" : "hover:bg-elevated"}`}
-    >
-      <I.PaperclipIcon className="h-4 w-4 shrink-0" />
-      <div className="min-w-0 flex-1">
-        <div className="truncate font-medium">{label}</div>
-        <div className="text-xs opacity-70">
-          {status === "downloading"
-            ? t("conv.downloading")
-            : status === "error"
-              ? t("conv.downloadFailed")
-              : fmtBytes(file?.size ?? 0n)}
-        </div>
-      </div>
-      {status === "error" ? (
-        <I.RetryIcon className="h-4 w-4 shrink-0" />
-      ) : (
-        <I.DownloadIcon className="h-4 w-4 shrink-0" />
-      )}
-    </button>
-  )
-}
-
-function StickerBubble({ file, alt }: { file: FileShape; alt: string }) {
-  const { url } = useFileUrl(file.id)
-  if (!url) return <div className="h-16 w-16 animate-pulse rounded-xl bg-elevated" />
-  return (
-    <img
-      src={url}
-      alt={alt}
-      className="h-36 w-36 rounded-xl object-contain"
-      draggable={false}
-      loading="lazy"
-    />
-  )
-}
-
-function LocationBubble({
-  lat,
-  lng,
-  name,
-  mine,
-}: {
-  lat: number
-  lng: number
-  name: string
-  mine: boolean
-}) {
-  const { t } = useTranslation()
-  const dim = mine ? "text-accent-ink/70" : "text-muted"
-  return (
-    <div className={`flex min-w-44 max-w-full items-start gap-2.5 ${mine ? "text-accent-ink" : "text-text"}`}>
-      <I.MapPinIcon
-        className={`mt-0.5 h-5 w-5 shrink-0 ${mine ? "text-accent-ink/80" : "text-accent"}`}
-      />
-      <div className="min-w-0">
-        <div className="truncate text-sm font-medium">{name || t("helper.location")}</div>
-        <div className={`text-xs tabular-nums ${dim}`}>
-          {fmtCoordinate(lat)}, {fmtCoordinate(lng)}
-        </div>
-        <a
-          href={`https://maps.google.com/?q=${lat},${lng}`}
-          target="_blank"
-          rel="noreferrer"
-          onClick={(e) => e.stopPropagation()}
-          className="mt-0.5 inline-block text-xs underline underline-offset-2 hover:opacity-80"
-        >
-          {t("conv.openInMaps")}
-        </a>
-      </div>
-    </div>
-  )
-}
-
-function ContactBubble({
-  userId,
-  mine,
-  onOpenProfile,
-}: {
-  userId: string
-  mine: boolean
-  onOpenProfile: (peer: User) => void
-}) {
-  const { t } = useTranslation()
-  const [contact, setContact] = useState<User>()
-  useEffect(() => {
-    let alive = true
-    api
-      .userGet(userId)
-      .then((u) => alive && setContact(u))
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [userId])
-  const name = contact ? displayName(contact) : t("helper.contact")
-  return (
-    <button
-      onClick={() => contact && onOpenProfile(contact)}
-      disabled={!contact}
-      className={`flex min-w-44 max-w-full items-center gap-2.5 rounded-lg p-1 pr-3 text-left transition ${
-        mine ? "hover:bg-white/10" : "hover:bg-elevated"
-      } disabled:cursor-default`}
-      aria-label={t("conv.viewProfile", { name })}
-    >
-      <Avatar name={name} size="md" />
-      <span className="min-w-0">
-        <span className="block truncate text-sm font-medium">{name}</span>
-        <span className={`block truncate text-xs ${mine ? "text-accent-ink/70" : "text-muted"}`}>
-          {contact ? `@${contact.username}` : t("helper.contact")}
-        </span>
-      </span>
-    </button>
-  )
-}
-
-function PollBubble({
-  poll,
-  mine,
-  ownerIsYou,
-  onVote,
-  onClose,
-}: {
-  poll: PollSnapshot
-  mine: boolean
-  ownerIsYou: boolean
-  onVote: (optionId: number) => void
-  onClose: () => void
-}) {
-  const { t } = useTranslation()
-  const dim = mine ? "text-accent-ink/70" : "text-muted"
-  const total = Number(poll.totalVotes ?? 0n)
-  const cast = poll.options.some((o) => o.mine)
-  return (
-    <div className={`min-w-56 max-w-xs ${mine ? "text-accent-ink" : "text-text"}`}>
-      <div className="flex items-start gap-2">
-        <I.PollIcon className="mt-0.5 h-4 w-4 shrink-0" />
-        <div className="min-w-0">
-          <div className="break-words text-sm font-semibold leading-snug">{poll.question}</div>
-          <div className={`text-[11px] ${dim}`}>
-            {t("conv.voteCount", { count: total })}
-            {poll.anonymous ? ` · ${t("conv.anonymous")}` : ""}
-          </div>
-        </div>
-      </div>
-      <div className="mt-2 flex flex-col gap-1.5">
-        {poll.options.map((opt) => {
-          const pct = opt.pct ?? 0
-          return (
-            <button
-              key={opt.id}
-              disabled={poll.closed}
-              onClick={() => onVote(opt.id)}
-              className={`relative overflow-hidden rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
-                opt.mine
-                  ? "border-accent font-semibold"
-                  : mine
-                    ? "border-white/25 hover:bg-white/10"
-                    : "border-border hover:bg-elevated"
-              } disabled:opacity-80`}
-              aria-label={opt.text}
-            >
-              <span
-                className={`absolute inset-y-0 left-0 ${
-                  opt.mine ? "bg-white/25" : mine ? "bg-white/10" : "bg-accent/15"
-                }`}
-                style={{ width: `${Math.min(100, pct)}%` }}
-              />
-              <span className="relative flex items-center justify-between gap-2">
-                <span>{opt.text}</span>
-                <span className={`shrink-0 tabular-nums ${opt.mine ? "font-semibold" : dim}`}>
-                  {poll.closed || cast ? `${pct}% · ${opt.votes}` : t("conv.voteBtn")}
-                </span>
-              </span>
-            </button>
-          )
-        })}
-      </div>
-      {poll.closed ? (
-        <div className={`mt-2 flex items-center gap-1 text-xs ${dim}`}>
-          <I.CloseIcon className="h-3 w-3" /> {t("conv.closed")}
-        </div>
-      ) : (
-        <div className={`mt-2 flex items-center justify-between text-xs ${dim}`}>
-          <span>{cast ? t("conv.removeVote") : t("conv.voteOne")}</span>
-          {ownerIsYou && (
-            <button
-              onClick={onClose}
-              className="rounded p-0.5 underline underline-offset-2 transition hover:opacity-80"
-              aria-label={t("conv.closePoll")}
-            >
-              {t("conv.closePoll")}
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-/** Contact picker for the share-a-contact composer flow. */
-function ContactShareModal({
-  title,
-  empty,
-  all,
-  busyFromPicker,
-  onDismiss,
-  onPick,
-}: {
-  title: string
-  empty: string
-  all: string
-  busyFromPicker: boolean
-  onDismiss: () => void
-  onPick: (userId: string) => void
-}) {
-  const { t } = useTranslation()
-  const [contacts, setContacts] = useState<User[]>([])
-  const [q, setQ] = useState("")
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string>()
-  useEffect(() => {
-    let alive = true
-    api
-      .listContacts()
-      .then((list) => {
-        if (alive) setContacts(list)
-      })
-      .catch(() => {
-        if (alive) setError(empty)
-      })
-      .finally(() => {
-        if (alive) setLoading(false)
-      })
-    return () => {
-      alive = false
-    }
-  }, [empty])
-  const needle = q.trim().toLowerCase()
-  const filtered = needle
-    ? contacts.filter((c) => displayName(c).toLowerCase().includes(needle))
-    : contacts
-  return (
-    <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
-      onClick={onDismiss}
-      data-contact-picker
-    >
-      <div
-        className="flex max-h-[70vh] w-full max-w-sm flex-col overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold">{title}</h2>
-          <button
-            onClick={onDismiss}
-            aria-label={title}
-            className="rounded p-1 text-muted transition hover:bg-elevated hover:text-text"
-          >
-            <I.CloseIcon className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="border-b border-border p-3">
-          <input
-            autoFocus
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder={all}
-            className="w-full rounded-lg border border-border bg-elevated px-3 py-1.5 text-sm text-text outline-none placeholder:text-muted/70"
-          />
-        </div>
-        <div className="flex-1 overflow-y-auto p-2">
-          {loading && <p className="p-3 text-center text-sm text-muted">{t("conv.loading")}</p>}
-          {error && !loading && <p className="p-3 text-center text-sm text-danger">{error}</p>}
-          {!loading && !error && filtered.length === 0 && (
-            <p className="p-3 text-center text-sm text-muted">{empty}</p>
-          )}
-          {filtered.map((c) => (
-            <button
-              key={c.id}
-              disabled={busyFromPicker}
-              onClick={() => onPick(c.id)}
-              className="flex w-full items-center gap-2.5 rounded-lg p-2 text-left transition hover:bg-elevated disabled:opacity-40"
-            >
-              <Avatar name={displayName(c)} size="sm" />
-              <span className="min-w-0">
-                <span className="block truncate text-sm text-text">{displayName(c)}</span>
-                <span className="block truncate text-xs text-muted">@{c.username}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-/** Composer for sending a poll: question, options, anonymity toggle. */
-function PollComposerModal({
-  title,
-  questionPlaceholder,
-  optionPlaceholder,
-  addOption,
-  anonymous,
-  voteBtn,
-  busy,
-  onDismiss,
-  onSubmit,
-}: {
-  title: string
-  questionPlaceholder: string
-  optionPlaceholder: string
-  addOption: string
-  anonymous: string
-  voteBtn: string
-  busy: boolean
-  onDismiss: () => void
-  onSubmit: (poll: { question: string; options: string[]; anonymous: boolean }) => void
-}) {
-  const { t } = useTranslation()
-  const [question, setQuestion] = useState("")
-  const [options, setOptions] = useState(["", ""])
-  const [isAnonymous, setIsAnonymous] = useState(false)
-  const valid = question.trim().length > 0 && options.filter((o) => o.trim()).length >= 2
-  function submit(): void {
-    onSubmit({
-      question: question.trim(),
-      options: options.map((o) => o.trim()).filter(Boolean),
-      anonymous: isAnonymous,
-    })
-  }
-  return (
-    <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
-      onClick={onDismiss}
-      data-poll-picker
-    >
-      <div
-        className="flex max-h-[80vh] w-full max-w-sm flex-col overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold">{title}</h2>
-          <button
-            onClick={onDismiss}
-            aria-label={title}
-            className="rounded p-1 text-muted transition hover:bg-elevated hover:text-text"
-          >
-            <I.CloseIcon className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="flex-1 overflow-y-auto p-4">
-          <input
-            autoFocus
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            maxLength={200}
-            placeholder={questionPlaceholder}
-            className="w-full rounded-lg border border-border bg-elevated px-3 py-2 text-sm text-text outline-none placeholder:text-muted/70"
-          />
-          <div className="mt-3 flex flex-col gap-2">
-            {options.map((opt, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <input
-                  value={opt}
-                  onChange={(e) =>
-                    setOptions((opts) => opts.map((o, j) => (j === i ? e.target.value : o)))
-                  }
-                  maxLength={80}
-                  placeholder={optionPlaceholder}
-                  className="flex-1 rounded-lg border border-border bg-elevated px-3 py-2 text-sm text-text outline-none placeholder:text-muted/70"
-                />
-                {options.length > 2 && (
-                  <button
-                    onClick={() => setOptions((opts) => opts.filter((_, j) => j !== i))}
-                    disabled={busy}
-                    aria-label={title}
-                    className="rounded p-1 text-muted transition hover:bg-elevated hover:text-danger disabled:opacity-40"
-                  >
-                    <I.CloseIcon className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-          {options.length < 10 && (
-            <button
-              onClick={() => setOptions((opts) => [...opts, ""])}
-              disabled={busy}
-              className="mt-2 flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-accent transition hover:bg-elevated disabled:opacity-40"
-            >
-              <I.PlusIcon className="h-3.5 w-3.5" /> {addOption}
-            </button>
-          )}
-          <label className="mt-3 flex items-center gap-2 text-sm text-text">
-            <input
-              type="checkbox"
-              checked={isAnonymous}
-              onChange={(e) => setIsAnonymous(e.target.checked)}
-              disabled={busy}
-              className="h-4 w-4 accent-[var(--color-accent)]"
-            />
-            {anonymous}
-          </label>
-        </div>
-        <div className="flex gap-2 border-t border-border p-3">
-          <button
-            onClick={onDismiss}
-            className="flex-1 rounded-lg py-2 text-sm font-medium text-muted transition hover:bg-elevated hover:text-text"
-          >
-            {t("conv.cancelEdit")}
-          </button>
-          <button
-            onClick={submit}
-            disabled={!valid || busy}
-            className="flex-1 rounded-lg bg-accent py-2 text-sm font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-40"
-          >
-            {voteBtn}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-/** Full-screen photo lightbox over opened photos, ordered like the thread. */
-function PhotoGallery({
-  photos,
-  startIndex,
-  peerName,
-  isMine,
-  onNavigate,
-  onClose,
-}: {
-  photos: { msg: ViewMessage["msg"]; file: FileShape }[]
-  startIndex: number
-  peerName: string
-  isMine: (msg: ViewMessage["msg"]) => boolean
-  onNavigate: (index: number) => void
-  onClose: () => void
-}) {
-  const { t } = useTranslation()
-  const photo = photos[startIndex]
-  const [url, setUrl] = useState<string>()
-
-  useEffect(() => {
-    const target = photos[startIndex]
-    if (!target) return
-    let alive = true
-    setUrl(undefined)
-    api
-      .fileBlobUrl(target.file.id)
-      .then((u) => alive && setUrl(u))
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [photo?.file.id, startIndex, photos])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape") onClose()
-      else if (e.key === "ArrowLeft") onNavigate((startIndex - 1 + photos.length) % photos.length)
-      else if (e.key === "ArrowRight") onNavigate((startIndex + 1) % photos.length)
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [startIndex, photos.length, onNavigate, onClose])
-
-  if (!photo) return null
-  const caption = photo.msg.content?.type.case === "media" ? photo.msg.content.type.value.caption : ""
-  return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col bg-black/90"
-      onClick={onClose}
-      data-gallery
-      role="dialog"
-      aria-modal="true"
-    >
-      <header className="flex items-center justify-between gap-3 px-4 py-3 text-sm text-white/80">
-        <span className="truncate">
-          {isMine(photo.msg) ? t("common.you") : peerName}
-          <span className="mx-2 text-white/40">·</span>
-          {startIndex + 1}/{photos.length}
-        </span>
-        <button
-          onClick={onClose}
-          className="rounded-lg p-1.5 transition hover:bg-white/10"
-          aria-label={t("common.close")}
-        >
-          <I.CloseIcon className="h-5 w-5" />
-        </button>
-      </header>
-      <div className="flex min-h-0 flex-1 items-center justify-center px-2" onClick={(e) => e.stopPropagation()}>
-        {photos.length > 1 && (
-          <button
-            onClick={() => onNavigate((startIndex - 1 + photos.length) % photos.length)}
-            className="absolute left-2 rounded-full bg-white/10 p-2 text-white/90 transition hover:bg-white/25"
-            aria-label={t("conv.galleryPrev")}
-          >
-            <I.ChevronLeftIcon className="h-5 w-5" />
-          </button>
-        )}
-        {url ? (
-          <img
-            src={url}
-            alt={caption || photo.file.name}
-            className="max-h-full max-w-full object-contain"
-            draggable={false}
-          />
-        ) : (
-          <div className="h-40 w-56 animate-pulse rounded-xl bg-white/10" />
-        )}
-        {photos.length > 1 && (
-          <button
-            onClick={() => onNavigate((startIndex + 1) % photos.length)}
-            className="absolute right-2 rounded-full bg-white/10 p-2 text-white/90 transition hover:bg-white/25"
-            aria-label={t("conv.galleryNext")}
-          >
-            <I.ChevronRightIcon className="h-5 w-5" />
-          </button>
-        )}
-      </div>
-      {caption && (
-        <footer onClick={(e) => e.stopPropagation()} className="px-6 pb-5 pt-2 text-center text-sm text-white/90">
-          {caption}
-        </footer>
-      )}
-    </div>
-  )
-}
-
-// The virtualized list alternates message rows with an optional unread
-// divider; keys stay stable (message ids) so prepend keeps scroll state sane.
-type ViewRow =
-  | { type: "divider" }
-  | { type: "msg"; view: ViewMessage }
-
-function buildRows(items: ViewMessage[], unreadIndex: number): ViewRow[] {
-  const rows: ViewRow[] = []
-  items.forEach((view, idx) => {
-    if (unreadIndex === idx) rows.push({ type: "divider" })
-    rows.push({ type: "msg", view })
-  })
-  return rows
-}
-
-function StatusTicks({ view }: { view: ViewMessage }) {
-  if (view.optimistic && view.sendStatus === "sending") {
-    return <span className="text-[13px] leading-none">◌</span>
-  }
-  if (view.optimistic && view.sendStatus === "failed") {
-    return <span className="text-danger">!</span>
-  }
-  if (view.msg.seq === 0n) return null
-  if (view.read) {
-    return <I.DoubleCheckIcon className="h-3.5 w-3.5 text-teal" />
-  }
-  if (view.delivered) {
-    return <I.DoubleCheckIcon className="h-3.5 w-3.5" />
-  }
-  return <I.CheckIcon className="h-3.5 w-3.5" />
 }

@@ -23,5 +23,5 @@ apps/server/tmp/
 *.tsbuildinfo
 docs
 notes.md
-Uni(IGNORE)
+.opencode
 

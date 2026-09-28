@@ -26,7 +26,7 @@ import * as api from "./api"
 import * as cache from "./offline"
 import { unsubscribePushLocal } from "./push"
 import type { TextEntityInput } from "./bloom"
-import { msgExcerpt, type PollSnapshot } from "./ui/helpers"
+import { msgExcerpt, QUICK_FILTERS, type PollSnapshot, type QuickFilter } from "./ui/helpers"
 
 // Tiny external-store primitives shared by the whole UI. Stores are plain
 // singletons mutated through actions; components subscribe with useStore().
@@ -1436,6 +1436,58 @@ export const appearance = {
 }
 
 // ---------------------------------------------------------------------------
+// sidebar quick-filter chip visibility
+// ---------------------------------------------------------------------------
+
+/**
+ * Which of the six built-in sidebar chips (All, Unread, Pinned, Private, Groups,
+ * Channels) the user has hidden. Like wallpaper this is a client-only UI
+ * preference -- it shapes the chat list but never round-trips to the server --
+ * so it lives in localStorage under its own key.
+ */
+export interface QuickFiltersState {
+  hidden: QuickFilter[]
+}
+
+const QUICK_FILTERS_KEY = "bloom.quickfilters"
+
+function readQuickFilters(): QuickFiltersState {
+  const valid = new Set(QUICK_FILTERS.map((f) => f.key))
+  try {
+    const raw = localStorage.getItem(QUICK_FILTERS_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as { hidden?: unknown }
+      if (Array.isArray(parsed?.hidden)) {
+        const hidden = parsed.hidden.filter(
+          (k): k is QuickFilter => typeof k === "string" && valid.has(k as QuickFilter),
+        )
+        return { hidden }
+      }
+    }
+  } catch {
+    return { hidden: [] }
+  }
+  return { hidden: [] }
+}
+
+export const quickFiltersStore = createStore<QuickFiltersState>(readQuickFilters())
+
+export const quickFilters = {
+  toggle(key: QuickFilter): void {
+    const { hidden } = quickFiltersStore.get()
+    const next: QuickFiltersState = {
+      hidden: hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key],
+    }
+    quickFiltersStore.set(next)
+    try {
+      localStorage.setItem(QUICK_FILTERS_KEY, JSON.stringify(next))
+    } catch {
+      return
+    }
+  },
+}
+
+// ---------------------------------------------------------------------------
 // chat wallpaper
 // ---------------------------------------------------------------------------
 
@@ -1551,6 +1603,290 @@ export const wallpaper = {
   /** Forgets the uploaded image and returns to the bundled default. */
   clearCustom(): void {
     setWallpaper({ kind: "pattern" })
+  },
+}
+
+// ---------------------------------------------------------------------------
+// media playback (the now-playing bar)
+//
+// Voice messages and round videos both run through this one slice: exactly one
+// clip plays at a time and the bar on top of the shell is the transport for
+// whatever that is. Voice plays on a single shared <audio> element owned here;
+// a round video needs its picture, so its bubble's <video> is *registered* as
+// the active surface and driven through the same actions. The playlist is the
+// open chat's media messages, in list order.
+// ---------------------------------------------------------------------------
+
+export type PlaybackKind = "voice" | "video"
+
+export interface PlaybackTrack {
+  /** Stable identity: `${chatId}/${messageId}`. */
+  key: string
+  chatId: string
+  kind: PlaybackKind
+  /** Label shown in the now-playing bar (the conversation's name/peer). */
+  title: string
+  fileId: string
+  /** Recorder-measured duration in milliseconds. */
+  durationMs: number
+}
+
+interface PlaybackState {
+  /** Open chat's media messages; the prev/next playlist. */
+  playlist: PlaybackTrack[]
+  /** The track on the active surface, or undefined once stopped. */
+  track?: PlaybackTrack
+  playing: boolean
+  elapsedMs: number
+  /** 0..1, persisted across sessions. */
+  volume: number
+  /** Key of the track whose last load failed, driving the bubble's retry. */
+  failed?: string
+}
+
+const VOLUME_KEY = "bloom.volume"
+
+function readVolume(): number {
+  try {
+    const v = Number(localStorage.getItem(VOLUME_KEY))
+    return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 1
+  } catch {
+    return 1
+  }
+}
+
+export const playbackStore = createStore<PlaybackState>({
+  playlist: [],
+  playing: false,
+  elapsedMs: 0,
+  volume: readVolume(),
+})
+
+// The active media element. Voice always plays on one shared <audio> created
+// lazily (the node test env has no DOM). A round video registers its bubble's
+// <video> as the surface so the bar's controls reach the picture; a video
+// track whose bubble is not in the viewport falls back to the shared <audio>,
+// so its sound is still owned and controllable until the bubble scrolls back
+// in and adoptVideo takes over.
+const wired = new WeakSet<EventTarget>()
+let playbackAudio: HTMLAudioElement | undefined
+let videoSurface: { trackKey: string; el: HTMLVideoElement } | undefined
+let lastEl: HTMLMediaElement | undefined
+
+function getAudio(): HTMLAudioElement {
+  if (playbackAudio) return playbackAudio
+  const el = new Audio()
+  el.preload = "metadata"
+  el.volume = playbackStore.get().volume
+  wireMedia(el)
+  playbackAudio = el
+  return el
+}
+
+/**
+ * Attaches the store's media listeners once per element. Kept off the React
+ * cascade: the <audio> never renders, and a bubble's <video> feeds the bar
+ * through this too instead of duplicating handlers as element props.
+ */
+function wireMedia(el: HTMLMediaElement): void {
+  if (wired.has(el)) return
+  wired.add(el)
+  el.addEventListener("timeupdate", () => {
+    const t = playbackStore.get().track
+    if (t?.key)
+      playbackStore.set((s) =>
+        s.track?.key === t.key ? { ...s, elapsedMs: Math.round(el.currentTime * 1000) } : s,
+      )
+  })
+  el.addEventListener("play", () =>
+    playbackStore.set((s) => (s.track ? { ...s, playing: true, failed: undefined } : s)),
+  )
+  el.addEventListener("pause", () =>
+    playbackStore.set((s) => (s.track ? { ...s, playing: false } : s)),
+  )
+  el.addEventListener("error", () =>
+    playbackStore.set((s) => ({ ...s, playing: false, failed: s.track?.key })),
+  )
+  // A finished clip rolls on to the next message in the open chat; at the end
+  // of the run the bar clears. Round-video bubbles keep `loop`, so their ended
+  // never fires and a clip replays itself until the user or the bar stops it.
+  el.addEventListener("ended", () => {
+    const s = playbackStore.get()
+    const i = s.playlist.findIndex((t) => t.key === s.track?.key)
+    const next = i >= 0 ? s.playlist[i + 1] : undefined
+    if (next) void playByFileId(next)
+    else stopPlayback()
+  })
+}
+
+/**
+ * The element a track plays on. Voice lands on the shared <audio>; a round
+ * video whose bubble is in view uses that bubble's <video>, otherwise its
+ * sound plays on the shared <audio> until the bubble scrolls back into view
+ * and registerVideo adopts it.
+ */
+function elementFor(track: PlaybackTrack): HTMLMediaElement {
+  if (track.kind === "video" && videoSurface?.trackKey === track.key) return videoSurface.el
+  // A visible bubble that was the surface for a different track is paused as a
+  // side effect of startInto ceding; nothing else holds a picture.
+  return getAudio()
+}
+
+function stopPlayback(): void {
+  if (lastEl) {
+    lastEl.pause()
+    if (lastEl === playbackAudio) {
+      lastEl.removeAttribute("src")
+      try {
+        lastEl.load()
+      } catch {
+        /* no src means there is nothing to load */
+      }
+    }
+  }
+  // A stopped transport owns no surface: the bar clears, and the next track
+  // re-claims the element it starts on.
+  videoSurface = undefined
+  lastEl = undefined
+  playbackStore.set((s) => ({
+    ...s,
+    track: undefined,
+    playing: false,
+    elapsedMs: 0,
+    failed: undefined,
+  }))
+}
+
+/** Commits a track choice to the store; the bar and bubbles switch at once. */
+function commit(track: PlaybackTrack): void {
+  playbackStore.set((s) => ({ ...s, track, elapsedMs: 0, playing: true, failed: undefined }))
+}
+
+/**
+ * Points an element at a resolved blob URL and starts it, ceding the surface
+ * from whatever played before. The one place a track actually starts sounding.
+ */
+function startInto(track: PlaybackTrack, el: HTMLMediaElement, url: string): void {
+  if (lastEl && lastEl !== el) lastEl.pause()
+  wireMedia(el)
+  el.volume = playbackStore.get().volume
+  lastEl = el
+  if (el.src !== url) {
+    el.src = url
+  } else {
+    // Replaying the same clip, or retrying after a decode error, needs a real
+    // reload; assigning the same src again would be a no-op.
+    try {
+      el.load()
+    } catch {
+      /* the previous healthy playback is fine to reuse */
+    }
+  }
+  el.currentTime = 0
+  el.play().catch(() => playbackStore.set((s) => ({ ...s, playing: false, failed: track.key })))
+}
+
+async function playByFileId(track: PlaybackTrack): Promise<void> {
+  // Commit the choice right away so the bubble and the bar switch the instant
+  // the user skips; the download only decides when the sound starts.
+  commit(track)
+  const url = await api.fileBlobUrl(track.fileId).catch(() => undefined)
+  // The playlist may have moved on, or playback stopped, while the file
+  // downloaded; the fetch must not resurrect a stale track.
+  if (playbackStore.get().track?.key !== track.key) return
+  if (!url) {
+    playbackStore.set((s) => ({ ...s, playing: false, failed: track.key }))
+    return
+  }
+  startInto(track, elementFor(track), url)
+}
+
+export const playback = {
+  /** Replaces the open chat's playlist; a running track from elsewhere stops. */
+  setPlaylist(playlist: PlaybackTrack[]): void {
+    const s = playbackStore.get()
+    if (s.track && !playlist.some((t) => t.key === s.track!.key)) stopPlayback()
+    playbackStore.set({ ...playbackStore.get(), playlist })
+  },
+  /** Starts a voice track from its already-resolved blob URL. */
+  play(track: PlaybackTrack, url: string): void {
+    commit(track)
+    startInto(track, getAudio(), url)
+  },
+  /** Starts a round video on its bubble's <video> and claims it as the bar's surface. */
+  playVideo(track: PlaybackTrack, el: HTMLVideoElement, url: string): void {
+    // A caller that has no mounted element yet must not commit a track no
+    // surface can carry; the bubble mounts the <video> first and retries.
+    if (!el) return
+    videoSurface = { trackKey: track.key, el }
+    commit(track)
+    startInto(track, el, url)
+  },
+  /**
+   * Adopts a round-video bubble that scrolls into view while its own track is
+   * already playing on the hidden fallback: progress and volume transfer, the
+   * fallback yields, and the picture resumes where the sound was.
+   */
+  registerVideo(track: PlaybackTrack, el: HTMLVideoElement): void {
+    if (!el) return
+    wireMedia(el)
+    const s = playbackStore.get()
+    if (s.track?.key !== track.key || !s.playing) return
+    if (videoSurface?.trackKey === track.key || lastEl === el) return
+    if (lastEl) lastEl.pause()
+    el.volume = s.volume
+    el.currentTime = s.elapsedMs / 1000
+    videoSurface = { trackKey: track.key, el }
+    lastEl = el
+    void el
+      .play()
+      .catch(() => playbackStore.set((q) => ({ ...q, playing: false, failed: track.key })))
+  },
+  /** A bubble leaving the list drops its surface; playback stops with it. */
+  unregisterVideo(track: PlaybackTrack, el: HTMLVideoElement): void {
+    if (videoSurface?.trackKey !== track.key || lastEl !== el) return
+    stopPlayback()
+  },
+  pause(): void {
+    lastEl?.pause()
+  },
+  resume(): void {
+    const s = playbackStore.get()
+    if (!s.track || !lastEl) return
+    void lastEl.play().catch(() => undefined)
+  },
+  /** Pauses a running track, resumes a paused one. */
+  toggle(): void {
+    if (playbackStore.get().playing) playback.pause()
+    else playback.resume()
+  },
+  seek(ms: number): void {
+    if (!lastEl || !playbackStore.get().track) return
+    lastEl.currentTime = Math.max(0, ms / 1000)
+    playbackStore.set((s) => ({ ...s, elapsedMs: ms }))
+  },
+  setVolume(v: number): void {
+    const next = Math.max(0, Math.min(1, v))
+    if (lastEl) lastEl.volume = next
+    try {
+      localStorage.setItem(VOLUME_KEY, String(next))
+    } catch {
+      /* node tests have no storage; the setting simply does not persist */
+    }
+    playbackStore.set((s) => ({ ...s, volume: next }))
+  },
+  /** Moves within the playlist; wraps rather than stopping at either end. */
+  skip(dir: 1 | -1): void {
+    const s = playbackStore.get()
+    if (s.playlist.length < 2) return
+    const i = s.playlist.findIndex((t) => t.key === s.track?.key)
+    const j = ((i < 0 ? 0 : i + dir) + s.playlist.length) % s.playlist.length
+    const next = s.playlist[j]
+    if (next) void playByFileId(next)
+  },
+  /** Stops playback and clears the bar. */
+  stop(): void {
+    stopPlayback()
   },
 }
 

@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
-# Regenerates the packaged app icons from build/icon.svg.
+# Regenerates the packaged app icons from the two full-bleed sources in build/.
 #
-# The source of truth is build/icon.svg, a full-bleed copy of the in-app logo
-# with its rounded corners squared off. The corners are removed on purpose: macOS
-# applies its own squircle mask, while Windows and Linux apply none at all, so a
-# pre-rounded source would ship transparent corners on two of the three targets.
+# Both are derived from the in-app logo (src/renderer/public/sakura-tree.svg)
+# with its rx=115 rounded corners squared off. The corners are removed on
+# purpose: macOS applies its own squircle mask, while Windows and Linux apply
+# none at all, so a pre-rounded source would ship transparent corners on two of
+# the three targets.
+#
+# The two sources differ in gloss, not geometry:
+#   icon.svg      -> icon.icns (macOS). Keeps the baked glass arc and white rim
+#                    strokes, because Big Sur+ applies no system gloss and a
+#                    sheen is what makes a masked Mac tile look finished.
+#   icon-flat.svg -> icon.png + icon.ico (Linux/Windows). No glass arc or rim,
+#                    which on a square, gloss-less tile would read as a plain
+#                    white border around the artwork.
 #
 # Requires macOS (`sips` and `iconutil`). The .ico is assembled by a small
 # Python snippet because neither tool writes the Windows container, and an .ico
@@ -17,12 +26,14 @@ build="$here/build"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-master="$work/bloom-1024.png"
+macmaster="$work/bloom-mac-1024.png"
+flatmaster="$work/bloom-flat-1024.png"
 
-# Rasterize once at the largest size any target needs, then resample. Every size
-# is the same artwork at a different resolution rather than an independent
-# render, so the iconset cannot drift between platforms.
-sips -s format png -z 1024 1024 "$build/icon.svg" --out "$master" >/dev/null
+# Rasterize each source once at the largest size its targets need, then
+# resample. Every size is that artwork at a different resolution rather than an
+# independent render, so each platform's set cannot drift internally.
+sips -s format png -z 1024 1024 "$build/icon.svg" --out "$macmaster" >/dev/null
+sips -s format png -z 1024 1024 "$build/icon-flat.svg" --out "$flatmaster" >/dev/null
 
 iconset="$work/bloom.iconset"
 mkdir -p "$iconset"
@@ -38,16 +49,19 @@ for name in icon_16x16 icon_16x16@2x icon_32x32 icon_32x32@2x \
     icon_256x256) s=256 ;;       icon_256x256@2x) s=512 ;;
     icon_512x512) s=512 ;;       icon_512x512@2x) s=1024 ;;
   esac
-  sips -z "$s" "$s" "$master" --out "$iconset/$name.png" >/dev/null
+  sips -z "$s" "$s" "$macmaster" --out "$iconset/$name.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$build/icon.icns"
 
-sips -s format png -z 512 512 "$master" --out "$build/icon.png" >/dev/null
+# Linux uses the flat (gloss-free) artwork so a square desktop tile does not
+# carry the macOS-only sheen.
+sips -s format png -z 512 512 "$flatmaster" --out "$build/icon.png" >/dev/null
 
-# Resample each Windows size from the 1024px master rather than stepping down
-# from 256, so the small entries are not compounds of an already-resampled image.
+# Resample each Windows size from the flat 1024px master rather than stepping
+# down from 256, so the small entries are not compounds of an already-resampled
+# image.
 for s in 16 24 32 48 64 128 256; do
-  sips -s format png -z "$s" "$s" "$master" --out "$work/icon-$s.png" >/dev/null
+  sips -s format png -z "$s" "$s" "$flatmaster" --out "$work/icon-$s.png" >/dev/null
 done
 
 python3 - "$work" "$build/icon.ico" <<'PY'

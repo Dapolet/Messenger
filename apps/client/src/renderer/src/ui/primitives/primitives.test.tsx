@@ -1,0 +1,421 @@
+// @vitest-environment jsdom
+/**
+ * The primitives' keyboard and focus contracts.
+ *
+ * These are the behaviours the pre-existing copies of this markup did not have
+ * at all: no focus trap, no Escape, no focus restore. Each one below is a
+ * regression that the primitive now prevents.
+ *
+ * Note that nothing here asserts on className. The global focus ring is a CSS
+ * rule in style.css and is verified by building, not by a DOM test.
+ */
+import * as React from "react"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { Dialog } from "./Dialog"
+import { Menu } from "./Menu"
+import { Popover } from "./Popover"
+import { IconButton } from "./IconButton"
+import { Button } from "./Button"
+import { Segmented } from "./Segmented"
+import { Switch } from "./Switch"
+import { TextArea, TextField } from "./TextField"
+
+afterEach(cleanup)
+
+describe("Dialog", () => {
+  it("moves focus into the dialog on open", () => {
+    render(
+      <Dialog onClose={() => {}} label="Test">
+        <button type="button">inside</button>
+      </Dialog>,
+    )
+    expect(document.activeElement?.textContent).toBe("inside")
+  })
+
+  it("traps Tab at the last control and wraps to the first", () => {
+    render(
+      <Dialog onClose={() => {}} label="Test">
+        <button type="button">one</button>
+        <button type="button">two</button>
+      </Dialog>,
+    )
+    const [one, two] = screen.getAllByRole("button")
+    two?.focus()
+    expect(document.activeElement).toBe(two)
+
+    // Tab from the last item should wrap to the first rather than escaping.
+    fireEvent.keyDown(two as HTMLElement, { key: "Tab" })
+    expect(document.activeElement).toBe(one)
+  })
+
+  it("traps Shift+Tab at the first control and wraps to the last", () => {
+    render(
+      <Dialog onClose={() => {}} label="Test">
+        <button type="button">one</button>
+        <button type="button">two</button>
+      </Dialog>,
+    )
+    const [one, two] = screen.getAllByRole("button")
+    one?.focus()
+    fireEvent.keyDown(one as HTMLElement, { key: "Tab", shiftKey: true })
+    expect(document.activeElement).toBe(two)
+  })
+
+  it("closes on Escape", () => {
+    const onClose = vi.fn()
+    render(
+      <Dialog onClose={onClose} label="Test">
+        <button type="button">inside</button>
+      </Dialog>,
+    )
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("restores focus to the opener on close", () => {
+    function Harness() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            open
+          </button>
+          {open && (
+            <Dialog onClose={() => setOpen(false)} label="Test">
+              <button type="button">inside</button>
+            </Dialog>
+          )}
+        </>
+      )
+    }
+    render(<Harness />)
+    const opener = screen.getByRole("button", { name: "open" })
+    opener.focus()
+    fireEvent.click(opener)
+    expect(document.activeElement?.textContent).toBe("inside")
+
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it("exposes a modal dialog with its label", () => {
+    render(
+      <Dialog onClose={() => {}} label="Group info">
+        <button type="button">inside</button>
+      </Dialog>,
+    )
+    const dlg = screen.getByRole("dialog")
+    expect(dlg.getAttribute("aria-modal")).toBe("true")
+    expect(dlg.getAttribute("aria-label")).toBe("Group info")
+  })
+})
+
+describe("IconButton", () => {
+  it("requires and applies an accessible name", () => {
+    render(
+      <IconButton label="Close dialog" onClick={() => {}}>
+        <svg data-testid="glyph" />
+      </IconButton>,
+    )
+    expect(screen.getByRole("button", { name: "Close dialog" })).toBeTruthy()
+  })
+
+  it("actually renders the icon child", () => {
+    // Regression: `children` was destructured but dropped, leaving an empty
+    // <button>. Asserting on the accessible name did not catch it, because the
+    // name comes from aria-label and does not depend on the child rendering.
+    render(
+      <IconButton label="Close" onClick={() => {}}>
+        <svg data-testid="glyph" />
+      </IconButton>,
+    )
+    expect(screen.getByTestId("glyph")).toBeTruthy()
+  })
+
+  it("is not focusable when disabled", () => {
+    render(
+      <IconButton label="Close" disabled>
+        <svg />
+      </IconButton>,
+    )
+    expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
+describe("Button", () => {
+  it("renders its text child", () => {
+    render(<Button onClick={() => {}}>Send message</Button>)
+    expect(screen.getByRole("button", { name: "Send message" })).toBeTruthy()
+  })
+
+  it("calls onClick and honours type=submit", () => {
+    const onClick = vi.fn()
+    const { rerender } = render(
+      <Button type="button" onClick={onClick}>
+        One
+      </Button>,
+    )
+    fireEvent.click(screen.getByRole("button"))
+    expect(onClick).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <Button type="submit" onClick={onClick}>
+        One
+      </Button>,
+    )
+    expect(screen.getByRole("button").getAttribute("type")).toBe("submit")
+  })
+})
+
+describe("Segmented", () => {
+  it("is a radiogroup with exactly one checked option and one tab stop", () => {
+    render(
+      <Segmented
+        label="Appearance"
+        value="light"
+        onChange={() => {}}
+        options={[
+          { value: "system", label: "System" },
+          { value: "light", label: "Light" },
+          { value: "dark", label: "Dark" },
+        ]}
+      />,
+    )
+    const group = screen.getByRole("radiogroup", { name: "Appearance" })
+    expect(group).toBeTruthy()
+
+    const radios = screen.getAllByRole("radio")
+    expect(radios).toHaveLength(3)
+    // The old markup used aria-pressed on independent buttons; a radiogroup has
+    // exactly one checked.
+    expect(radios.filter((r) => r.getAttribute("aria-checked") === "true")).toHaveLength(1)
+    // Only the checked option is tabbable, so Tab leaves the group.
+    expect(radios.filter((r) => r.getAttribute("tabindex") === "0")).toHaveLength(1)
+  })
+
+  it("moves selection with arrow keys and wraps", () => {
+    const seen: string[] = []
+    function Harness() {
+      const [v, setV] = React.useState("a")
+      return (
+        <Segmented
+          label="Choice"
+          value={v}
+          onChange={(x) => {
+            seen.push(x)
+            setV(x)
+          }}
+          options={[
+            { value: "a", label: "A" },
+            { value: "b", label: "B" },
+          ]}
+        />
+      )
+    }
+    render(<Harness />)
+    const group = screen.getByRole("radiogroup")
+    fireEvent.keyDown(group, { key: "ArrowRight" })
+    expect(seen).toEqual(["b"])
+    fireEvent.keyDown(group, { key: "ArrowRight" })
+    expect(seen).toEqual(["b", "a"])
+    fireEvent.keyDown(group, { key: "ArrowLeft" })
+    expect(seen).toEqual(["b", "a", "b"])
+  })
+})
+
+describe("TextField", () => {
+  it("associates the label with the input and describes the hint", () => {
+    render(
+      <TextField
+        label="Display name"
+        hint="Shown to everyone"
+        value="ada"
+        onChange={() => {}}
+      />,
+    )
+    const input = screen.getByLabelText("Display name") as HTMLInputElement
+    expect(input.value).toBe("ada")
+    expect(input.getAttribute("aria-describedby")).toBeTruthy()
+  })
+
+  it("marks the field invalid and prefers the error over the hint", () => {
+    render(
+      <TextField
+        label="Username"
+        hint="Letters only"
+        error="Taken"
+        value="ada"
+        onChange={() => {}}
+      />,
+    )
+    const input = screen.getByLabelText("Username")
+    expect(input.getAttribute("aria-invalid")).toBe("true")
+    const described = input.getAttribute("aria-describedby")
+    expect(described).toBeTruthy()
+    // The described element should be the error, not the stale hint.
+    expect(document.getElementById(described as string)?.textContent).toBe("Taken")
+  })
+})
+
+describe("TextArea", () => {
+  it("associates the label with the field and reports edits", () => {
+    const onChange = vi.fn()
+    render(<TextArea label="Bio" value="" onChange={onChange} />)
+    const field = screen.getByLabelText("Bio")
+    expect(field.tagName).toBe("TEXTAREA")
+    fireEvent.change(field, { target: { value: "new bio" } })
+    expect(onChange).toHaveBeenCalledWith("new bio")
+  })
+})
+
+describe("Switch", () => {
+  it("is a switch with its checked state in aria-checked", () => {
+    render(<Switch checked={false} onChecked={() => {}} ariaLabel="Push notifications" />)
+    const control = screen.getByRole("switch", { name: "Push notifications" })
+    expect(control.getAttribute("aria-checked")).toBe("false")
+  })
+
+  it("reports state changes through onChecked", () => {
+    const onChecked = vi.fn()
+    render(<Switch checked={false} onChecked={onChecked} ariaLabel="Push notifications" />)
+    fireEvent.click(screen.getByRole("switch", { name: "Push notifications" }))
+    expect(onChecked).toHaveBeenCalledTimes(1)
+  })
+
+  it("is not toggled when disabled", () => {
+    const onChecked = vi.fn()
+    render(<Switch checked onChecked={onChecked} ariaLabel="Push" disabled />)
+    const control = screen.getByRole("switch", { name: "Push" })
+    expect((control as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(control)
+    expect(onChecked).not.toHaveBeenCalled()
+  })
+})
+
+describe("Menu", () => {
+  it("opens on click, exposes menu semantics, and closes on Escape", () => {
+    render(
+      <Menu trigger={(p) => <button type="button" {...p}>menu</button>}>
+        <button type="button" role="menuitem">
+          one
+        </button>
+      </Menu>,
+    )
+    const trigger = screen.getByRole("button", { name: "menu" })
+    expect(trigger.getAttribute("aria-expanded")).toBe("false")
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu")
+
+    fireEvent.click(trigger)
+    expect(screen.getByRole("menu")).toBeTruthy()
+    expect(trigger.getAttribute("aria-expanded")).toBe("true")
+    // Focus should have moved into the list.
+    expect(document.activeElement?.textContent).toBe("one")
+
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(screen.queryByRole("menu")).toBeNull()
+  })
+
+  it("moves between items with arrow keys", () => {
+    render(
+      <Menu trigger={(p) => <button type="button" {...p}>menu</button>}>
+        <button type="button">one</button>
+        <button type="button">two</button>
+        <button type="button">three</button>
+      </Menu>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "menu" }))
+    const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menu"] button'))
+    expect(items).toHaveLength(3)
+
+    const menu = screen.getByRole("menu")
+    fireEvent.keyDown(menu, { key: "ArrowDown" })
+    expect(document.activeElement?.textContent).toBe("two")
+    fireEvent.keyDown(menu, { key: "End" })
+    expect(document.activeElement?.textContent).toBe("three")
+    fireEvent.keyDown(menu, { key: "Home" })
+    expect(document.activeElement?.textContent).toBe("one")
+  })
+
+  it("closes itself when an item is chosen", () => {
+    // Regression risk: a menu item that opens a dialog would otherwise leave
+    // the menu mounted underneath it.
+    const onPick = vi.fn()
+    render(
+      <Menu trigger={(p) => <button type="button" {...p}>menu</button>}>
+        <Menu.Item onClick={onPick}>Share</Menu.Item>
+      </Menu>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "menu" }))
+    fireEvent.click(screen.getByRole("menuitem", { name: "Share" }))
+    expect(onPick).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("menu")).toBeNull()
+  })
+})
+
+describe("IconButton ref forwarding", () => {
+  it("hands the trigger node to the parent so a menu can own it", () => {
+    let node: HTMLButtonElement | null = null
+    render(
+      <IconButton
+        label="Attach"
+        ref={(el) => {
+          node = el
+        }}
+      >
+        <svg />
+      </IconButton>,
+    )
+    expect(node).toBeInstanceOf(HTMLButtonElement)
+  })
+})
+
+describe("Popover", () => {
+  it("exposes dialog semantics without menu semantics", () => {
+    // The emoji picker holds a tablist and a grid; role=menu would be wrong.
+    render(
+      <Popover
+        open
+        onOpenChange={() => {}}
+        label="Emoji"
+        trigger={(p) => <button type="button" {...p}>emoji</button>}
+      >
+        <div role="tablist">
+          <button role="tab" aria-selected>
+            emoji
+          </button>
+        </div>
+      </Popover>,
+    )
+    expect(screen.getByRole("dialog", { name: "Emoji" })).toBeTruthy()
+    expect(screen.queryByRole("menu")).toBeNull()
+    expect(screen.getByRole("tab")).toBeTruthy()
+  })
+
+  it("toggles from the trigger and closes on Escape", () => {
+    const changes: boolean[] = []
+    function Harness() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <Popover
+          open={open}
+          onOpenChange={(v) => {
+            changes.push(v)
+            setOpen(v)
+          }}
+          label="Emoji"
+          trigger={(p) => <button type="button" {...p}>emoji</button>}
+        >
+          <button>inner</button>
+        </Popover>
+      )
+    }
+    render(<Harness />)
+    fireEvent.click(screen.getByRole("button", { name: "emoji" }))
+    expect(changes).toEqual([true])
+    expect(screen.getByRole("dialog", { name: "Emoji" })).toBeTruthy()
+
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+})

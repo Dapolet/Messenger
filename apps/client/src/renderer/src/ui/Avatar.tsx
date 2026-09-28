@@ -30,10 +30,10 @@ export function Avatar({
 }) {
   const sizeCls =
     size === "sm"
-      ? "w-8 h-8 text-xs"
+      ? "w-8 h-8 text-meta"
       : size === "lg"
-        ? "w-16 h-16 text-xl"
-        : "w-11 h-11 text-sm"
+        ? "w-16 h-16 text-title"
+        : "w-11 h-11 text-body"
   return (
     <div className="relative shrink-0">
       {src ? (

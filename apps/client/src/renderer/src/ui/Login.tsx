@@ -2,6 +2,7 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ApiError, requestCode } from "../api"
 import { session } from "../stores"
+import { Button, TextField } from "./primitives"
 import * as I from "./icons"
 
 type Step = "email" | "code"
@@ -50,43 +51,36 @@ export function Login({ onDone }: { onDone: () => void }) {
     <div className="flex min-h-full items-center justify-center bg-bg px-4">
       <div className="w-full max-w-sm">
         <div className="mb-8 flex items-center gap-3">
-          <I.SakuraBonsaiLogo className="h-11 w-11" />
+          <I.SakuraLogo className="h-11 w-11" />
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-text">Bloom</h1>
-            <p className="text-sm text-muted">{t("login.subtitle")}</p>
+            <h1 className="text-title-lg font-semibold tracking-tight text-text">Bloom</h1>
+            <p className="text-body text-muted">{t("login.subtitle")}</p>
           </div>
         </div>
 
         <div className="rounded-2xl border border-border bg-panel p-6">
           {step === "email" ? (
             <form onSubmit={sendCode} className="grid gap-4">
-              <label className="grid gap-1.5 text-sm text-muted">
-                {t("login.email")}
-                <input
-                  type="email"
-                  required
-                  autoFocus
-                  autoComplete="username"
-                  placeholder="you@example.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="rounded-lg border border-border bg-bg px-3 py-2.5 text-text outline-none placeholder:text-muted/60 focus:border-accent"
-                />
-              </label>
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-lg bg-accent px-4 py-2.5 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50"
-              >
+              <TextField
+                label={t("login.email")}
+                type="email"
+                required
+                autoFocus
+                autoComplete="username"
+                placeholder="you@example.com"
+                value={email}
+                onChange={setEmail}
+              />
+              <Button type="submit" size="lg" variant="primary" disabled={busy}>
                 {busy ? t("login.sending") : t("login.requestCode")}
-              </button>
+              </Button>
             </form>
           ) : (
             <form onSubmit={verify} className="grid gap-4">
-              <p className="text-sm text-muted">
+              <p className="text-body text-muted">
                 {t("login.codeSentTo")} <span className="text-text">{email}</span>
               </p>
-              <label className="grid gap-1.5 text-sm text-muted">
+              <label className="grid gap-1.5 text-body text-muted">
                 {t("login.verificationCode")}
                 <input
                   required
@@ -96,31 +90,27 @@ export function Login({ onDone }: { onDone: () => void }) {
                   placeholder="••••••"
                   value={code}
                   onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                  className="rounded-lg border border-border bg-bg px-3 py-2.5 font-mono text-lg tracking-[0.4em] text-text outline-none placeholder:text-muted/60 focus:border-accent"
+                  className="w-full min-w-0 rounded-control border border-border-strong bg-bg px-3 py-2.5 font-mono text-title-sm tracking-[0.4em] text-text placeholder:text-placeholder"
                 />
               </label>
-              {hint && <p className="text-xs text-teal">{hint}</p>}
+              {hint && <p className="text-meta text-teal">{hint}</p>}
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={() => setStep("email")}
-                  className="text-sm text-muted transition hover:text-text"
+                  className="text-body text-muted transition hover:text-text active:text-text"
                 >
                   {t("login.back")}
                 </button>
-                <button
-                  type="submit"
-                  disabled={busy || code.length !== 6}
-                  className="ml-auto rounded-lg bg-accent px-4 py-2.5 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50"
-                >
+                <Button type="submit" size="lg" variant="primary" className="ml-auto" disabled={busy || code.length !== 6}>
                   {busy ? t("login.verifying") : t("login.signIn")}
-                </button>
+                </Button>
               </div>
             </form>
           )}
 
           {error && (
-            <p className="mt-4 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+            <p className="mt-4 rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-body text-danger">
               {error}
             </p>
           )}

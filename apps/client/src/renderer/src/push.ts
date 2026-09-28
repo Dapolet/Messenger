@@ -49,7 +49,16 @@ export function decodeBase64Url(value: string): Uint8Array {
 export async function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (!pushSupported()) return null
   try {
-    return await navigator.serviceWorker.register("/sw.js", { scope: "/" })
+    const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" })
+    // subscribe() binds to an *activated* worker, but on a fresh install (or
+    // right after an update) register() resolves while the worker is still
+    // installing, and pushManager.subscribe then rejects with an
+    // InvalidStateError — which read as "your browser could not subscribe"
+    // despite notification permission being granted. ready resolves only once
+    // an active worker exists, so wait for it before handing the registration
+    // on to the subscription call.
+    await navigator.serviceWorker.ready
+    return reg
   } catch {
     return null
   }

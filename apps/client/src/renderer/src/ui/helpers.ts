@@ -339,7 +339,21 @@ export function chatsForFolder(
 // ---- quick filters ---------------------------------------------------------
 
 /** Sidebar quick filters. Transient (client-only) and scoped to the open folder. */
-export type QuickFilter = "all" | "unread" | "pinned" | "groups" | "channels"
+export type QuickFilter = "all" | "unread" | "pinned" | "private" | "groups" | "channels"
+
+/**
+ * Declaration of every sidebar chip, in render order. Both the chat list (renders
+ * them) and the folder manager (toggles which ones show) agree on this set, so a
+ * filter can never exist in one place and not the other.
+ */
+export const QUICK_FILTERS: { key: QuickFilter; labelKey: string }[] = [
+  { key: "all", labelKey: "chats.filterAll" },
+  { key: "unread", labelKey: "chats.filterUnread" },
+  { key: "pinned", labelKey: "chats.filterPinned" },
+  { key: "private", labelKey: "chats.filterPrivate" },
+  { key: "groups", labelKey: "chats.filterGroups" },
+  { key: "channels", labelKey: "chats.filterChannels" },
+]
 
 /** Structural shape of a chat needed to evaluate a quick filter. */
 export interface QuickFilterChat {
@@ -363,6 +377,8 @@ export function applyQuickFilter<T extends QuickFilterChat>(
       return chat.unreadCount > 0n
     case "pinned":
       return chat.isPinned
+    case "private":
+      return chat.kind === "direct"
     case "groups":
       return chat.kind === "group"
     case "channels":

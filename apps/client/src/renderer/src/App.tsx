@@ -6,6 +6,7 @@ import * as desktop from "./desktop"
 import * as push from "./push"
 import * as realtime from "./realtime"
 import { chats, chatsStore, folders, session, sessionStore, useStore } from "./stores"
+import { useMediaQuery } from "./hooks"
 import { ChatList } from "./ui/ChatList"
 import { ContactsView } from "./ui/Contacts"
 import { Conversation } from "./ui/Conversation"
@@ -14,7 +15,7 @@ import { Login } from "./ui/Login"
 import { ProfileModal } from "./ui/Profile"
 import { SettingsView } from "./ui/Settings"
 import { Switcher } from "./ui/Switcher"
-import { SakuraBonsaiLogo } from "./ui/icons"
+import { SakuraLogo } from "./ui/icons"
 
 export function App() {
   const { t } = useTranslation()
@@ -49,7 +50,7 @@ export function App() {
   if (phase === "loading") {
     return (
       <div className="flex h-screen items-center justify-center bg-bg text-muted">
-        <p className="text-sm">{t("app.starting")}</p>
+        <p className="text-body">{t("app.starting")}</p>
       </div>
     )
   }
@@ -79,6 +80,15 @@ function Shell({ user }: { user: User }) {
   const [notice, setNotice] = useState<{ kind: "ok" | "info" | "err"; text: string }>()
   const chatStore = useStore(chatsStore)
   const active = chatStore.items.find((i) => i.id === activeId)
+  // The phone layout is a single pane: the list, or an open chat, or the
+  // settings/contacts/settings views — never two at once. 768px is the `md`
+  // Tailwind breakpoint the desktop shell keys off, so the two-pane layout and
+  // this mode agree with the rest of the app.
+  const wide = useMediaQuery("(min-width: 768px)")
+  const conversationOpen = view === "chat" && !!active
+  // Any pane (chat, contacts or settings) claims the whole phone screen; only
+  // the bare chat list shares it with nothing next to it.
+  const paneOpen = conversationOpen || view !== "chat"
 
   function logout(): void {
     session.logout()
@@ -201,44 +211,52 @@ function Shell({ user }: { user: User }) {
   }, [])
 
   return (
-    <div className="relative flex h-screen w-full overflow-hidden bg-bg text-text">
-      <div className="w-72 shrink-0 border-r border-border md:w-80">
-        <ChatList
-          activeId={view === "chat" ? activeId : undefined}
-          user={user}
-          view={view}
-          focusToken={focusToken}
-          onSelect={(id) => {
-            setView("chat")
-            setActiveId(id)
-          }}
-          onNav={setView}
-          onLogout={logout}
-          onSettings={() => setView("settings")}
-        />
-      </div>
+    <div className="relative flex h-screen w-full flex-col overflow-hidden bg-bg text-text">
+      <div className="flex min-h-0 flex-1">
+        {/* On phones the sidebar hides behind an open chat or a non-chat view
+            but stays mounted, so a chat-selection search or filter survives a
+            round trip; on desktop it is always beside the main pane. */}
+        <div
+          className={
+            wide ? "w-72 shrink-0 border-r border-border md:w-80" : paneOpen ? "hidden" : "w-full shrink-0"
+          }
+        >
+          <ChatList
+            activeId={view === "chat" ? activeId : undefined}
+            user={user}
+            view={view}
+            focusToken={focusToken}
+            onSelect={(id) => {
+              setView("chat")
+              setActiveId(id)
+            }}
+            onNav={setView}
+            onLogout={logout}
+          />
+        </div>
 
-      {view === "settings" ? (
-        <SettingsView user={user} onBack={() => setView("chat")} onLogout={logout} />
-      ) : view === "contacts" ? (
-        <ContactsView onBack={() => setView("chat")} onMessage={openChat} />
-      ) : active ? (
-        <Conversation
-          key={active.id}
-          chat={active}
-          user={user}
-          onBack={() => setActiveId(undefined)}
-          onOpenProfile={setProfilePeer}
-        />
-      ) : (
-        <main className="flex flex-1 items-center justify-center bg-bg">
-          <div className="text-center">
-            <SakuraBonsaiLogo className="mx-auto mb-3 h-16 w-16" />
-            <p className="text-sm font-medium text-text">Bloom</p>
-            <p className="text-sm text-muted">{t("app.pickPrompt")}</p>
-          </div>
-        </main>
-      )}
+        {view === "settings" ? (
+          <SettingsView user={user} onBack={() => setView("chat")} onLogout={logout} />
+        ) : view === "contacts" ? (
+          <ContactsView onBack={() => setView("chat")} onMessage={openChat} />
+        ) : active ? (
+          <Conversation
+            key={active.id}
+            chat={active}
+            user={user}
+            onBack={() => setActiveId(undefined)}
+            onOpenProfile={setProfilePeer}
+          />
+        ) : wide ? (
+          <main className="animate-fade-in flex flex-1 items-center justify-center bg-bg">
+            <div className="text-center">
+              <SakuraLogo className="mx-auto mb-3 h-16 w-16" />
+              <p className="text-body font-medium text-text">Bloom</p>
+              <p className="text-body text-muted">{t("app.pickPrompt")}</p>
+            </div>
+          </main>
+        ) : null}
+      </div>
 
       {switcherOpen && (
         <Switcher

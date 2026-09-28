@@ -107,6 +107,13 @@ describe("applyQuickFilter (transient sidebar toggles)", () => {
     expect(applyQuickFilter(chat({ kind: "saved" }), "channels")).toBe(false)
   })
 
+  it("private keeps direct chats only", () => {
+    expect(applyQuickFilter(chat({ kind: "direct" }), "private")).toBe(true)
+    expect(applyQuickFilter(chat({ kind: "group" }), "private")).toBe(false)
+    expect(applyQuickFilter(chat({ kind: "channel" }), "private")).toBe(false)
+    expect(applyQuickFilter(chat({ kind: "saved" }), "private")).toBe(false)
+  })
+
   it("treats an unknown filter as 'all' instead of hiding everything", () => {
     expect(applyQuickFilter(chat(), "nonsense" as QuickFilter)).toBe(true)
   })

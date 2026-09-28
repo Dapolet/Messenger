@@ -1,6 +1,6 @@
 {
   "name": "@bloom/client",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Bloom desktop messenger for macOS (Electron + electron-vite + Vite renderer)",
   "private": true,
   "type": "module",
@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@bloom/shared": "workspace:*",
+    "@phosphor-icons/react": "^2.1.10",
     "@tanstack/react-virtual": "^3.14.13",
     "dexie": "^4.4.6",
     "electron-updater": "^6.6.2",

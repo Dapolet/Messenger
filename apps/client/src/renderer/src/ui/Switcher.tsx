@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { chatsStore, jump, useStore, type ChatItem } from "../stores"
 import type { Message } from "@bloom/shared"
@@ -6,6 +6,7 @@ import i18n from "../i18n"
 import * as api from "../api"
 import { displayName, fmtChatTime, msgExcerpt } from "./helpers"
 import { Avatar } from "./Avatar"
+import { useFocusTrap, Scrim } from "./primitives"
 
 // Saved Messages is peerless, so its localized label is the only name it has.
 function chatName(chat: Pick<ChatItem, "kind" | "title" | "peer">): string {
@@ -27,6 +28,11 @@ interface MessageHit {
  * live while typing and long enough that a normal word is one request.
  */
 const SEARCH_DEBOUNCE_MS = 220
+
+/** Stable DOM id for a result row, so aria-activedescendant can point at it. */
+function optionId(i: number): string {
+  return `switcher-opt-${i}`
+}
 
 /**
  * Command-palette style chat switcher (Cmd/Ctrl+K). Lists non-archived chats,
@@ -54,6 +60,12 @@ export function Switcher({
   const [hits, setHits] = useState<MessageHit[]>([])
   const [searching, setSearching] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  const cardRef = useRef<HTMLDivElement>(null)
+  const inputId = useId()
+  const listId = `${inputId}-list`
+  // The palette is modal: Tab used to walk straight out of it and into the chat
+  // list behind, which is still mounted and still focusable.
+  useFocusTrap(cardRef, true)
 
   const q = query.trim()
   const matches = useMemo(() => {
@@ -161,30 +173,39 @@ export function Switcher({
   }
 
   return (
-    <div
-      className="absolute inset-0 z-40 flex items-start justify-center bg-black/40 pt-24 backdrop-blur-sm"
-      onClick={() => onClose()}
-    >
+    <Scrim onClose={onClose} className="items-start bg-black/40 pt-24 backdrop-blur-sm">
       <div
-        className="w-96 overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
+        ref={cardRef}
+        className="w-96 overflow-hidden rounded-dialog border border-border bg-panel shadow-lg"
+        onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
         role="dialog"
+        aria-modal="true"
         aria-label={t("switcher.placeholder")}
       >
         <div className="border-b border-border px-4 py-3">
           <input
             ref={inputRef}
+            id={inputId}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("switcher.placeholder")}
             aria-label={t("switcher.placeholder")}
-            className="w-full bg-transparent text-sm text-text outline-none placeholder:text-muted/60"
+            // Combobox, not a bare text field: the list below is its popup, and
+            // the highlighted row is announced through aria-activedescendant
+            // rather than by moving DOM focus -- which is what lets the caret
+            // stay in the field while arrowing through results.
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={total > 0 ? optionId(highlight) : undefined}
+            className="w-full bg-transparent text-body text-text outline-none placeholder:text-placeholder"
           />
         </div>
-        <div className="max-h-80 overflow-y-auto py-1">
+        <div id={listId} role="listbox" aria-label={t("switcher.placeholder")} className="max-h-80 overflow-y-auto py-1">
           {matches.length === 0 && hits.length === 0 ? (
-            <p className="px-4 py-3 text-sm text-muted">
+            <p className="px-4 py-3 text-body text-muted">
               {searching ? t("switcher.searching") : t("switcher.empty")}
             </p>
           ) : (
@@ -200,18 +221,19 @@ export function Switcher({
                     className={`flex w-full items-center gap-3 px-4 py-2.5 text-left ${
                       active ? "bg-elevated" : ""
                     }`}
+                    id={optionId(i)}
                     aria-selected={active}
                     role="option"
                   >
                     <Avatar name={name} size="sm" />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm text-text">{name}</div>
+                      <div className="truncate text-body text-text">{name}</div>
                       {chat.lastMessage && (
-                        <div className="truncate text-xs text-muted">{msgExcerpt(chat.lastMessage)}</div>
+                        <div className="truncate text-meta text-muted">{msgExcerpt(chat.lastMessage)}</div>
                       )}
                     </div>
                     {Number(chat.unreadCount) > 0 && (
-                      <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-accent-ink">
+                      <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-micro font-semibold text-accent-ink">
                         {Number(chat.unreadCount) > 99 ? "99+" : Number(chat.unreadCount)}
                       </span>
                     )}
@@ -220,7 +242,7 @@ export function Switcher({
               })}
               {hits.length > 0 && (
                 <>
-                  <div className="px-4 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted">
+                  <div className="px-4 pb-1 pt-2 text-micro font-semibold uppercase tracking-wide text-muted">
                     {t("switcher.messages")}
                   </div>
                   {hits.map((hit, i) => {
@@ -234,11 +256,12 @@ export function Switcher({
                         className={`flex w-full flex-col gap-0.5 px-4 py-2 text-left ${
                           active ? "bg-elevated" : ""
                         }`}
+                        id={optionId(index)}
                         aria-selected={active}
                         role="option"
                       >
-                        <span className="truncate text-sm text-text">{msgExcerpt(hit.msg)}</span>
-                        <span className="truncate text-xs text-muted">
+                        <span className="truncate text-body text-text">{msgExcerpt(hit.msg)}</span>
+                        <span className="truncate text-meta text-muted">
                           {hit.chatName} · {fmtChatTime(new Date(Number(hit.msg.createdAt)))}
                         </span>
                       </button>
@@ -250,6 +273,6 @@ export function Switcher({
           )}
         </div>
       </div>
-    </div>
+    </Scrim>
   )
 }
