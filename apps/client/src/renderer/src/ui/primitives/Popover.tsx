@@ -45,13 +45,19 @@ export function Popover({
 }) {
   const triggerRef = React.useRef<HTMLButtonElement>(null)
   const panelRef = React.useRef<HTMLDivElement>(null)
+  const rootRef = React.useRef<HTMLDivElement>(null)
 
   const close = React.useCallback(() => onOpenChange(false), [onOpenChange])
   useEscape(open, close)
-  useDismissOnOutside(triggerRef, open, close)
+  // The wrapper, not the trigger: the panel is a sibling of the trigger button,
+  // so scoping this to `triggerRef` classified every press inside the panel --
+  // picking an emoji, switching a tab -- as an outside press, and the popover
+  // closed on `mousedown` before the `click` of that same gesture landed.
+  useDismissOnOutside(rootRef, open, close)
 
   return (
     <div
+      ref={rootRef}
       className="relative"
       onKeyDown={(e) => {
         if (e.key === "Escape" && open) {

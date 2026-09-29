@@ -41,10 +41,18 @@ export function Menu({
   const [open, setOpen] = React.useState(false)
   const triggerRef = React.useRef<HTMLButtonElement>(null)
   const list = React.useRef<HTMLDivElement>(null)
+  const rootRef = React.useRef<HTMLDivElement>(null)
 
   const close = React.useCallback(() => setOpen(false), [])
   useEscape(open, close)
-  useDismissOnOutside(triggerRef, open, close)
+  // Scoped to the wrapper, NOT to `triggerRef`. The panel is a sibling of the
+  // trigger button, not a descendant, so passing the button made every press on
+  // a menu item read as an outside press. Dismissal happened on `mousedown`,
+  // which unmounted the item before the `click` of that same gesture could
+  // bubble to the React root -- so `onClick` never ran and no item did anything.
+  // Scoping to the wrapper treats the open panel as inside, and the item closes
+  // the menu itself once its action runs.
+  useDismissOnOutside(rootRef, open, close)
 
   React.useEffect(() => {
     if (open) focusableWithin(list.current)[0]?.focus()
@@ -71,6 +79,7 @@ export function Menu({
 
   return (
     <div
+      ref={rootRef}
       className="relative"
       // Escape from the trigger itself also closes, so a keyboard user can back
       // out without first tabbing into the list.
@@ -129,8 +138,11 @@ Menu.Item = function MenuItem({
       type="button"
       role="menuitem"
       disabled={disabled}
-      // Dismiss first, then run the action: opening a dialog from a menu item
-      // would otherwise leave the menu mounted underneath it.
+      // Dismiss, then run the action. The action may mount a dialog, and a menu
+      // left mounted underneath one sits above the scrim as dead, unclickable
+      // chrome. This is the item's own close, not the outside-press listener --
+      // by the time a click arrives the press that selected the item was
+      // already inside the menu and dismissed nothing.
       onClick={() => {
         close()
         onClick()

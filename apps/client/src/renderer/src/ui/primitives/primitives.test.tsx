@@ -12,6 +12,7 @@
 import * as React from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { Dialog } from "./Dialog"
 import { Menu } from "./Menu"
 import { Popover } from "./Popover"
@@ -351,6 +352,65 @@ describe("Menu", () => {
     expect(onPick).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole("menu")).toBeNull()
   })
+
+  it("runs an item's action on a real pointer press", async () => {
+    // This is the gesture that broke the "New group" item, and `fireEvent.click`
+    // above cannot catch it: it dispatches a lone `click` with no preceding
+    // `mousedown`, so it never exercises the outside-press listener. The panel
+    // used to be treated as outside the trigger, so the press dismissed the menu
+    // on `mousedown`, which unmounted the item before its `click` could bubble
+    // to the React root -- and `onClick` never ran. Only a press that carries
+    // the full mousedown/mouseup/click sequence reproduces that.
+    const user = userEvent.setup()
+    const onPick = vi.fn()
+    render(
+      <Menu trigger={(p) => <button type="button" {...p}>menu</button>}>
+        <Menu.Item onClick={onPick}>Share</Menu.Item>
+      </Menu>,
+    )
+    await user.click(screen.getByRole("button", { name: "menu" }))
+    await user.click(screen.getByRole("menuitem", { name: "Share" }))
+    expect(onPick).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("menu")).toBeNull()
+  })
+
+  it("runs an item's action that opens a dialog, and leaves no menu behind", async () => {
+    // The exact reported failure: the "New group" item mounts a dialog.
+    const user = userEvent.setup()
+    function Harness() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <>
+          {open && <div role="dialog">new group form</div>}
+          <Menu trigger={(p) => <button type="button" {...p}>menu</button>}>
+            <Menu.Item onClick={() => setOpen(true)}>New group</Menu.Item>
+          </Menu>
+        </>
+      )
+    }
+    render(<Harness />)
+    await user.click(screen.getByRole("button", { name: "menu" }))
+    await user.click(screen.getByRole("menuitem", { name: "New group" }))
+    expect(screen.getByRole("dialog")).toBeTruthy()
+    // The menu must be gone, or it renders over the dialog's scrim.
+    expect(screen.queryByRole("menu")).toBeNull()
+  })
+
+  it("still dismisses on a press outside the menu", async () => {
+    const user = userEvent.setup()
+    render(
+      <>
+        <button type="button">elsewhere</button>
+        <Menu trigger={(p) => <button type="button" {...p}>menu</button>}>
+          <Menu.Item onClick={() => {}}>Share</Menu.Item>
+        </Menu>
+      </>,
+    )
+    await user.click(screen.getByRole("button", { name: "menu" }))
+    expect(screen.getByRole("menu")).toBeTruthy()
+    await user.click(screen.getByRole("button", { name: "elsewhere" }))
+    expect(screen.queryByRole("menu")).toBeNull()
+  })
 })
 
 describe("IconButton ref forwarding", () => {
@@ -416,6 +476,57 @@ describe("Popover", () => {
     expect(screen.getByRole("dialog", { name: "Emoji" })).toBeTruthy()
 
     fireEvent.keyDown(window, { key: "Escape" })
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("stays open when something inside the panel is pressed", async () => {
+    // Same defect as Menu: the panel is a sibling of the trigger, so scoping the
+    // outside-press listener to the trigger made every press inside the panel --
+    // picking an emoji, switching a tab -- dismiss the popover on `mousedown`.
+    const user = userEvent.setup()
+    function Harness() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <Popover
+          open={open}
+          onOpenChange={setOpen}
+          label="Emoji"
+          trigger={(p) => <button type="button" {...p}>emoji</button>}
+        >
+          <button>inner</button>
+        </Popover>
+      )
+    }
+    render(<Harness />)
+    await user.click(screen.getByRole("button", { name: "emoji" }))
+    expect(screen.getByRole("dialog", { name: "Emoji" })).toBeTruthy()
+
+    await user.click(screen.getByRole("button", { name: "inner" }))
+    expect(screen.getByRole("dialog", { name: "Emoji" })).toBeTruthy()
+  })
+
+  it("still dismisses on a press outside", async () => {
+    const user = userEvent.setup()
+    function Harness() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <>
+          <button type="button">elsewhere</button>
+          <Popover
+            open={open}
+            onOpenChange={setOpen}
+            label="Emoji"
+            trigger={(p) => <button type="button" {...p}>emoji</button>}
+          >
+            <button>inner</button>
+          </Popover>
+        </>
+      )
+    }
+    render(<Harness />)
+    await user.click(screen.getByRole("button", { name: "emoji" }))
+    expect(screen.getByRole("dialog", { name: "Emoji" })).toBeTruthy()
+    await user.click(screen.getByRole("button", { name: "elsewhere" }))
     expect(screen.queryByRole("dialog")).toBeNull()
   })
 })
