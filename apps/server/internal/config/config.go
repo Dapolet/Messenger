@@ -94,7 +94,7 @@ func Load() (*Config, error) {
 	var l loader
 	c := &Config{
 		AppEnv:          getenv("BLOOM_APP_ENV", "development"),
-		HTTPAddr:        getenv("BLOOM_HTTP_ADDR", ":8080"),
+		HTTPAddr:        getenv("BLOOM_HTTP_ADDR", "0.0.0.0:8080"),
 		PublicURL:       getenv("BLOOM_PUBLIC_URL", "http://localhost:8080"),
 		LogLevel:        parseLogLevel(getenv("BLOOM_LOG_LEVEL", "info")),
 		DatabaseURL:     getenv("BLOOM_DATABASE_URL", devDatabaseURL),

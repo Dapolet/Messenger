@@ -180,7 +180,7 @@ this set, every client shares one bucket, so the OTP ceilings become global.
 
 | Env var                    | Default                                          | Purpose                        |
 | -------------------------- | ------------------------------------------------ | ------------------------------ |
-| `BLOOM_HTTP_ADDR`          | `:8080`                                          | listen address                 |
+| `BLOOM_HTTP_ADDR`          | `0.0.0.0:8080`                                   | listen address                 |
 | `BLOOM_PUBLIC_URL`         | `http://localhost:8080`                          | public base URL                |
 | `BLOOM_APP_ENV`            | `development`                                    | environment label              |
 | `BLOOM_LOG_LEVEL`          | `info`                                           | `debug`/`info`/`warn`/`error`  |

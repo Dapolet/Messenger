@@ -38,8 +38,8 @@ func TestLoadDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
 	if c.AppEnv != "development" {
 		t.Errorf("AppEnv = %q, want %q", c.AppEnv, "development")
 	}
-	if c.HTTPAddr != ":8080" {
-		t.Errorf("HTTPAddr = %q, want %q", c.HTTPAddr, ":8080")
+	if c.HTTPAddr != "0.0.0.0:8080" {
+		t.Errorf("HTTPAddr = %q, want %q", c.HTTPAddr, "0.0.0.0:8080")
 	}
 	if c.PublicURL != "http://localhost:8080" {
 		t.Errorf("PublicURL = %q, want %q", c.PublicURL, "http://localhost:8080")
@@ -527,7 +527,7 @@ func TestAfterInitLogsAndDoesNotPanic(t *testing.T) {
 
 	c := &Config{
 		AppEnv:          "production",
-		HTTPAddr:        ":8080",
+		HTTPAddr:        "0.0.0.0:8080",
 		AccessTokenTTL:  15 * time.Minute,
 		RefreshTokenTTL: 8760 * time.Hour,
 		MaxUploadBytes:  1 << 20,

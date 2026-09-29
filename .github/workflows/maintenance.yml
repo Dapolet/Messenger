@@ -1,0 +1,145 @@
+name: Maintenance
+
+# Nothing here builds anything. The job exists because two GitHub-side limits
+# that the workflows in this repo can hit are silent: artifacts and caches
+# both accumulate until something runs out of room, and neither is visible from
+# a CI run that passed.
+#
+# The cache half is not a hypothetical. An Actions cache is scoped to the ref
+# that created it and a tag cannot read another tag's or main's, so every v*
+# tag used to save its own copy of the pnpm store, the Go modules and the
+# Electron downloads. Eight tags had produced 83 cache entries holding three
+# distinct states - 9.1 GB for 1.3 GB of content - and the workflow changes
+# that stopped the leak only stop future tags, not what those eight left
+# behind. This is what keeps it from reappearing one lockfile bump at a time.
+on:
+  schedule:
+    # 04:17 rather than 04:00. GitHub drops the busiest top-of-hour cron
+    # candidates, and every repo that picked :00 gets dropped.
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+# Deleting caches and artifacts is an actions:write operation. Read-only
+# contents would make every deletion below a no-op that reports success.
+permissions:
+  actions: write
+  contents: read
+
+# A nightly run has nothing to lose if a push lands while it is working, and
+# cancelling it would leave whatever it had already deleted half-purged.
+concurrency:
+  group: maintenance
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: Prune caches and artifacts
+    runs-on: ubuntu-latest
+    steps:
+      # gh ships with the runner image, so this needs no third-party action.
+      - name: Report before
+        run: |
+          {
+            echo "### Before"
+            echo
+            echo '```'
+            gh api "repos/${{ github.repository }}/actions/caches?per_page=100" \
+              --jq '"caches: \(.total_count) (\([.actions_caches[].size_in_bytes] | add // 0) bytes)"'
+            gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+              --jq '"artifacts: \(.total_count) (\([.artifacts[].size_in_bytes] | add // 0) bytes)"'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Two passes, because the two problems have different shapes.
+      #
+      # Duplicate keys are the bigger of the two: GitHub's own eviction only
+      # drops a cache that has gone unused for seven days, so a burst of tags
+      # over a weekend survives intact and is indistinguishable from useful
+      # data. Entries are byte-identical for a given key, so only the newest is
+      # worth keeping and the rest are dead weight.
+      #
+      # Anything unused for a fortnight is dropped whatever its key. That is
+      # well past GitHub's own seven-day idle eviction, so it only ever sees
+      # caches that are still being written to by something.
+      - name: Prune caches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IDLE_DAYS: "14"
+        run: |
+          # Fractional seconds stripped so the timestamps are the same shape as
+          # the cutoff below; ISO 8601 in UTC sorts correctly as text, which is
+          # what lets this stay a string comparison.
+          gh api "repos/${{ github.repository }}/actions/caches?per_page=100" \
+            --jq '.actions_caches[]
+                  | "\(.last_accessed_at | sub("\\.[0-9]+Z$"; "Z"))|\(.key)|\(.id)"' \
+            > /tmp/caches.txt
+          echo "$(wc -l < /tmp/caches.txt) caches before pruning"
+
+          cutoff=$(date -u -d "$IDLE_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
+          # Sorted by key, then newest first. The first row of a key is the one
+          # to keep, and only if it is fresh; every later row of that key is a
+          # duplicate and goes regardless of its own age, since being fresh is
+          # a property of the key here - the newest entry is what any later run
+          # would restore. A key whose newest entry is already idle therefore
+          # loses every copy, which is the intent of the stale rule.
+          sort -t'|' -k2,2 -k1,1r /tmp/caches.txt \
+            | awk -F'|' -v cutoff="$cutoff" '
+                !seen[$2]++ { print (($1 >= cutoff) ? "keep" : "delete") "|" $3; next }
+                { print "delete|" $3 }
+              ' > /tmp/verdict.txt
+
+          kept=$(grep -c '^keep|' /tmp/verdict.txt || true)
+          cut=$(grep -c '^delete|' /tmp/verdict.txt || true)
+          echo "keeping $kept, deleting $cut"
+          while IFS='|' read -r _ id; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/caches/$id" >/dev/null 2>&1 \
+              && echo "deleted cache $id" \
+              || echo "::warning::could not delete cache $id"
+          done < <(grep '^delete|' /tmp/verdict.txt || true)
+
+      # Artifacts are cheap to make and expensive to keep: a three-leg release
+      # run uploads roughly 550 MB to move files between two jobs in the same
+      # run. release.yml deletes its own once the release is published, so
+      # anything still here after three days is either a failed publish, which
+      # the log will explain, or a run from before that step existed.
+      - name: Prune artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAX_AGE_DAYS: "3"
+        run: |
+          cutoff=$(date -u -d "$MAX_AGE_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
+          : > /tmp/old-artifacts.txt
+          page=1
+          while [ "$page" -le 10 ]; do
+            gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100&page=$page" \
+              --jq ".artifacts[]
+                    | \"\(.created_at | sub(\"\\\\.[0-9]+Z\$\"; \"Z\"))|\(.name)|\(.id)\"" \
+              | while IFS='|' read -r created name id; do
+                  [ -n "$id" ] || continue
+                  if [ "$created" \< "$cutoff" ]; then
+                    echo "$id|$name|$created" >> /tmp/old-artifacts.txt
+                  fi
+                done
+            page=$((page + 1))
+          done
+          echo "$(wc -l < /tmp/old-artifacts.txt | tr -d ' ') artifacts older than $MAX_AGE_DAYS days"
+          while IFS='|' read -r id name created; do
+            [ -n "$id" ] || continue
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" >/dev/null 2>&1 \
+              && echo "deleted artifact $id ($name)" \
+              || echo "::warning::could not delete artifact $id ($name)"
+          done < /tmp/old-artifacts.txt
+
+      - name: Report after
+        run: |
+          {
+            echo
+            echo "### After"
+            echo
+            echo '```'
+            gh api "repos/${{ github.repository }}/actions/caches?per_page=100" \
+              --jq '"caches: \(.total_count) (\([.actions_caches[].size_in_bytes] | add // 0) bytes)"'
+            gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+              --jq '"artifacts: \(.total_count) (\([.artifacts[].size_in_bytes] | add // 0) bytes)"'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
