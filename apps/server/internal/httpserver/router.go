@@ -55,7 +55,7 @@ func NewRouter(d *Deps) http.Handler {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
 	r.Use(realIP(d.Config))
-	r.Use(securityHeaders)
+	r.Use(securityHeaders(d.Config))
 	r.Use(cors(d.Config))
 	r.Use(accessLog(d.Metrics))
 
@@ -224,28 +224,31 @@ func realIP(cfg *config.Config) func(http.Handler) http.Handler {
 	}
 }
 
-func securityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:")
-		// HSTS, only once the response is actually over TLS. Emitting it on a
-		// plaintext origin is not a weaker version of the header: a browser
-		// would refuse to bypass it, which bricks the local `go run` stack and
-		// any operator still terminating TLS elsewhere. `isSecureRequest`
-		// accepts X-Forwarded-Proto, so this arms as soon as a proxy does.
-		//
-		// The access token rides an Authorization header and the refresh token
-		// a cookie, so an https->http downgrade on any request after the first
-		// would expose both. preload is deliberately omitted: it is not
-		// undoable once a browser has seen it.
-		if isSecureRequest(r) {
-			w.Header().Set("Strict-Transport-Security",
-				"max-age=31536000")
-		}
-		next.ServeHTTP(w, r)
-	})
+func securityHeaders(cfg *config.Config) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:")
+			// HSTS, only once the response is actually over TLS. Emitting it on a
+			// plaintext origin is not a weaker version of the header: a browser
+			// would refuse to bypass it, which bricks the local `go run` stack and
+			// any operator still terminating TLS elsewhere. `isSecureRequest`
+			// accepts X-Forwarded-Proto, so this arms as soon as a proxy does --
+			// but only from an address in the configured trusted-proxy list.
+			//
+			// The access token rides an Authorization header and the refresh token
+			// a cookie, so an https->http downgrade on any request after the first
+			// would expose both. preload is deliberately omitted: it is not
+			// undoable once a browser has seen it.
+			if isSecureRequest(cfg, r) {
+				w.Header().Set("Strict-Transport-Security",
+					"max-age=31536000")
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // cors serves the allowlist of exact browser origins from BLOOM_CORS_ORIGINS.

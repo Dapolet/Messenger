@@ -70,6 +70,17 @@ type Metrics struct {
 	// audit.AllActions. Unlabelled on purpose: the action itself is the
 	// unbounded thing, and it is named in the warn log beside this counter.
 	AuditUnknownActions prometheus.Counter
+
+	// Throttled counts requests refused by a rate limiter, labelled by the
+	// limiter's prefix (the operation being bounded) rather than by user or
+	// route, so the label set stays bounded by the number of limiters.
+	//
+	// This is the signal that a send throttle is engaging. A non-zero value is
+	// not necessarily an attack -- a user in a large chat legitimately outruns
+	// the budget -- but a sustained rise is the only evidence the ceiling is
+	// doing anything, since a limiter nobody hits and a limiter that is missing
+	// look identical from the outside.
+	Throttled *prometheus.CounterVec
 }
 
 // NewMetrics registers process and custom metrics in an isolated registry.
@@ -152,6 +163,10 @@ func NewMetrics() *Metrics {
 		Name: "bloom_audit_unknown_actions_total",
 		Help: "Audit events recorded with an action outside the declared set",
 	})
+	m.Throttled = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+		Name: "bloom_throttled_total",
+		Help: "Requests refused by a rate limiter, by operation",
+	}, []string{"op"})
 	return m
 }
 

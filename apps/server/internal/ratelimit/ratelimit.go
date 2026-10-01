@@ -26,10 +26,10 @@ type Limiter struct {
 
 // allowScript does the whole decision in one atomic script:
 //
-//	1. drop events older than the window (ZREMRANGEBYSCORE),
-//	2. count what is left (ZCARD),
-//	3. if the budget allows (or the caller counts attempts) record the event and
-//	   refresh the key TTL.
+//  1. drop events older than the window (ZREMRANGEBYSCORE),
+//  2. count what is left (ZCARD),
+//  3. if the budget allows (or the caller counts attempts) record the event and
+//     refresh the key TTL.
 //
 // Returning the final count and decision from the script, rather than
 // recomputing them after the fact, is what makes the window authoritative even
@@ -59,6 +59,38 @@ return {count, 0}
 // accumulate.
 func New(rdb *redis.Client, prefix string, max int, win time.Duration) *Limiter {
 	return &Limiter{rdb: rdb, key: prefix, ttl: 2 * win, max: max, win: win}
+}
+
+// RetryAfter reports how long a caller that has just been refused should wait
+// before retrying: the time until the oldest recorded event falls out of the
+// window, which is the earliest moment a slot can free up.
+//
+// It is a lower bound rather than a promise. The window is sliding, so a caller
+// that keeps retrying sees the bound hold steady instead of shrinking, and a
+// caller sharing the bucket with others can wait longer. Returning it lets a
+// client show a real countdown and set Retry-After, which beats having it
+// guess a fixed delay and immediately fail again.
+//
+// The limiter must have been constructed with max >= 1; a zero max means every
+// call is refused and there is no event to measure a wait from.
+func (l *Limiter) RetryAfter(ctx context.Context, bucket string) (time.Duration, error) {
+	key := fmt.Sprintf("%s:%s", l.key, bucket)
+	// The oldest surviving event is the one whose expiry frees a slot, so the
+	// answer is that event's age, not the window length. A missing key means the
+	// window is already clear, so there is nothing to wait for.
+	oldest, err := l.rdb.ZRangeWithScores(ctx, key, 0, 0).Result()
+	if err != nil {
+		return 0, err
+	}
+	if len(oldest) == 0 {
+		return 0, nil
+	}
+	score := oldest[0].Score
+	wait := l.win - time.Duration((float64(time.Now().UnixMilli())/1000-score)*float64(time.Second))
+	if wait < 0 {
+		return 0, nil
+	}
+	return wait, nil
 }
 
 // Allow reports whether bucket.id may proceed and records the attempt.
@@ -109,6 +141,11 @@ func (l *Limiter) allow(ctx context.Context, bucket string, countFailure bool) (
 	}
 	return allowed == 1, int(count), nil
 }
+
+// Name is the limiter's prefix, suitable as a bounded metric label. It is the
+// key namespace rather than a user- or route-supplied string, so labelling a
+// counter with it cannot grow the label set without bound.
+func (l *Limiter) Name() string { return l.key }
 
 // Reset clears all buckets with this prefix (used by tests).
 func (l *Limiter) Reset(ctx context.Context) error {

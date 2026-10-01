@@ -169,7 +169,7 @@ func boot(t *testing.T) *stack {
 	if err != nil {
 		t.Fatalf("minio: %v", err)
 	}
-	filesSvc := files.New(db, bucket, 25<<20)
+	filesSvc := files.New(db, metrics, bucket, 25<<20)
 	msgSvc := messages.New(db, metrics, filesSvc)
 	chatsSvc := chats.New(db, usersSvc, presenceSvc)
 

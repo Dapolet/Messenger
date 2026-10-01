@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -25,8 +26,28 @@ import (
 // binary down rather than failing one case.
 func bareRouter(t *testing.T, appEnv string) http.Handler {
 	t.Helper()
+	return bareRouterWithProxies(t, appEnv, "")
+}
+
+// bareRouterWithProxies is bareRouter with a configured trusted-proxy list.
+// `do` presents its requests from 10.0.0.7, so a test that wants a
+// X-Forwarded-* header believed needs 10.0.0.0/8 here; a test that wants it
+// refused needs the empty list that bareRouter already gives it.
+func bareRouterWithProxies(t *testing.T, appEnv, trustedProxies string) http.Handler {
+	t.Helper()
+	cfg := &config.Config{AppEnv: appEnv}
+	for _, field := range strings.Split(trustedProxies, ",") {
+		if field == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(field)
+		if err != nil {
+			t.Fatalf("bad trusted proxy prefix %q: %v", field, err)
+		}
+		cfg.TrustedProxies = append(cfg.TrustedProxies, p)
+	}
 	return NewRouter(&Deps{
-		Config:  &config.Config{AppEnv: appEnv},
+		Config:  cfg,
 		Metrics: observability.NewMetrics(),
 		// No dependency probes, so /healthz and /readyz answer 200 without a
 		// database. The dependency-failure path has its own test in the
@@ -236,16 +257,26 @@ func TestHSTSIsOnlySentOverTLS(t *testing.T) {
 		t.Errorf("HSTS over plaintext = %q, want it absent", got)
 	}
 
-	// Behind a proxy that terminated TLS, the forwarded scheme arms it.
-	rec := do(bareRouter(t, "production"), http.MethodGet, "/healthz",
+	// Behind a proxy that terminated TLS, the forwarded scheme arms it -- but
+	// only from a proxy the operator has listed. `do` presents 10.0.0.7, so
+	// trusting 10.0.0.0/8 is the deployment this case describes.
+	rec := do(bareRouterWithProxies(t, "production", "10.0.0.0/8"), http.MethodGet, "/healthz",
 		map[string]string{"X-Forwarded-Proto": "https"})
 	if got := rec.Header().Get("Strict-Transport-Security"); got == "" {
-		t.Error("HSTS missing when X-Forwarded-Proto is https")
+		t.Error("HSTS missing when X-Forwarded-Proto is https from a trusted proxy")
 	}
 	// `preload` is not undoable, so it must not ride along with the ordinary
 	// deployment.
 	if got := rec.Header().Get("Strict-Transport-Security"); strings.Contains(got, "preload") {
 		t.Errorf("HSTS = %q, must not include preload", got)
+	}
+
+	// The spoofing case, and the one that motivated gating on the proxy list:
+	// with nothing trusted, the same header from the same peer must not arm it.
+	spoofed := do(bareRouter(t, "production"), http.MethodGet, "/healthz",
+		map[string]string{"X-Forwarded-Proto": "https"})
+	if got := spoofed.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Errorf("HSTS = %q, want it absent when no proxy is trusted", got)
 	}
 }
 

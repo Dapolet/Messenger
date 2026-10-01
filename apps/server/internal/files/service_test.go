@@ -89,7 +89,7 @@ func TestImageDimensions(t *testing.T) {
 // bad sizes before any reader is consumed or storage/DB is touched (nil deps
 // here would panic were that not the case).
 func TestUploadValidatesBeforeStorage(t *testing.T) {
-	s := New(nil, nil, 10<<20)
+	s := New(nil, nil, nil, 10<<20)
 
 	for _, size := range []int64{0, -1, 30 << 20} {
 		if _, err := s.Upload(ctx, "u", UploadInput{Name: "x", Size: size, Body: strings.NewReader("x")}); !errors.Is(err, ErrTooLarge) {

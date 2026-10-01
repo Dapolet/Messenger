@@ -21,7 +21,7 @@ import {
   wallpaperStyle,
   type PlaybackTrack,
 } from "../stores"
-import { useAvatarUrl } from "../hooks"
+import { useAvatarUrl, useMediaQuery, WIDE_QUERY } from "../hooks"
 import type { ChatItem } from "../stores"
 import { jump, jumpStore } from "../stores"
 import { createDraftWriter } from "./draftWriter"
@@ -29,7 +29,7 @@ import { Avatar } from "./Avatar"
 import { NowPlayingBar } from "./NowPlayingBar"
 import { MessageSearch } from "./MessageSearch"
 import { FallingEffect } from "./Effects"
-import { GroupInfoDialog } from "./GroupInfo"
+import { GroupInfoPanel } from "./GroupInfo"
 import { ChannelPostFooter } from "./ChannelPost"
 import { Dialog, IconButton, Menu, Popover } from "./primitives"
 import { PICKER_EMOJI, STICKERS } from "./conversation/pickerData"
@@ -72,6 +72,9 @@ export function Conversation({
   user,
   onBack,
   onOpenProfile,
+  infoOpen,
+  onOpenInfo,
+  onCloseInfo,
 }: {
   chat: ChatItem
   user: User
@@ -79,6 +82,13 @@ export function Conversation({
    * out. Undefined on desktop; the header omits the arrow entirely. */
   onBack?: () => void
   onOpenProfile: (peer: User) => void
+  /** Whether the group admin panel is open. Owned by the shell rather than by
+   * this component, because on desktop the panel is a third column beside the
+   * conversation rather than something drawn on top of it — it cannot be mounted
+   * from in here. */
+  infoOpen: boolean
+  onOpenInfo: () => void
+  onCloseInfo: () => void
 }) {
   const { items, loading, loadingOlder, hasMore, error, pinned } = useStore(messagesStore)
   const { map: presenceMap } = useStore(presenceStore)
@@ -97,7 +107,10 @@ export function Conversation({
   // caller may do rather than on the chat kind alone.
   const isGroup = chat.kind === "group" || chat.kind === "channel"
   const isChannel = chat.kind === "channel"
-  const [infoOpen, setInfoOpen] = useState(false)
+  // The group admin panel is docked beside this column on desktop and modal on a
+  // phone, so the container is only mounted here when there is no room for it
+  // beside. Same breakpoint the shell reserves the column with.
+  const wide = useMediaQuery(WIDE_QUERY)
   const [myPermissions, setMyPermissions] = useState<string[] | undefined>(undefined)
   const [discussionsEnabled, setDiscussionsEnabled] = useState(true)
   const canPost = myPermissions?.includes("can_post") ?? !isChannel
@@ -280,8 +293,13 @@ export function Conversation({
   // The panel loads on open rather than with the conversation, so opening a
   // group does not pay for the member list, the invite links, and the join queue
   // of a chat the user may never administer.
+  //
+  // The load stays here rather than moving up with the flag: opening the panel
+  // should fetch once, at the moment it is asked for, and not on every render of
+  // a conversation the user merely looked at. `chatInfo.load` already discards a
+  // response that arrives after the user has moved on.
   function openInfo(): void {
-    setInfoOpen(true)
+    onOpenInfo()
     void chatInfo.load(chat.id)
   }
 
@@ -1935,7 +1953,10 @@ export function Conversation({
         </footer>
       )}
 
-      {infoOpen && isGroup && <GroupInfoDialog onClose={() => setInfoOpen(false)} />}
+      {/* Narrow only: on desktop the same panel is mounted as a third column by
+          the shell, beside this conversation rather than over it. Both are gated
+          on the same breakpoint, so exactly one of them exists at a time. */}
+      {infoOpen && isGroup && !wide && <GroupInfoPanel onClose={onCloseInfo} />}
 
       {contactShareOpen && (
         <ContactShareModal

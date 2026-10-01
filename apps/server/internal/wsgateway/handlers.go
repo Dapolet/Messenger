@@ -432,6 +432,17 @@ func (g *Gateway) sendMessageError(c *Client, reqID string, err error) {
 		}
 		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_RATE_LIMITED,
 			fmt.Sprintf("slow mode: retry in %ds", retry))
+	case errors.Is(err, messages.ErrSendRateLimited):
+		// The same wire shape as slow mode, and deliberately worded differently:
+		// this is the server's ceiling rather than a chat setting, so telling the
+		// user to look for a slow-mode slider would send them somewhere useless.
+		var throttle *messages.ThrottleError
+		retry := 0
+		if errors.As(err, &throttle) {
+			retry = int(throttle.RetryAfter.Round(time.Second) / time.Second)
+		}
+		c.sendError(reqID, rpc.ErrorCode_ERROR_CODE_RATE_LIMITED,
+			fmt.Sprintf("sending too fast: retry in %ds", retry))
 	case errors.Is(err, messages.ErrForbidden):
 		// Distinct from not-found: the client is a member and needs to know the
 		// difference, so it can disable the composer instead of retrying.

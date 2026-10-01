@@ -329,6 +329,21 @@ summary:focus-visible,
   }
 }
 
+/* Slides in from the right edge, for the info pane that joins the conversation
+   as a third column. The travel distance is a little larger than the others
+   because this surface arrives against a conversation that keeps its position:
+   the pane has to read as entering the frame rather than fading up inside it. */
+@keyframes slide-in-right {
+  from {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 .animate-rise-in {
   animation: rise-in var(--duration-base) var(--ease-out-soft) both;
 }
@@ -343,6 +358,10 @@ summary:focus-visible,
 
 .animate-fade-in {
   animation: fade-in var(--duration-base) var(--ease-out-soft) both;
+}
+
+.animate-slide-in-right {
+  animation: slide-in-right var(--duration-base) var(--ease-out-soft) both;
 }
 
 /* ---- touch ----------------------------------------------------------------

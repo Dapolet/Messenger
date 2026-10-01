@@ -31,6 +31,7 @@ import (
 	"bloom/server/internal/observability"
 	"bloom/server/internal/presence"
 	"bloom/server/internal/push"
+	"bloom/server/internal/ratelimit"
 	"bloom/server/internal/storage"
 	"bloom/server/internal/store"
 	"bloom/server/internal/sync"
@@ -109,7 +110,7 @@ func run() error {
 	presenceSvc := presence.New(rdb)
 	typingSvc := typing.New(rdb)
 	syncSvc := sync.New(db)
-	filesSvc := files.New(db, bucket, cfg.MaxUploadBytes)
+	filesSvc := files.New(db, metrics, bucket, cfg.MaxUploadBytes)
 	msgSvc := messages.New(db, metrics, filesSvc)
 	chatsSvc := chats.New(db, usersSvc, presenceSvc)
 	foldersSvc := folders.New(db)
@@ -117,6 +118,15 @@ func run() error {
 	botSvc := bots.New(db, rdb, metrics)
 
 	authSvc := auth.New(db, rdb, cfg, metrics, usersSvc)
+
+	// The per-user send ceiling. A zero limit is an explicit "disabled" setting,
+	// so the limiter is only installed when there is a budget to enforce.
+	if cfg.SendLimit > 0 {
+		msgSvc.SetSendLimiter(ratelimit.New(rdb, "rl:send:user", cfg.SendLimit, cfg.SendWindow))
+	}
+	if cfg.UploadLimit > 0 {
+		filesSvc.SetUploadLimiter(ratelimit.New(rdb, "rl:upload:user", cfg.UploadLimit, cfg.UploadWindow))
+	}
 
 	// Optional collaborators, wired one-directional after construction so the
 	// packages stay free of each other. A nil recorder writes no log, which is

@@ -20,6 +20,7 @@ import (
 	"bloom/server/internal/audit"
 	"bloom/server/internal/observability"
 	"bloom/server/internal/perms"
+	"bloom/server/internal/ratelimit"
 	"bloom/server/internal/rpc"
 	"bloom/server/internal/store"
 )
@@ -125,6 +126,24 @@ type Service struct {
 	// chats service's: nil means the moderation events are simply not written.
 	audit audit.Recorder
 
+	// sendLimiter bounds how fast one user may create messages, across all their
+	// conversations. It is optional and set after construction, because the send
+	// limiter needs the same Redis client the rest of the realtime stack holds
+	// and the package deliberately does not own one.
+	//
+	// Why it is per-user rather than per-conversation: a per-chat ceiling is
+	// trivially defeated by spreading sends across the chats a user belongs to,
+	// and the cost being bounded is not one chat but the server as a whole --
+	// every send is a transaction, a realtime fan-out and usually a push. A user
+	// in a 200k-member channel who is limited only by that channel's slow mode
+	// can still drive one message per slow-mode interval in each of hundreds of
+	// chats, and the sum is the load the server actually has to serve.
+	//
+	// It is keyed on the user rather than the address, so it applies equally to
+	// a caller behind NAT and to a WebSocket client, and a user cannot raise
+	// their own budget by reconnecting.
+	sendLimiter *ratelimit.Limiter
+
 	// now is the clock, indirected so slow mode can be tested against a
 	// 30-second window without a 30-second test. Production always reads
 	// time.Now; nothing else may set it.
@@ -134,6 +153,12 @@ type Service struct {
 func New(db *store.DB, metrics *observability.Metrics, files MediaResolver) *Service {
 	return &Service{db: db, metrics: metrics, files: files, now: time.Now}
 }
+
+// SetSendLimiter installs the per-user send throttle. A nil limiter disables the
+// throttle, which is only appropriate for tests and for a process built without
+// Redis -- the same optional-dependency contract the audit recorder and the bot
+// dispatcher use.
+func (s *Service) SetSendLimiter(l *ratelimit.Limiter) { s.sendLimiter = l }
 
 // SetAuditor wires the audit recorder in after construction.
 func (s *Service) SetAuditor(a audit.Recorder) { s.audit = a }
@@ -210,6 +235,71 @@ func (e *SlowModeError) Is(target error) bool { return target == ErrSlowMode }
 // the remaining wait from the SlowModeError itself.
 var ErrSlowMode = errors.New("messages: slow mode active")
 
+// ErrSendRateLimited is returned when a user exceeds the per-user send budget.
+// It is deliberately distinct from ErrSlowMode: slow mode is a per-conversation
+// setting an admin chose, this is a server-wide ceiling, and a client told
+// "slow mode" when it was throttled would point the user at the wrong setting.
+var ErrSendRateLimited = errors.New("messages: sending too fast")
+
+// ThrottleError reports that the send budget is exhausted and carries the wait
+// until the next slot frees, so a client can disable its composer and re-enable
+// it on a timer instead of hammering the endpoint and being refused again.
+//
+// Like SlowModeError it is a typed error behind a sentinel, because "how long"
+// is part of the answer and a bare error cannot carry it.
+type ThrottleError struct {
+	RetryAfter time.Duration
+}
+
+func (e *ThrottleError) Error() string {
+	return fmt.Sprintf("messages: rate limited, retry in %s", e.RetryAfter.Round(time.Second))
+}
+
+// Is lets errors.Is(err, ErrSendRateLimited) match.
+func (e *ThrottleError) Is(target error) bool { return target == ErrSendRateLimited }
+
+// allowSend charges one send against the sender's budget.
+//
+// It runs before any work -- before the permission check, before content
+// resolution, before the transaction -- because its purpose is to keep a
+// flooding client from reaching the database at all. An authorized user and an
+// unauthorized one are throttled identically, which is the point: the ceiling is
+// on the caller's throughput, not on the outcome of the request.
+//
+// The budget is charged, not merely checked, so a burst is capped even when the
+// sends it contains would have been rejected anyway. Not charging refusals
+// instead would let a client whose messages are all rejected keep probing the
+// database for free, which is the traffic the limiter exists to remove.
+//
+// An error from Redis fails open. The alternative -- refusing sends whenever
+// the limiter is unreachable -- turns a cache outage into a total messaging
+// outage, and the underlying budget is already bounded per conversation by slow
+// mode and by the row lock the insert takes. The failure is logged so a
+// degraded Redis is visible rather than silent.
+func (s *Service) allowSend(ctx context.Context, senderID string) error {
+	if s.sendLimiter == nil {
+		return nil
+	}
+	ok, _, err := s.sendLimiter.Allow(ctx, senderID)
+	if err != nil {
+		slog.Warn("send throttle unavailable, allowing", "err", err)
+		return nil
+	}
+	if ok {
+		return nil
+	}
+	s.metrics.Throttled.WithLabelValues(s.sendLimiter.Name()).Inc()
+	wait, err := s.sendLimiter.RetryAfter(ctx, senderID)
+	if err != nil {
+		// The caller still gets a throttle; it just gets the window length as the
+		// hint rather than the exact slot. Refusing to say anything would be worse
+		// than being a little imprecise.
+		slog.Warn("send throttle could not compute retry-after", "err", err)
+		wait = time.Minute
+	}
+	return &ThrottleError{RetryAfter: wait}
+}
+
 // Send persists a message and returns created=false when the supplied
 // client_message_id was already accepted (idempotent retry).
 // commandPrefix is the character that marks a text message as addressed to a
@@ -251,6 +341,9 @@ func (s *Service) Send(ctx context.Context, senderID string, req *rpc.SendMessag
 	}
 	if _, err := uuid.Parse(req.ClientMessageId); err != nil {
 		return nil, false, fmt.Errorf("%w: malformed client_message_id", ErrInvalid)
+	}
+	if err := s.allowSend(ctx, senderID); err != nil {
+		return nil, false, err
 	}
 	set, err := s.authorize(ctx, senderID, req.ConversationId, perms.CanPost)
 	if err != nil {
@@ -343,6 +436,9 @@ func (s *Service) Forward(ctx context.Context, senderID string, req *rpc.Forward
 	}
 	if _, err := uuid.Parse(req.SourceMessageId); err != nil {
 		return nil, false, fmt.Errorf("%w: malformed source_message_id", ErrInvalid)
+	}
+	if err := s.allowSend(ctx, senderID); err != nil {
+		return nil, false, err
 	}
 	// The forwarder must be able to read the source (source-chat membership)
 	// and place the copy — which in a channel is a permission, not just a
@@ -968,6 +1064,20 @@ func (s *Service) resolveContent(ctx context.Context, ownerID string, c *rpc.Mes
 		return marshalContent(&rpc.MessageContent{Type: &rpc.MessageContent_Gif{
 			Gif: &rpc.GifContent{File: file},
 		}})
+	case *rpc.MessageContent_Location:
+		// No file to resolve: a location is three scalars and an optional label,
+		// so there is no ownership to check and no store round trip to make. The
+		// validation that matters -- latitude and longitude in range, and the
+		// name bounded by maxLocationNameLen -- lives in marshalContent.
+		//
+		// This arm used to be missing, and the omission was invisible rather than
+		// loud: a location fell through to default and was refused as "empty
+		// content", a message that describes the failure as a malformed payload
+		// rather than an unsupported one. marshalContent has always handled the
+		// case correctly, so the client shipped a LocationBubble, a sendLocation
+		// realtime helper and a "location" outbox kind against an endpoint that
+		// could not accept any of them.
+		return marshalContent(c)
 	case *rpc.MessageContent_InlineKeyboard:
 		// No file to resolve: a button carries a label and an opaque payload, so
 		// there is no ownership to check. The validation that matters (row and
@@ -992,6 +1102,15 @@ func (s *Service) resolveContent(ctx context.Context, ownerID string, c *rpc.Mes
 	case *rpc.MessageContent_Poll:
 		return marshalContent(c)
 	default:
+		// Two different failures land here, and reporting both as "empty content"
+		// is what let the missing Location arm read as a malformed payload rather
+		// than a missing feature. An absent oneof is genuinely empty. A oneof
+		// carrying a case this build has no arm for also leaves GetType nil, but
+		// the bytes survive as unknown fields -- the gateway decodes binary, which
+		// preserves them, so that is the only thing that tells the two apart.
+		if len(c.ProtoReflect().GetUnknown()) > 0 {
+			return nil, "", fmt.Errorf("%w: unsupported content kind", ErrInvalid)
+		}
 		return nil, "", fmt.Errorf("%w: empty content", ErrInvalid)
 	}
 }
@@ -1383,6 +1502,29 @@ func safeURLEntity(raw string) bool {
 	}
 	scheme := strings.ToLower(u.Scheme)
 	return scheme == "http" || scheme == "https"
+}
+
+// storedKinds is every value the messages.kind column actually holds: the
+// strings marshalContent returns, plus the "" default that resolves to "text".
+//
+// It exists so the set is written down once. Adding a kind to the content oneof
+// without adding it here is caught by TestKindFromRowCoversStoredKinds; having
+// it stored but not filterable over HTTP is caught by the httpserver package's
+// TestSearchKindsCoversEveryStoredKind. That second gap is real: migration 0021
+// added the GIF filename leaf to search_tsv, so GIFs became searchable by name
+// while GET /v1/search/messages still answered kind=gif with a 400, and no
+// test noticed because every search test calls the service directly and never
+// traverses the handler that validates the parameter.
+var storedKinds = []string{
+	"text", "media", "file", "voice", "video",
+	"sticker", "gif", "location", "contact", "poll",
+}
+
+// StoredMessageKinds returns the values held in the messages.kind column.
+func StoredMessageKinds() []string {
+	out := make([]string, len(storedKinds))
+	copy(out, storedKinds)
+	return out
 }
 
 // kindFromRow maps the stored messages.kind to the wire MessageKind. Unknown

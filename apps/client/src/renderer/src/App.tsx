@@ -6,16 +6,50 @@ import * as desktop from "./desktop"
 import * as push from "./push"
 import * as realtime from "./realtime"
 import { chats, chatsStore, folders, session, sessionStore, useStore } from "./stores"
-import { useMediaQuery } from "./hooks"
+import { useMediaQuery, WIDE_QUERY } from "./hooks"
 import { ChatList } from "./ui/ChatList"
 import { ContactsView } from "./ui/Contacts"
 import { Conversation } from "./ui/Conversation"
+import { GroupInfoPanel } from "./ui/GroupInfo"
 import { JoinNotice } from "./ui/JoinNotice"
 import { Login } from "./ui/Login"
 import { ProfileModal } from "./ui/Profile"
 import { SettingsView } from "./ui/Settings"
 import { Switcher } from "./ui/Switcher"
 import { SakuraLogo } from "./ui/icons"
+
+/**
+ * Whether the docked group panel belongs on screen right now.
+ *
+ * Exported to be tested directly. Every term is load-bearing and they are not
+ * obvious from the call site:
+ *
+ *  - `wide`: on a phone the same panel is a modal the conversation renders, so
+ *    mounting it here too would give the phone a column it has no room for.
+ *  - `conversationOpen`: leaving to settings or contacts must take the pane with
+ *    it. It is not keyed on `activeId` alone, which is still set while the user
+ *    is elsewhere in the shell.
+ *  - `chatId === activeId`: the panel's contents come from one global store, so
+ *    a pane that outlived a chat switch shows the previous group's members and
+ *    invite links under the new group's name. This term is what prevents that
+ *    during the frame *before* the reset effect runs, since effects run after
+ *    paint.
+ */
+export function shouldMountInfoPane({
+  wide,
+  conversationOpen,
+  infoOpen,
+  chatId,
+  activeId,
+}: {
+  wide: boolean
+  conversationOpen: boolean
+  infoOpen: boolean
+  chatId: string | undefined
+  activeId: string | undefined
+}): boolean {
+  return wide && conversationOpen && infoOpen && !!chatId && chatId === activeId
+}
 
 export function App() {
   const { t } = useTranslation()
@@ -81,14 +115,39 @@ function Shell({ user }: { user: User }) {
   const chatStore = useStore(chatsStore)
   const active = chatStore.items.find((i) => i.id === activeId)
   // The phone layout is a single pane: the list, or an open chat, or the
-  // settings/contacts/settings views — never two at once. 768px is the `md`
-  // Tailwind breakpoint the desktop shell keys off, so the two-pane layout and
-  // this mode agree with the rest of the app.
-  const wide = useMediaQuery("(min-width: 768px)")
+  // settings/contacts/settings views — never two at once. `WIDE_QUERY` is the
+  // `md` Tailwind breakpoint the desktop shell keys off, so the two-pane layout
+  // and this mode agree with the rest of the app.
+  const wide = useMediaQuery(WIDE_QUERY)
   const conversationOpen = view === "chat" && !!active
   // Any pane (chat, contacts or settings) claims the whole phone screen; only
   // the bare chat list shares it with nothing next to it.
   const paneOpen = conversationOpen || view !== "chat"
+  // Which group the docked admin panel belongs to. It lives here rather than in
+  // Conversation because on desktop the panel is a sibling column, not something
+  // mounted inside the conversation — and because a panel that outlived its
+  // conversation would keep showing the previous group's members and invites.
+  const [infoOpen, setInfoOpen] = useState(false)
+  const [infoChatId, setInfoChatId] = useState<string | undefined>(undefined)
+  // Closing is also the reset: dropping the id is what stops the panel from
+  // reappearing on the next render with stale contents.
+  const closeInfo = () => {
+    setInfoOpen(false)
+    setInfoChatId(undefined)
+  }
+
+  // Leaving the conversation closes the panel. `GroupInfoPanel` reads a single
+  // global store, so leaving it mounted across a switch would show the previous
+  // group's member list, invite links and join queue under the new group's name —
+  // and every control in it acts on the group it was loaded for.
+  //
+  // The `infoChatId === active?.id` guard on the mount below is what actually
+  // hides it: effects run after paint, so without the guard the frame between
+  // the click and the effect showed the stale panel. This effect is what stops
+  // the flag from being set again later.
+  useEffect(() => {
+    if (!conversationOpen) closeInfo()
+  }, [conversationOpen, activeId])
 
   function logout(): void {
     session.logout()
@@ -266,6 +325,12 @@ function Shell({ user }: { user: User }) {
                   }
             }
             onOpenProfile={setProfilePeer}
+            infoOpen={infoOpen}
+            onOpenInfo={() => {
+              setInfoChatId(active.id)
+              setInfoOpen(true)
+            }}
+            onCloseInfo={closeInfo}
           />
         ) : wide ? (
           <main className="animate-fade-in flex flex-1 items-center justify-center bg-bg">
@@ -276,6 +341,22 @@ function Shell({ user }: { user: User }) {
             </div>
           </main>
         ) : null}
+
+        {/* The docked admin panel, a third column beside the conversation.
+            Desktop only: on a phone the same panel is a modal rendered by the
+            conversation itself, and mounting it here as well would give a phone
+            a column it has no room for. `infoChatId` is the group the panel was
+            opened for — it is only here to key the panel, since the contents come
+            from the store `openInfo` loaded. */}
+        {shouldMountInfoPane({
+          wide,
+          conversationOpen,
+          infoOpen,
+          chatId: infoChatId,
+          activeId: active?.id,
+        }) && (
+          <GroupInfoPanel key={infoChatId} onClose={closeInfo} />
+        )}
       </div>
 
       {switcherOpen && (

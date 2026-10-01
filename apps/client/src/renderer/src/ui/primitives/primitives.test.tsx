@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { Dialog } from "./Dialog"
+import { Sheet } from "./Sheet"
 import { Menu } from "./Menu"
 import { Popover } from "./Popover"
 import { IconButton } from "./IconButton"
@@ -109,6 +110,151 @@ describe("Dialog", () => {
     const dlg = screen.getByRole("dialog")
     expect(dlg.getAttribute("aria-modal")).toBe("true")
     expect(dlg.getAttribute("aria-label")).toBe("Group info")
+  })
+})
+
+describe("Sheet", () => {
+  // The distinction from Dialog is the whole point of the primitive, so these
+  // assert the *negative* space as carefully as the positive: a pane that is
+  // merely a Dialog without a scrim would still trap Tab and dismiss on outside
+  // click, and would still look like it belonged beside the conversation.
+  it("is a complementary region, not a modal dialog", () => {
+    render(
+      <Sheet onClose={() => {}} label="Group info">
+        <button type="button">inside</button>
+      </Sheet>,
+    )
+    const pane = screen.getByRole("complementary", { name: "Group info" })
+    // aria-modal is the single attribute that would tell a screen reader the
+    // conversation behind is gone, so its absence is asserted directly rather
+    // than left to the role query.
+    expect(pane.getAttribute("aria-modal")).toBeNull()
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("moves focus into the pane on open", () => {
+    render(
+      <Sheet onClose={() => {}} label="Group info">
+        <button type="button">inside</button>
+      </Sheet>,
+    )
+    expect(document.activeElement?.textContent).toBe("inside")
+  })
+
+  it("traps Tab within the pane", () => {
+    render(
+      <Sheet onClose={() => {}} label="Group info">
+        <button type="button">one</button>
+        <button type="button">two</button>
+      </Sheet>,
+    )
+    const [one, two] = screen.getAllByRole("button")
+    two?.focus()
+    fireEvent.keyDown(two as HTMLElement, { key: "Tab" })
+    expect(document.activeElement).toBe(one)
+  })
+
+  it("closes on Escape", () => {
+    const onClose = vi.fn()
+    render(
+      <Sheet onClose={onClose} label="Group info">
+        <button type="button">inside</button>
+      </Sheet>,
+    )
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("restores focus to the opener on close", () => {
+    function Harness() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            open
+          </button>
+          {open && (
+            <Sheet onClose={() => setOpen(false)} label="Group info">
+              <button type="button">inside</button>
+            </Sheet>
+          )}
+        </>
+      )
+    }
+    render(<Harness />)
+    const opener = screen.getByRole("button", { name: "open" })
+    opener.focus()
+    fireEvent.click(opener)
+    expect(document.activeElement?.textContent).toBe("inside")
+
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it("closes on a press outside the pane", () => {
+    const onClose = vi.fn()
+    render(
+      <>
+        <button type="button">conversation</button>
+        <Sheet onClose={onClose} label="Group info">
+          <button type="button">inside</button>
+        </Sheet>
+      </>,
+    )
+    fireEvent.mouseDown(screen.getByRole("button", { name: "conversation" }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not close on a drag that starts inside the pane", () => {
+    // Selecting text inside the pane and letting go over the conversation is one
+    // gesture, and the press that starts it is the only press. Dismissal is
+    // keyed on mousedown rather than click, so the release outside changes
+    // nothing -- which is the point of using mousedown for the outside check and
+    // not click, in reverse: it would take a *second* press to dismiss.
+    const onClose = vi.fn()
+    render(
+      <>
+        <button type="button">conversation</button>
+        <Sheet onClose={onClose} label="Group info">
+          <button type="button">inside</button>
+        </Sheet>
+      </>,
+    )
+    const inside = screen.getByRole("button", { name: "inside" })
+    fireEvent.mouseDown(inside)
+    fireEvent.mouseUp(screen.getByRole("button", { name: "conversation" }))
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("still closes on the next press outside after a drag", () => {
+    // The other half of the same contract: the drag must not disable dismissal.
+    // A stale "already dismissed" flag would leave the pane stuck open.
+    const onClose = vi.fn()
+    render(
+      <>
+        <button type="button">conversation</button>
+        <Sheet onClose={onClose} label="Group info">
+          <button type="button">inside</button>
+        </Sheet>
+      </>,
+    )
+    fireEvent.mouseDown(screen.getByRole("button", { name: "inside" }))
+    fireEvent.mouseUp(screen.getByRole("button", { name: "conversation" }))
+    fireEvent.mouseDown(screen.getByRole("button", { name: "conversation" }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves the conversation reachable by pointer", () => {
+    // Not an assertion about anything jsdom can measure -- a click through is
+    // never simulated by the test environment. It records the intent: the pane
+    // sets no scrim and nothing stops the click, so a press beside it lands on
+    // the conversation rather than being swallowed.
+    const { container } = render(
+      <Sheet onClose={() => {}} label="Group info">
+        <button type="button">inside</button>
+      </Sheet>,
+    )
+    expect(container.querySelector(".fixed")).toBeNull()
   })
 })
 

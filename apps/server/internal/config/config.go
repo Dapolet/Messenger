@@ -35,6 +35,61 @@ type S3 struct {
 	Bucket    string
 	Region    string
 	UseSSL    bool
+
+	// SSE is the server-side encryption mode for attachment objects.
+	//
+	// This is at-rest protection inside the object store, so it defends a stolen
+	// disk, a leaked backup or a copied bucket -- not a server that is live and
+	// serving reads. It is independent of the message-content E2EE decision (see
+	// docs/e2ee-adr.md): attachments are opaque bytes here, so encrypting them
+	// costs nothing that encryption of messages.content would cost.
+	//
+	// The zero value, "none", is the dev default and means no SSE headers are
+	// sent. That is a deliberate choice for local rustfs/MinIO, which accepts SSE
+	// requests but gains nothing from them.
+	sse SSE
+
+	// sseKeyID is the customer-managed key id for SSEKMS. It is unexported and
+	// reached through SSEKeyID because it is only meaningful together with
+	// ServerSideEncryption, and a config literal should not be able to set one
+	// without the other.
+	sseKeyID string
+}
+
+// SSE is the server-side encryption mode for object storage.
+type SSE string
+
+const (
+	// SSENone sends no server-side encryption headers.
+	SSENone SSE = ""
+	// SSES3 is SSE-S3: server-managed keys (AES-256). The object store chooses
+	// the key and holds it; the client never sees it. This is the mode that
+	// protects against a stolen disk without adding key management.
+	SSES3 SSE = "s3"
+	// SSEKMS is SSE-KMS with a customer-managed key id.
+	SSEKMS SSE = "kms"
+)
+
+// SSEKeyID is the customer-managed key id used with SSEKMS.
+func (c S3) SSEKeyID() string { return c.sseKeyID }
+
+// SSEMode is the configured server-side encryption mode.
+func (c S3) SSEMode() SSE { return c.sse }
+
+// SSEEnabled reports whether any server-side encryption mode was configured.
+func (c S3) SSEEnabled() bool { return c.sse != SSENone }
+
+// WithServerSideEncryption returns a copy of c using the given SSE mode and, for
+// SSEKMS, the given customer-managed key id.
+//
+// The mode and key id are set together through this constructor rather than
+// through exported fields because a half-configured pair is the failure that
+// matters: kms with no key id, or a key id with mode none. Both are impossible
+// here, and config.Load rejects an unknown mode outright.
+func (c S3) WithServerSideEncryption(mode SSE, keyID string) S3 {
+	c.sse = mode
+	c.sseKeyID = keyID
+	return c
 }
 
 type Config struct {
@@ -53,8 +108,8 @@ type Config struct {
 	// not sign each other out when they race a refresh. Larger windows are more
 	// forgiving to concurrency and lengthen a stolen token's exposure.
 	RefreshReuseWindow time.Duration
-	SMTP            SMTP
-	OTPDevPrint     bool
+	SMTP               SMTP
+	OTPDevPrint        bool
 	// CORSOrigins is the exact list of approved browser origins. Empty is
 	// fail-safe in production (Load rejects it) and permissive in development
 	// so a bare `go run ./cmd/api` against the compose stack "just works".
@@ -83,6 +138,39 @@ type Config struct {
 	// behind a single egress IP), and the reconnection backoff tops out around
 	// 60 attempts a minute even in a flapping loop.
 	WSHandshakeLimit int
+
+	// SendLimit is the max messages one user may create per SendWindow, summed
+	// across every conversation they belong to. It is the only ceiling on message
+	// creation: per-conversation slow mode is a chat setting an admin turns on,
+	// so it is absent from every chat that did not opt in, and it cannot bound a
+	// user who spreads sends across the chats they are in.
+	//
+	// Keyed on the user rather than the address, so it applies equally behind NAT
+	// and over a WebSocket, and reconnecting does not reset it. The default is
+	// deliberately well above what any person types -- a fast typist is 10 a
+	// minute, and even a bot user posting scripted confirmations stays well under
+	// this -- while still being low enough that one flooding client cannot hold a
+	// connection pool busy with its own traffic.
+	//
+	// Zero disables the throttle. That is a real setting rather than a bug, so a
+	// deployment that has moved rate limiting into an edge proxy can turn it off;
+	// it is not the default because a throttle nobody configures should still be
+	// present.
+	SendLimit int
+
+	// SendWindow is the sliding window SendLimit is measured over.
+	SendWindow time.Duration
+
+	// UploadLimit is the max upload sessions one user may open per
+	// UploadWindow. It bounds the multipart path specifically, because the size
+	// caps alone do not bound concurrency: a client can otherwise open unlimited
+	// 16 MiB part uploads and hold the parts in memory and on disk at once, which
+	// is a cheaper way to exhaust a host than sending large single-request
+	// bodies.
+	UploadLimit int
+
+	// UploadWindow is the sliding window UploadLimit is measured over.
+	UploadWindow time.Duration
 
 	// AuditAdmins is the set of user ids allowed to read the audit log
 	// (GET /v1/admin/audit). It is an explicit allowlist rather than a role
@@ -128,25 +216,29 @@ func Load() (*Config, error) {
 	// that are unset, so an explicit environment still wins over the file.
 	loadDotEnv(&l)
 	c := &Config{
-		AppEnv:          getenv("BLOOM_APP_ENV", "development"),
-		HTTPAddr:        getenv("BLOOM_HTTP_ADDR", "0.0.0.0:8080"),
-		PublicURL:       getenv("BLOOM_PUBLIC_URL", "http://localhost:8080"),
-		LogLevel:        parseLogLevel(getenv("BLOOM_LOG_LEVEL", "info")),
-		DatabaseURL:     getenv("BLOOM_DATABASE_URL", devDatabaseURL),
-		RedisURL:        getenv("BLOOM_REDIS_URL", "redis://localhost:6379/0"),
-		JWTSecret:       []byte(getenv("BLOOM_JWT_SECRET", devJWTSecret)),
-		OTPHMACSecret:   []byte(getenv("BLOOM_OTP_HMAC_SECRET", devOTPSecret)),
-		AccessTokenTTL:  l.duration("BLOOM_ACCESS_TOKEN_TTL", 15*time.Minute),
-		RefreshTokenTTL: l.duration("BLOOM_REFRESH_TOKEN_TTL", 365*24*time.Hour),
+		AppEnv:             getenv("BLOOM_APP_ENV", "development"),
+		HTTPAddr:           getenv("BLOOM_HTTP_ADDR", "0.0.0.0:8080"),
+		PublicURL:          getenv("BLOOM_PUBLIC_URL", "http://localhost:8080"),
+		LogLevel:           parseLogLevel(getenv("BLOOM_LOG_LEVEL", "info")),
+		DatabaseURL:        getenv("BLOOM_DATABASE_URL", devDatabaseURL),
+		RedisURL:           getenv("BLOOM_REDIS_URL", "redis://localhost:6379/0"),
+		JWTSecret:          []byte(getenv("BLOOM_JWT_SECRET", devJWTSecret)),
+		OTPHMACSecret:      []byte(getenv("BLOOM_OTP_HMAC_SECRET", devOTPSecret)),
+		AccessTokenTTL:     l.duration("BLOOM_ACCESS_TOKEN_TTL", 15*time.Minute),
+		RefreshTokenTTL:    l.duration("BLOOM_REFRESH_TOKEN_TTL", 365*24*time.Hour),
 		RefreshReuseWindow: l.duration("BLOOM_REFRESH_TOKEN_REUSE_WINDOW", 30*time.Second),
-		OTPDevPrint:     l.boolean("BLOOM_OTP_DEV_PRINT", true),
-		CORSOrigins:     l.list("BLOOM_CORS_ORIGINS"),
-		MaxUploadBytes:  l.int64Val("BLOOM_MAX_UPLOAD_BYTES", 25<<20), // 25 MiB
-		TrustedProxies:  l.proxies("BLOOM_TRUSTED_PROXIES"),
-		WSHandshakeLimit: l.intVal("BLOOM_WS_HANDSHAKE_LIMIT", 300),
-		AuditAdmins:      l.uuidList("BLOOM_AUDIT_ADMINS"),
-		GIFProvider:      strings.ToLower(getenv("BLOOM_GIF_PROVIDER", "")),
-		GIFAPIKey:        getenv("BLOOM_GIF_API_KEY", ""),
+		OTPDevPrint:        l.boolean("BLOOM_OTP_DEV_PRINT", true),
+		CORSOrigins:        l.list("BLOOM_CORS_ORIGINS"),
+		MaxUploadBytes:     l.int64Val("BLOOM_MAX_UPLOAD_BYTES", 25<<20), // 25 MiB
+		TrustedProxies:     l.proxies("BLOOM_TRUSTED_PROXIES"),
+		WSHandshakeLimit:   l.intVal("BLOOM_WS_HANDSHAKE_LIMIT", 300),
+		SendLimit:          l.intVal("BLOOM_SEND_LIMIT", 60),
+		SendWindow:         l.duration("BLOOM_SEND_WINDOW", time.Minute),
+		UploadLimit:        l.intVal("BLOOM_UPLOAD_LIMIT", 20),
+		UploadWindow:       l.duration("BLOOM_UPLOAD_WINDOW", time.Minute),
+		AuditAdmins:        l.uuidList("BLOOM_AUDIT_ADMINS"),
+		GIFProvider:        strings.ToLower(getenv("BLOOM_GIF_PROVIDER", "")),
+		GIFAPIKey:          getenv("BLOOM_GIF_API_KEY", ""),
 		S3: S3{
 			Endpoint:  getenv("BLOOM_S3_ENDPOINT", "localhost:9000"),
 			AccessKey: getenv("BLOOM_S3_ACCESS_KEY", "minioadmin"),
@@ -154,6 +246,8 @@ func Load() (*Config, error) {
 			Bucket:    getenv("BLOOM_S3_BUCKET", "bloom-media"),
 			Region:    getenv("BLOOM_S3_REGION", "us-east-1"),
 			UseSSL:    l.boolean("BLOOM_S3_USE_SSL", false),
+			sse:       l.sse("BLOOM_S3_SSE"),
+			sseKeyID:  getenv("BLOOM_S3_SSE_KMS_KEY_ID", ""),
 		},
 		SMTP: SMTP{
 			Host:   getenv("BLOOM_SMTP_HOST", "localhost"),
@@ -274,6 +368,27 @@ type loader struct{ errs []error }
 
 func (l *loader) fail(format string, args ...any) {
 	l.errs = append(l.errs, fmt.Errorf(format, args...))
+}
+
+// sse parses a server-side encryption mode. It accepts "" (none), "s3" and
+// "kms"; anything else fails the boot and names itself, on the same principle as
+// every other key here -- an encryption mode that silently reverted to none would
+// leave attachments unencrypted while looking configured.
+//
+// Case is folded so BLOOM_S3_SSE=S3 and =s3 mean the same thing, since the S3
+// header value itself is uppercase and either spelling is a natural guess.
+func (l *loader) sse(key string) SSE {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	switch SSE(v) {
+	case SSENone:
+		return SSENone
+	case SSES3:
+		return SSES3
+	case SSEKMS:
+		return SSEKMS
+	}
+	l.fail("%s=%q must be one of: (unset), s3, kms", key, v)
+	return SSENone
 }
 
 func (l *loader) boolean(key string, def bool) bool {

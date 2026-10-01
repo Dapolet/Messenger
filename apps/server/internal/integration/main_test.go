@@ -184,7 +184,7 @@ func setup() (*testEnv, error) {
 	// Object storage is optional for most integration tests: media tests skip
 	// unless MinIO is reachable, everything else runs without it. The resolver
 	// passed to messages falls back to a stub that rejects media references.
-	filesSvc, medres := openFilesOrStub(db)
+	filesSvc, medres := openFilesOrStub(db, metrics)
 
 	// Composed exactly as cmd/api does, including the audit recorder wiring, so
 	// that a test which creates a group and then reads the log is exercising the
@@ -238,7 +238,7 @@ func setup() (*testEnv, error) {
 // password. See the note in .env.example -- the objectstore credentials exist
 // twice, as MINIO_ROOT_* for the container and as BLOOM_S3_* for the server, and
 // they are meant to hold the same value.
-func openFilesOrStub(db *store.DB) (*files.Service, messages.MediaResolver) {
+func openFilesOrStub(db *store.DB, metrics *observability.Metrics) (*files.Service, messages.MediaResolver) {
 	bucket, err := storage.Open(ctx, config.S3{
 		Endpoint:  envOr("BLOOM_S3_ENDPOINT", "localhost:9000"),
 		AccessKey: envOr("BLOOM_S3_ACCESS_KEY", "minioadmin"),
@@ -247,7 +247,7 @@ func openFilesOrStub(db *store.DB) (*files.Service, messages.MediaResolver) {
 		Region:    "us-east-1",
 	})
 	if err == nil {
-		return files.New(db, bucket, 25<<20), files.New(db, bucket, 25<<20)
+		return files.New(db, metrics, bucket, 25<<20), files.New(db, metrics, bucket, 25<<20)
 	}
 	return nil, noopMedia{}
 }

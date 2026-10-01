@@ -44,6 +44,9 @@ func (h *Handlers) chunkedUploadInit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, files.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid upload")
 		return
+	case isUploadThrottled(err):
+		writeUploadThrottled(w, err)
+		return
 	case err != nil:
 		slog.Warn("init chunked upload failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "init failed")

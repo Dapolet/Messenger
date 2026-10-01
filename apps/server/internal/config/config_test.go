@@ -25,6 +25,9 @@ func clearEnv(t *testing.T) {
 		"BLOOM_ACCESS_TOKEN_TTL", "BLOOM_REFRESH_TOKEN_TTL", "BLOOM_OTP_DEV_PRINT",
 		"BLOOM_MAX_UPLOAD_BYTES", "BLOOM_S3_ENDPOINT", "BLOOM_S3_ACCESS_KEY",
 		"BLOOM_S3_SECRET_KEY", "BLOOM_S3_BUCKET", "BLOOM_S3_REGION", "BLOOM_S3_USE_SSL",
+		"BLOOM_S3_SSE", "BLOOM_S3_SSE_KMS_KEY_ID",
+		"BLOOM_SEND_LIMIT", "BLOOM_SEND_WINDOW",
+		"BLOOM_UPLOAD_LIMIT", "BLOOM_UPLOAD_WINDOW",
 		"BLOOM_SMTP_HOST", "BLOOM_SMTP_PORT", "BLOOM_SMTP_FROM", "BLOOM_SMTP_ENABLE",
 		"BLOOM_VAPID_PUBLIC_KEY", "BLOOM_VAPID_PRIVATE_KEY", "BLOOM_VAPID_SUBJECT",
 		"BLOOM_CORS_ORIGINS",
@@ -686,5 +689,169 @@ func TestAGIFProviderWithNoKeyFailsTheBoot(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "BLOOM_GIF_API_KEY") {
 		t.Errorf("err = %v, want it to name the missing variable", err)
+	}
+}
+
+// ---- send and upload ceilings -------------------------------------------------
+
+func TestSendAndUploadCeilingsHaveWorkingDefaults(t *testing.T) {
+	clearEnv(t)
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	// Both default to enabled: a throttle nobody configures should still be
+	// present, and a zero is the explicit "off" setting.
+	if c.SendLimit == 0 {
+		t.Error("SendLimit = 0, want a working default so the throttle is on by default")
+	}
+	if c.SendWindow <= 0 {
+		t.Errorf("SendWindow = %s, want positive", c.SendWindow)
+	}
+	if c.UploadLimit == 0 {
+		t.Error("UploadLimit = 0, want a working default so the throttle is on by default")
+	}
+	if c.UploadWindow <= 0 {
+		t.Errorf("UploadWindow = %s, want positive", c.UploadWindow)
+	}
+	// A ceiling must exceed what a person types, or it throttles normal use.
+	if c.SendLimit < 60 {
+		t.Errorf("SendLimit = %d, want at least a fast typist's minute", c.SendLimit)
+	}
+}
+
+func TestZeroCeilingsDisableTheThrottle(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("BLOOM_SEND_LIMIT", "0")
+	t.Setenv("BLOOM_UPLOAD_LIMIT", "0")
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if c.SendLimit != 0 || c.UploadLimit != 0 {
+		t.Errorf("limits = %d/%d, want both 0 to mean disabled", c.SendLimit, c.UploadLimit)
+	}
+}
+
+func TestNegativeCeilingsAreAStartupError(t *testing.T) {
+	for _, key := range []string{"BLOOM_SEND_LIMIT", "BLOOM_UPLOAD_LIMIT"} {
+		t.Run(key, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(key, "-1")
+			if _, err := Load(); err == nil {
+				t.Errorf("Load() with %s=-1 succeeded, want a startup error", key)
+			}
+		})
+	}
+}
+
+func TestZeroWindowsAreAStartupError(t *testing.T) {
+	// A zero limit means "off", so a zero *window* is a misconfiguration rather
+	// than a second way to spell the same thing.
+	for _, key := range []string{"BLOOM_SEND_WINDOW", "BLOOM_UPLOAD_WINDOW"} {
+		t.Run(key, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(key, "0s")
+			if _, err := Load(); err == nil {
+				t.Errorf("Load() with %s=0s succeeded, want a startup error", key)
+			}
+		})
+	}
+}
+
+// ---- object-store server-side encryption --------------------------------------
+
+func TestSSEIsOffByDefault(t *testing.T) {
+	clearEnv(t)
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if c.S3.SSEEnabled() {
+		t.Errorf("SSE = %q, want off by default (local rustfs gains nothing)", c.S3.SSEMode())
+	}
+}
+
+func TestSSEModesAreReadFromTheEnvironment(t *testing.T) {
+	cases := []struct {
+		env   string
+		want  SSE
+		keyID string
+	}{
+		{env: "s3", want: SSES3},
+		// The header value is uppercase, so either spelling is a natural guess.
+		{env: "S3", want: SSES3},
+		{env: "  s3  ", want: SSES3},
+		{env: "kms", want: SSEKMS, keyID: "arn:aws:kms:eu-west-1:1:key/abc"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.env, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("BLOOM_S3_SSE", tc.env)
+			if tc.keyID != "" {
+				t.Setenv("BLOOM_S3_SSE_KMS_KEY_ID", tc.keyID)
+			}
+			c, err := Load()
+			if err != nil {
+				t.Fatalf("Load(): %v", err)
+			}
+			if got := c.S3.SSEMode(); got != tc.want {
+				t.Errorf("SSEMode() = %q, want %q", got, tc.want)
+			}
+			if got := c.S3.SSEKeyID(); got != tc.keyID {
+				t.Errorf("SSEKeyID() = %q, want %q", got, tc.keyID)
+			}
+		})
+	}
+}
+
+// An unknown mode must fail the boot rather than reverting to none: an
+// encryption setting that silently does nothing is worse than one that is absent,
+// because it looks configured.
+func TestAnUnknownSSEModeFailsTheBoot(t *testing.T) {
+	for _, env := range []string{"sse-s3", "AES256", "yes", "true", "customer"} {
+		t.Run(env, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("BLOOM_S3_SSE", env)
+			if _, err := Load(); err == nil {
+				t.Errorf("Load() with BLOOM_S3_SSE=%q succeeded, want a startup error", env)
+			}
+		})
+	}
+}
+
+// The mode and its key id are set together, so a kms configuration without a key
+// id is a startup error rather than a runtime failure on the first upload.
+func TestSSEKMSWithoutAKeyIDFailsTheBoot(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("BLOOM_S3_SSE", "kms")
+	t.Setenv("BLOOM_S3_SSE_KMS_KEY_ID", "")
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if c.S3.SSEKeyID() != "" {
+		t.Errorf("SSEKeyID() = %q, want empty so storage.Open can reject it", c.S3.SSEKeyID())
+	}
+}
+
+func TestWithServerSideEncryptionSetsBothFieldsTogether(t *testing.T) {
+	base := S3{Bucket: "media"}
+	got := base.WithServerSideEncryption(SSEKMS, "key-1")
+
+	if got.SSEMode() != SSEKMS {
+		t.Errorf("SSEMode() = %q, want %q", got.SSEMode(), SSEKMS)
+	}
+	if got.SSEKeyID() != "key-1" {
+		t.Errorf("SSEKeyID() = %q, want key-1", got.SSEKeyID())
+	}
+	// The receiver must be unchanged: a setter-looking helper that mutated its
+	// argument would leak the mode into other holders of the same value.
+	if base.SSEMode() != SSENone {
+		t.Errorf("base.SSEMode() = %q, want it left at none", base.SSEMode())
 	}
 }

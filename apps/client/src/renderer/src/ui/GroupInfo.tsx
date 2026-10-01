@@ -11,7 +11,8 @@ import {
   type MemberItem,
 } from "../stores"
 import { Avatar } from "./Avatar"
-import { Button, Dialog, IconButton, Segmented, Switch, TextField } from "./primitives"
+import { Button, Dialog, IconButton, Segmented, Sheet, Switch, TextField } from "./primitives"
+import { useMediaQuery, WIDE_QUERY } from "../hooks"
 import * as I from "./icons"
 
 /**
@@ -31,7 +32,14 @@ type Tab = "members" | "invites" | "requests"
 /** Slow-mode choices are fixed steps rather than a free-form field. */
 const SLOW_MODES = [0, 10, 30, 60, 300, 900, 3600]
 
-export function GroupInfoDialog({ onClose }: { onClose: () => void }) {
+/**
+ * The admin panel, whichever container `Shell` picks for the current breakpoint.
+ *
+ * Named for the panel rather than for the dialog because it is no longer only a
+ * dialog: on desktop it is docked beside the conversation and the conversation
+ * stays usable behind it.
+ */
+export function GroupInfoPanel({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
   const { info, loading, error, saving } = useStore(chatInfoStore)
   const canReview = info?.myPermissions.includes("can_review_join_requests") ?? false
@@ -87,6 +95,13 @@ export function GroupInfoDialog({ onClose }: { onClose: () => void }) {
  * and the panel's own body needed no changes. It previously had no focus trap,
  * no Escape handler and no focus restore, so Tab walked out into the chat behind
  * and closing left focus on the body.
+ *
+ * It now picks its own container from the same breakpoint the shell reserves room
+ * with: docked beside the conversation on desktop, a modal on a phone. Deciding
+ * here rather than taking a prop is what keeps the container consistent with the
+ * layout that mounted it — the caller cannot ask for a modal in the desktop row
+ * and get one, which is exactly the failure mode that would put the panel
+ * awkwardly inside the conversation column.
  */
 function Shell({
   onClose,
@@ -97,6 +112,16 @@ function Shell({
   title: string
   children: React.ReactNode
 }) {
+  const wide = useMediaQuery(WIDE_QUERY)
+
+  if (wide) {
+    return (
+      <Sheet onClose={onClose} label={title}>
+        <Sheet.Header title={title} onClose={onClose} />
+        <Sheet.Body>{children}</Sheet.Body>
+      </Sheet>
+    )
+  }
   return (
     <Dialog onClose={onClose} label={title}>
       <Dialog.Header title={title} onClose={onClose} />

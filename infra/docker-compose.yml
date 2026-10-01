@@ -59,6 +59,18 @@ services:
     environment:
       RUSTFS_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
       RUSTFS_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      # SSE-S3 needs a master key here or rustfs refuses every encrypted write
+      # with "SSE-S3 requires RUSTFS_SSE_S3_MASTER_KEY to be set to a base64
+      # encoded 32-byte key when KMS is not configured". Verified against
+      # rustfs 1.0.0: without this, BLOOM_S3_SSE=s3 fails on the first Put.
+      #
+      # The value is a fixed literal, not a generated secret, because a *changing*
+      # key makes every object written under the old one unreadable — including
+      # across a `docker compose up` that regenerates the value. That is fine
+      # here and only here: this is a disposable local store, and the real
+      # deployment configures KMS on the store side, not a key in a compose file.
+      # Treat anything encrypted with this key as unencrypted.
+      RUSTFS_SSE_S3_MASTER_KEY: ${RUSTFS_SSE_S3_MASTER_KEY:-Ymxvb20tbG9jYWwtcnVzdGZzLXNzZS1tYXN0ZXIta2U=}
     ports:
       - "9000:9000"
       - "9001:9001"

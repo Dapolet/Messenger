@@ -11,6 +11,7 @@
  * contains a colour literal.
  */
 export { Dialog, Scrim } from "./Dialog"
+export { Sheet } from "./Sheet"
 export { Button } from "./Button"
 export { IconButton } from "./IconButton"
 export { TextField, TextArea } from "./TextField"

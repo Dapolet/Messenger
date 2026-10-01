@@ -66,6 +66,11 @@ func (s *Service) InitUpload(ctx context.Context, ownerID string, kind rpc.Media
 	if size <= 0 || size > s.maxBytes {
 		return nil, ErrTooLarge
 	}
+	// Before CreateMultipartUpload, so a refused session does not leave an
+	// orphaned multipart upload in the bucket.
+	if err := s.allowUploadSession(ctx, ownerID); err != nil {
+		return nil, err
+	}
 	switch kind {
 	case rpc.MediaKind_MEDIA_KIND_PHOTO,
 		rpc.MediaKind_MEDIA_KIND_FILE,

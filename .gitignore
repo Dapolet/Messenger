@@ -31,4 +31,5 @@ apps/server/tmp/
 docs
 notes.md
 .opencode
+.vscode
 
