@@ -1,0 +1,35 @@
+# Dev image for the API, so `docker compose --profile dev up -d` can run it as a
+# container that the Docker daemon restarts on boot. Not a production image: it
+# carries the toolchain and a bind-mounted source tree, and it runs `go run` so a
+# `restart` picks up edited Go files without a rebuild step.
+#
+# Build context is apps/server, not the repo root, because the module here is
+# self-contained (`module bloom/server`). Only go.mod/go.sum are copied before the
+# dependency download so that editing a .go file does not invalidate the layer.
+#
+# Alpine rather than the default Debian base is safe here and worth it: every
+# dependency is pure Go (pgx, minio-go, go-redis, chi, webpush-go — no CGO, no
+# sqlite), so there is no cgo toolchain to install and the image stays small
+# enough that `--build` feels instant.
+FROM golang:1.27-alpine
+
+# Only the *build* cache is redirected, and deliberately not the module cache.
+# compose bind-mounts a host directory over /cache/go-build to keep compiled
+# artifacts warm across image rebuilds, but the module cache stays baked into the
+# image at its default /go/pkg/mod: a bind mount over an image directory hides
+# whatever that image put there, so mounting /cache/go-mod would shadow the
+# `go mod download` layer with an empty host directory and re-download every
+# dependency on every container start.
+ENV GOCACHE=/cache/go-build
+
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+EXPOSE 8080
+
+# `go run`, matching `pnpm dev:server`, rather than a compiled binary: the source
+# tree is bind-mounted over this directory, so the intent is to rebuild on
+# restart instead of shipping a stale binary.
+CMD ["go", "run", "./cmd/api"]

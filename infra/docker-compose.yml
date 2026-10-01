@@ -77,6 +77,95 @@ services:
       - "1025:1025"
       - "8025:8025"
 
+  # The API, containerised so that `restart: unless-stopped` can do what a
+  # restart policy is for: the Docker daemon starts this on every boot, so it
+  # comes back by itself when Docker Desktop launches. It is the one service the
+  # daemon owns end to end, which is why the four above carry no restart policy
+  # and stay explicit — `docker compose up -d` still means "the infrastructure",
+  # exactly as the README describes.
+  #
+  # Behind a profile so that stays true. `docker compose up -d` has no `--profile`
+  # and therefore never selects this, while `docker compose --profile dev up -d`
+  # brings up the whole stack including the API. Note that the profile gates what
+  # `compose up` *manages*; the Docker daemon does not know about profiles, so
+  # once the container exists the restart policy applies on every daemon start.
+  #
+  # It lives in this file rather than a second one for one reason: it resolves
+  # postgres, redis, objectstore and mailpit by service name, which only works on
+  # the shared `bloom_default` network. A separate compose file is a separate
+  # project with its own network, and would need `networks: {default: {external:
+  # bloom_default}}` — a coupling that breaks silently the first time the network
+  # is recreated.
+  server:
+    profiles: ["dev"]
+    build:
+      # apps/server is its own Go module, so it is the build context on its own.
+      # `../` is required, not decorative: Compose resolves a relative path in an
+      # `include:`d file against *that file's* directory, not the project
+      # directory the root stub pins. Every path below climbs out of infra/ for
+      # the same reason, and all four would otherwise resolve to infra/<path> —
+      # a path that does not exist, or worse, one that quietly falls back to a
+      # built-in default the way an unreadable .env does.
+      context: ../apps/server
+      dockerfile: Dockerfile.dev
+    pull_policy: if_not_present
+    restart: unless-stopped
+    # Ordering applies within a single `compose up`, so this is what stops a cold
+    # start from failing. It does *not* apply when the daemon restarts containers
+    # on its own: that path knows nothing about depends_on, which is why the API
+    # comes back before the infrastructure it needs and retries until it is there.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      objectstore:
+        condition: service_healthy
+    # `unless-stopped` rather than `always`, so an intentional
+    # `docker compose --profile dev stop server` survives a Docker restart
+    # instead of being undone by it.
+    environment:
+      BLOOM_HTTP_ADDR: 0.0.0.0:8080
+      # The four host-scoped settings, and only these. Inside the container
+      # `localhost` is the container, so each has to name a service. They are
+      # declared in `environment:`, which outranks `env_file:`, so .env itself
+      # stays the single source of truth for credentials and nothing has to be
+      # duplicated or edited there.
+      BLOOM_DATABASE_URL: postgres://${POSTGRES_USER:-bloom}:${POSTGRES_PASSWORD:-bloom}@postgres:5432/${POSTGRES_DB:-bloom}?sslmode=disable
+      BLOOM_REDIS_URL: redis://redis:6379/0
+      BLOOM_SMTP_HOST: mailpit
+      # Not in .env at all: config.go defaults this to `localhost:9000`, so
+      # without the override the API silently points its object-store client at
+      # itself and every attachment fails with "Access Denied".
+      BLOOM_S3_ENDPOINT: objectstore:9000
+      # BLOOM_PUBLIC_URL is deliberately NOT rewritten. It is the URL the browser
+      # and outbound mail see, and the port is published to the host, so
+      # `localhost:8080` is already correct from outside the network.
+    env_file:
+      - ../.env
+    ports:
+      # Loopback only: this API has session cookies and a WebSocket, and there is
+      # no reason for it to be reachable from the LAN.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ../apps/server:/src
+      # The Go build cache, on the host, as a bind mount rather than a named
+      # volume: the documented `docker compose down -v` reset deletes pgdata,
+      # redisdata and miniodata on purpose, and there is no reason it should also
+      # discard compiled artifacts and force a cold rebuild. The module cache is
+      # not mounted — it is baked into the image, and see Dockerfile.dev for why
+      # mounting it would defeat its own layer.
+      - ../.docker-cache/go-build:/cache/go-build
+    healthcheck:
+      # busybox wget, present in golang:1.27-alpine. /readyz rather than /healthz
+      # because it is the endpoint that proves the database and Redis are
+      # actually reachable, which is the only interesting failure mode here.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/readyz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+
 volumes:
   pgdata:
   redisdata:

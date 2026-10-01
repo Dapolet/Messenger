@@ -81,6 +81,8 @@ apps/client      Electron/Vite desktop client (React 19 + Tailwind v4)
 packages/shared  bloom.v1 protobuf — Go (buf) + TS (protobuf-es v2) via @bloom/shared
 infra/           PostgreSQL + Redis + object storage + Mailpit dev stack
 docker-compose.yml  stub that includes infra/ so `docker compose` finds .env
+apps/server/Dockerfile.dev  dev image for the API container (`dev` profile)
+scripts/         launchd installer for the `dev:web` auto-start job
 .github/workflows/  CI on every push, installers on a v* tag
 docs/            plan / progress session notes (gitignored)
 ```
@@ -127,6 +129,10 @@ This starts four services:
 | `redis`     | `6379`                | Pub/sub fan-out, presence, sessions    | `redis-cli ping`     |
 | `objectstore` | `9000` API / `9001` UI| Object storage for attachments (rustfs, S3-compatible) | `/minio/health/live` |
 | `mailpit`   | `1025` SMTP / `8025` UI | Dev SMTP sink for auth emails         | —                    |
+A fifth service, `server`, is defined here but sits behind `profiles: ["dev"]` and
+is therefore **not** started by any command above — see
+[Running the dev stack on Docker launch](#running-the-dev-stack-on-docker-launch).
+
 
 There is no init job. Object storage used to have one (`minio-init`) that set a
 public-read policy on the bucket; it was removed when the bucket was made
@@ -414,6 +420,10 @@ app for three targets and attaches them to one GitHub Release:
 macOS ships **one universal binary** rather than separate arm64 and x64 builds.
 The reason is in the updater: `Provider.getChannelFilePrefix` appends an arch
 suffix on Linux but not on darwin, so every Mac reads the same flat
+There is also a container for this, which restarts itself when Docker starts — see
+[Running the dev stack on Docker launch](#running-the-dev-stack-on-docker-launch).
+Either way the API is on `http://localhost:8080`.
+
 `latest-mac.yml`. Two architectures building that file separately would
 overwrite each other's metadata and hand one architecture the other's build.
 
@@ -423,6 +433,9 @@ prerelease tag writes its channel instead: `v0.1.0-rc.1` produces `rc-mac.yml`,
 `rc.yml` and `rc-linux.yml`. That is the same rule the client follows — a build
 on `0.1.0-rc.1` requests the `rc` channel — so prerelease tags publish metadata
 that stable-channel clients deliberately do not read. The publish job derives
+`dev:web` stays a host process and can be started for you at login, also covered
+in [Running the dev stack on Docker launch](#running-the-dev-stack-on-docker-launch).
+
 the channel from the tag and fails if the metadata for it is absent.
 
 The Windows installer is named `Bloom-<v>-Setup.exe` rather than
@@ -438,6 +451,99 @@ different version and push a matching tag. Each leg builds on its own native
 host, and the filename sets do not collide. Blockmaps are uploaded too, so
 updates are differential rather than a fresh ~170 MB download every time. The
 job refuses to publish if any of the three `latest*.yml` files is missing,
+## Running the dev stack on Docker launch
+
+Both dev servers can come up by themselves when Docker Desktop starts: the API as
+a container the Docker daemon owns, the web dev server as a launchd job. Neither
+is required — the manual commands above always work — so this is purely about not
+having to open two terminals every morning.
+
+| Piece              | How it runs                          | Recovers from       |
+| ------------------ | ------------------------------------ | ------------------- |
+| API (`dev:server`) | container `bloom-server-1`, `restart: unless-stopped` | crash, Docker restart |
+| Web (`dev:web`)    | LaunchAgent `com.bloom.devweb`        | login only (see below) |
+
+### The API as a container
+
+```sh
+docker compose up -d                       # infrastructure, unchanged
+docker compose --profile dev up -d --build # …and the API
+```
+
+The API lives in `infra/docker-compose.yml` behind `profiles: ["dev"]`, so plain
+`docker compose up -d` still means the four infrastructure services and nothing
+else. `restart: unless-stopped` is what makes it come back on its own: the Docker
+daemon starts every container carrying that policy when it boots, and Docker
+Desktop starting at login (Settings → General) is the trigger.
+
+Watch and restart it like any other service:
+
+```sh
+docker compose logs -f server              # includes `auth: otp code code=…`
+docker compose --profile dev restart server # after editing Go code
+docker compose --profile dev stop server   # stays down across Docker restarts
+```
+
+Notes worth knowing before you rely on it:
+
+- **It crash-loops until the infrastructure is up.** On a Docker restart the API
+  comes back before Postgres and Redis, because `depends_on` only orders a
+  `compose up` and the daemon knows nothing about it. It retries on its own
+  (`unless-stopped` backs off up to a minute) and settles as soon as you run
+  `docker compose up -d`. If you would rather it never look broken, add
+  `restart: unless-stopped` to the four infrastructure services too.
+- **The image runs `go run`, not a compiled binary**, so it is a development
+  image, not a deployment one. Editing Go code needs a `restart`; there is no
+  file watcher.
+- **Paths in this file are written `../`-relative.** Compose resolves a relative
+  path in an `include:`d file against *that file's* directory, not the project
+  directory the root stub pins, so `env_file: .env` here would look for
+  `infra/.env` and silently fall back to built-in defaults.
+- The container reaches the infrastructure by service name
+  (`postgres`/`redis`/`objectstore`/`mailpit`), so it must share the compose
+  project — which is why it is in this file rather than a second one. It publishes
+  `8080` on **loopback only**, and does not rewrite `BLOOM_PUBLIC_URL`: that value
+  is what the browser and outbound mail see, and the port is published.
+
+### The web dev server as a launchd job
+
+`dev:web` stays on the host. It has to: Vite is what serves the browser tab, and
+its config deliberately binds `127.0.0.1` so the renderer is never advertised on
+the LAN. A host process gets no restart policy, hence launchd.
+
+```sh
+scripts/install-dev-autostart.sh              # install, or reinstall after edits
+scripts/install-dev-autostart.sh --uninstall  # remove
+```
+
+The job starts at login and polls until `docker info` succeeds, then until
+`/readyz` answers, then runs `pnpm dev:web`. Docker Desktop exposes no post-start
+hook, which is why it polls; waiting is better than starting blind, because
+otherwise the first page load hits a WebSocket the API has not opened yet.
+
+```sh
+tail -f /tmp/bloom-dev-web.log               # stdout; .err.log for stderr
+launchctl print gui/$(id -u)/com.bloom.devweb   # status
+launchctl kickstart -k gui/$(id -u)/com.bloom.devweb   # restart it by hand
+launchctl bootout gui/$(id -u)/com.bloom.devweb        # stop it until next login
+```
+
+Three things that are deliberate and will otherwise look like bugs:
+
+- **No `KeepAlive`.** If launchd respawned a Vite you stopped, the replacement
+  would fail on the occupied port and respawn again. A dev server you stopped
+  stays stopped; use `kickstart` to bring it back.
+- **`PATH` is baked into the plist** at install time, because launchd jobs start
+  with `/usr/bin:/bin:/usr/sbin:/sbin` — no Homebrew `docker`, no nvm `pnpm`.
+  After switching node versions or changing `PATH`, re-run the installer.
+- **The job clears port 5173 before starting**, but only for a Vite whose command
+  line names this checkout. `pnpm` does not forward the signal launchd sends on
+  bootout to Vite, so a stopped job can leave an orphan holding the port; Vite's
+  answer to that is not an error but `Port 5173 is in use, trying another one...`,
+  which serves on 5174 and leaves the browser talking to a stale server. A
+  listener that is *not* this checkout's is never killed — you get a warning and
+  Vite's own port fallback.
+
 because a release whose metadata is absent installs fine and then never learns
 that a newer version exists.
 
