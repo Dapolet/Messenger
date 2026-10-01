@@ -13,6 +13,12 @@ import (
 // test independently runnable regardless of what the developer's shell exports.
 func clearEnv(t *testing.T) {
 	t.Helper()
+	// Load() also discovers a .env by walking up from the working directory, so
+	// a test that ran from the checkout would inherit the developer's real
+	// credentials. Moving to an empty temp directory is what makes these tests
+	// hermetic; without it, the only honest way to keep them passing would be
+	// for the developer to have no .env.
+	t.Chdir(t.TempDir())
 	for _, key := range []string{
 		"BLOOM_APP_ENV", "BLOOM_HTTP_ADDR", "BLOOM_PUBLIC_URL", "BLOOM_LOG_LEVEL",
 		"BLOOM_DATABASE_URL", "BLOOM_REDIS_URL", "BLOOM_JWT_SECRET", "BLOOM_OTP_HMAC_SECRET",
@@ -557,5 +563,128 @@ func TestAfterInitLogsAndDoesNotPanic(t *testing.T) {
 	c.AfterInit()
 	if !strings.Contains(buf.String(), "push_enabled=true") {
 		t.Errorf("AfterInit with a VAPID key: want push_enabled=true, got: %s", buf.String())
+	}
+}
+
+func TestIsAuditAdminFailsClosed(t *testing.T) {
+	// The empty allowlist has to mean "nobody", not "everybody". An unset or
+	// blank BLOOM_AUDIT_ADMINS is the default for every deployment, so reading
+	// it as a wildcard would hand the whole security log to the first caller
+	// who authenticates.
+	clearEnv(t)
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if len(c.AuditAdmins) != 0 {
+		t.Fatalf("unset BLOOM_AUDIT_ADMINS parsed as %v, want empty", c.AuditAdmins)
+	}
+	if c.IsAuditAdmin("11111111-1111-1111-1111-111111111111") {
+		t.Error("IsAuditAdmin granted access with an empty allowlist; want fail-closed")
+	}
+	if c.IsAuditAdmin("") {
+		t.Error("IsAuditAdmin granted access to the empty user id")
+	}
+}
+
+func TestIsAuditAdminReadsACommaSeparatedAllowlist(t *testing.T) {
+	clearEnv(t)
+	// Spaces and blank entries are what a hand-edited .env actually looks like,
+	// and the allowlist is compared by exact string equality, so trimming here is
+	// the difference between a working setting and one that silently authorizes
+	// nobody.
+	t.Setenv("BLOOM_AUDIT_ADMINS", " 11111111-1111-1111-1111-111111111111 , ,22222222-2222-2222-2222-222222222222, 11111111-1111-1111-1111-111111111111 ")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if len(c.AuditAdmins) != 2 {
+		t.Errorf("got %d admins %v, want 2 — blank entries and duplicates should collapse", len(c.AuditAdmins), c.AuditAdmins)
+	}
+	for _, id := range []string{"11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"} {
+		if !c.IsAuditAdmin(id) {
+			t.Errorf("IsAuditAdmin(%s) = false, want true", id)
+		}
+	}
+	if c.IsAuditAdmin("33333333-3333-3333-3333-333333333333") {
+		t.Error("IsAuditAdmin granted access to a user that is not in the allowlist")
+	}
+}
+
+func TestMalformedAuditAdminIsAStartupError(t *testing.T) {
+	// A misspelled id is indistinguishable from an operator who never got around
+	// to adding themselves, and both leave the log with no reader. Failing the
+	// boot says which entry is wrong; shipping would not notice until someone
+	// asked for the log during an incident.
+	clearEnv(t)
+	t.Setenv("BLOOM_AUDIT_ADMINS", "11111111-1111-1111-1111-111111111111,not-a-uuid")
+	c, err := Load()
+	if err == nil {
+		t.Fatalf("Load() accepted a malformed admin id, returning %+v", c)
+	}
+	if c != nil {
+		t.Error("Load() returned a config alongside the error; callers must not use it")
+	}
+	if !strings.Contains(err.Error(), "BLOOM_AUDIT_ADMINS") || !strings.Contains(err.Error(), "not-a-uuid") {
+		t.Errorf("error should name the key and the offending entry, got %v", err)
+	}
+}
+
+func TestGIFProviderIsOptional(t *testing.T) {
+	// The default is off, and it has to stay off without a key: a dev checkout
+	// should not need a provider account to run the server.
+	clearEnv(t)
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if c.GIFProvider != "" || c.GIFAPIKey != "" {
+		t.Errorf("gif config = %q/%q, want both empty", c.GIFProvider, c.GIFAPIKey)
+	}
+}
+
+func TestGIFProviderAcceptsTheTwoKnownNames(t *testing.T) {
+	for _, name := range []string{"tenor", "giphy", "TENOR", "Giphy"} {
+		clearEnv(t)
+		t.Setenv("BLOOM_GIF_PROVIDER", name)
+		t.Setenv("BLOOM_GIF_API_KEY", "k")
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("%s: Load(): %v", name, err)
+		}
+		// Lowercased so New() and the config cannot disagree about which
+		// provider was configured.
+		if c.GIFProvider != strings.ToLower(name) {
+			t.Errorf("%s: provider = %q, want it lowercased", name, c.GIFProvider)
+		}
+	}
+}
+
+func TestAnUnknownGIFProviderFailsTheBoot(t *testing.T) {
+	// Falling back to "off" would turn a typo into a silently disabled feature:
+	// the route would 404 forever and nothing would say why.
+	clearEnv(t)
+	t.Setenv("BLOOM_GIF_PROVIDER", "tener")
+	t.Setenv("BLOOM_GIF_API_KEY", "k")
+	_, err := Load()
+	if err == nil {
+		t.Fatal("a misspelled provider booted, want a refusal")
+	}
+	if !strings.Contains(err.Error(), "BLOOM_GIF_PROVIDER") {
+		t.Errorf("err = %v, want it to name the variable", err)
+	}
+}
+
+func TestAGIFProviderWithNoKeyFailsTheBoot(t *testing.T) {
+	// This is the case that would otherwise be worst: the tab renders, the route
+	// answers, and every search fails at runtime with nothing wrong on the server.
+	clearEnv(t)
+	t.Setenv("BLOOM_GIF_PROVIDER", "giphy")
+	_, err := Load()
+	if err == nil {
+		t.Fatal("a provider with no key booted, want a refusal")
+	}
+	if !strings.Contains(err.Error(), "BLOOM_GIF_API_KEY") {
+		t.Errorf("err = %v, want it to name the missing variable", err)
 	}
 }

@@ -17,6 +17,7 @@ import {
   PollOptionSchema,
   PollSchema,
   ReactionSchema,
+  GifContentSchema,
   StickerContentSchema,
   User,
   VideoContentSchema,
@@ -137,6 +138,11 @@ export const chatsStore = createStore<ChatsState>({
   searching: false,
   searchQuery: "",
 })
+
+// Monotonic token for in-flight user searches; the last-issued token wins.
+// Module-scoped rather than stored: it is request bookkeeping, not UI state, and
+// nothing renders from it.
+let searchToken = 0
 
 function sortChats(items: ChatItem[]): ChatItem[] {
   return [...items].sort((a, b) => {
@@ -307,22 +313,40 @@ export const chats = {
     })
     persistChats()
   },
+  /**
+   * Search for users to start a direct chat with.
+   *
+   * Two things this deliberately does not do. It does not own `searchQuery` —
+   * the <input> in ChatList is bound to that field and writes it on every
+   * keystroke, so writing the trimmed value back from here ate a trailing space
+   * mid-word and jumped the cursor. And it does not dedupe on "same query as
+   * last time": the input has already updated `searchQuery` by the time the
+   * debounce fires, so that guard compared every call against the *current* text
+   * and silently discarded any search issued while another was in flight, with
+   * no effect left to retry it. `searchToken` replaces it — a stale response
+   * from a superseded query is dropped rather than allowed to overwrite newer
+   * results.
+   */
   async search(q: string): Promise<void> {
-    const cur = chatsStore.get()
-    if (q === cur.searchQuery && cur.searching) return
-    chatsStore.set({ ...cur, searching: true, searchQuery: q })
+    const token = ++searchToken
+    chatsStore.set({ ...chatsStore.get(), searching: true })
     try {
       const search = await api.searchUsers(q)
+      if (token !== searchToken) return
       chatsStore.set({ ...chatsStore.get(), search, searching: false })
       void cache.cacheUsers(search)
     } catch {
+      if (token !== searchToken) return
       chatsStore.set({ ...chatsStore.get(), search: [], searching: false })
     }
   },
   async startDirect(userId: string): Promise<ChatItem | undefined> {
     const dto = await api.startDirect(userId)
     chats.upsert(dto)
-    chatsStore.set({ ...chatsStore.get(), search: [], searchQuery: "" })
+    // Bump the token so a search still in flight cannot repopulate the dropdown
+    // for a chat the user has already opened.
+    searchToken++
+    chatsStore.set({ ...chatsStore.get(), search: [], searchQuery: "", searching: false })
     if (dto.peer) void cache.cacheUsers([dto.peer])
     return dto
   },
@@ -375,7 +399,10 @@ export const chats = {
     void cache.setCachedDraft(chatId, draft)
   },
   clearSearch(): void {
-    chatsStore.set({ ...chatsStore.get(), search: [], searchQuery: "" })
+    // Same reason as startDirect: clearing the box must also abandon whatever
+    // the old query is still returning, or the dropdown comes back on its own.
+    searchToken++
+    chatsStore.set({ ...chatsStore.get(), search: [], searchQuery: "", searching: false })
   },
 }
 
@@ -1020,6 +1047,27 @@ export const conversation = {
       kind: "sticker",
       file,
       emoji,
+    })
+  },
+  enqueueGif(
+    file: FileShape,
+    clientMessageId: string,
+    selfId: string,
+    replyToSeq?: bigint,
+  ): void {
+    const cur = messagesStore.get()
+    if (!cur.chatId) return
+    const createdAt = BigInt(Date.now())
+    const content: MessageContentShape = create(MessageContentSchema, {
+      type: { case: "gif", value: create(GifContentSchema, { file }) },
+    })
+    // GIF rather than MEDIA, even though the bytes are an image either way. The
+    // kind is what tells a client to animate it and what tells the server to
+    // store it as a gif, and a client that only knows MEDIA would show the first
+    // frame forever.
+    this.enqueueLocalContent(content, MessageKind.GIF, clientMessageId, selfId, createdAt, replyToSeq, {
+      kind: "gif",
+      file,
     })
   },
   enqueueLocation(

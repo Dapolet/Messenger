@@ -186,6 +186,50 @@ func TestMemberManagementRequiresThePermission(t *testing.T) {
 	}
 }
 
+// TestMalformedTargetIDIsRejectedAsInvalid: every target id lands in a
+// `$1::uuid` parameter, and a non-uuid comes back from Postgres as a syntax
+// error (SQLSTATE 22P02) that nothing in the stack maps. Unchecked, a client that
+// sent a typo got a 500 and a server log line about chat op failed, which reads
+// as the server's fault rather than the request's.
+//
+// The check is deliberately narrow. A well-formed id naming nobody is still
+// ErrNotFound, because "no such member" is a different answer from "that was not
+// an id".
+func TestMalformedTargetIDIsRejectedAsInvalid(t *testing.T) {
+	env := infra(t)
+	owner, member := env.newUser(t), env.newUser(t)
+	chatID := env.newGroup(t, "group", "Launch", owner.ID, member.ID)
+
+	const bad = "<the ui account user id>" // what a shell placeholder pastes in
+
+	if _, err := env.chats.AddMembers(ctx, owner.ID, chatID, []string{bad}); !errors.Is(err, chats.ErrInvalid) {
+		t.Errorf("AddMembers with a malformed id: err = %v, want ErrInvalid", err)
+	}
+	// One good id alongside the bad one must not let the batch through: the
+	// guarantee that a partial invite is unobservable includes this case.
+	if added, err := env.chats.AddMembers(ctx, owner.ID, chatID, []string{env.newUser(t).ID, bad}); !errors.Is(err, chats.ErrInvalid) {
+		t.Errorf("AddMembers with a mixed batch: added = %d, err = %v, want ErrInvalid", added, err)
+	}
+	for name, call := range map[string]func() error{
+		"RemoveMember": func() error { return env.chats.RemoveMember(ctx, owner.ID, chatID, bad) },
+		"SetRole":      func() error { return env.chats.SetRole(ctx, owner.ID, chatID, bad, "admin") },
+		"SetMemberPerms": func() error {
+			return env.chats.SetMemberPerms(ctx, owner.ID, chatID, bad, []string{string(perms.CanManageAdmins)}, nil)
+		},
+		"TransferOwnership": func() error { return env.chats.TransferOwnership(ctx, owner.ID, chatID, bad) },
+	} {
+		if err := call(); !errors.Is(err, chats.ErrInvalid) {
+			t.Errorf("%s with a malformed id: err = %v, want ErrInvalid", name, err)
+		}
+	}
+
+	// A real id for a user who does not exist stays a 404, not a 400.
+	missing := uuid.NewString()
+	if _, err := env.chats.AddMembers(ctx, owner.ID, chatID, []string{missing}); !errors.Is(err, chats.ErrNotFound) {
+		t.Errorf("AddMembers with an unknown id: err = %v, want ErrNotFound", err)
+	}
+}
+
 // TestAdminCannotActOnAPeerAdmin is the anti-takeover property. If an admin
 // could remove or demote another admin, two admins colliding over a group would
 // have no principled resolution and no admin's seat would be durable.

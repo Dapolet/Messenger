@@ -104,6 +104,9 @@ class FakeSocket {
   sendSticker(...a: unknown[]): void {
     this.record("sendSticker", ...a)
   }
+  sendGif(...a: unknown[]): void {
+    this.record("sendGif", ...a)
+  }
   sendLocation(...a: unknown[]): void {
     this.record("sendLocation", ...a)
   }
@@ -112,6 +115,9 @@ class FakeSocket {
   }
   sendPoll(...a: unknown[]): void {
     this.record("sendPoll", ...a)
+  }
+  sendInlineKeyboard(...a: unknown[]): void {
+    this.record("sendInlineKeyboard", ...a)
   }
   forwardMessage(...a: unknown[]): void {
     this.record("forwardMessage", ...a)
@@ -927,9 +933,11 @@ describe("sends", () => {
     expect(rt.sendMedia("chat-a", "c1", file)).toBe(false)
     expect(rt.sendVoice("chat-a", "c1", file, 1000)).toBe(false)
     expect(rt.sendSticker("chat-a", "c1", file, "x")).toBe(false)
+    expect(rt.sendGif("chat-a", "c1", file)).toBe(false)
     expect(rt.sendLocation("chat-a", "c1", 1, 2, "here")).toBe(false)
     expect(rt.sendContact("chat-a", "c1", "peer-1")).toBe(false)
     expect(rt.sendPoll("chat-a", "c1", {} as Poll)).toBe(false)
+    expect(rt.sendInlineKeyboard("chat-a", "c1", "hi", [])).toBe(false)
     expect(rt.sendForward("chat-a", "c1", "chat-b", "m1")).toBe(false)
   })
 
@@ -953,6 +961,30 @@ describe("sends", () => {
       "hi",
       4n,
       [{ type: EntityType.BOLD, offset: 0, length: 2 }],
+    ])
+  })
+
+  it("sends an inline keyboard as one frame carrying the text and the grid", async () => {
+    const { rt } = await load()
+    rt.sendInlineKeyboard(
+      "chat-a",
+      "c1",
+      "Pick a lane",
+      [[{ text: "Left", callbackData: "go:left" }]],
+      4n,
+    )
+
+    // One frame, not a text message plus a follow-up: the keyboard lives in the
+    // same content oneof, so the server authorizes it once and a partial send
+    // cannot leave a button on screen that no bot ever posted.
+    const sent = callsTo("sendInlineKeyboard")
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toEqual([
+      "chat-a",
+      "c1",
+      "Pick a lane",
+      [[{ text: "Left", callbackData: "go:left" }]],
+      4n,
     ])
   })
 
@@ -1195,6 +1227,21 @@ describe("flushOutbox", () => {
     await rt.flushOutbox()
 
     expect(callsTo("sendSticker")[0]).toEqual(["chat-a", "c1", { fileId: "f1" }, "🎉", undefined])
+  })
+
+  it("replays a gif row", async () => {
+    // A GIF row must not fall through to the generic `row.file` branch at the
+    // end, which would replay it as MEDIA: the bytes would arrive fine and the
+    // message would then play as a still frame forever.
+    const { rt } = await load()
+    cacheMock.listOutbox.mockResolvedValue([
+      { kind: "gif", chatId: "chat-a", clientMessageId: "c1", file: { fileId: "f1" } },
+    ])
+
+    await rt.flushOutbox()
+
+    expect(callsTo("sendGif")[0]).toEqual(["chat-a", "c1", { fileId: "f1" }, undefined])
+    expect(callsTo("sendMedia")).toEqual([])
   })
 
   it("replays a location row", async () => {

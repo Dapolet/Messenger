@@ -1,6 +1,6 @@
 // Package config loads the Bloom server configuration from the environment.
 // Everything is optional-in-development: every key falls back to a sane
-// localhost default so that `go run ./cmd/api` works with docker-compose as
+// localhost default so that `go run ./cmd/api` works with the compose stack as
 // the only prerequisite.
 package config
 
@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type SMTP struct {
@@ -24,7 +26,8 @@ type SMTP struct {
 }
 
 // S3 holds the object-storage settings used for message attachments. Dev
-// defaults point at the MinIO service in docker-compose (bucket bloom-media).
+// defaults point at the objectstore service in infra/docker-compose.yml
+// (bucket bloom-media).
 type S3 struct {
 	Endpoint  string // host:port, without scheme
 	AccessKey string
@@ -80,6 +83,35 @@ type Config struct {
 	// behind a single egress IP), and the reconnection backoff tops out around
 	// 60 attempts a minute even in a flapping loop.
 	WSHandshakeLimit int
+
+	// AuditAdmins is the set of user ids allowed to read the audit log
+	// (GET /v1/admin/audit). It is an explicit allowlist rather than a role
+	// because the audit log is the one surface that describes every account's
+	// security-relevant history, and "who may see that" is an operator's decision
+	// about named people, not something to derive from a permission that would
+	// also grant it to a group owner in a chat.
+	//
+	// Empty means nobody: the endpoint answers 403 for every caller, including a
+	// server operator who forgot to configure it. The log keeps being written
+	// either way, so closing the reader loses no evidence.
+	AuditAdmins []string
+
+	// GIFProvider names the search backend for the GIF picker ("tenor" or
+	// "giphy"). Empty means the feature is off and GET /v1/gifs answers 404, so
+	// a checkout with no key is not a deployment that fails to boot over an
+	// optional integration. This is a deliberate 404 rather than an empty list: an
+	// empty list is indistinguishable from a search that genuinely found nothing,
+	// and the client would show "no results" instead of hiding the tab.
+	GIFProvider string
+
+	// GIFAPIKey is the credential for GIFProvider. It is a secret, so the startup
+	// log reports only whether one is present.
+	//
+	// It is a server-side key rather than a client one on purpose. A key shipped
+	// to the browser is a key anyone can lift and spend, and the provider bill
+	// follows it; keeping it here also means the provider can be swapped without
+	// shipping a client.
+	GIFAPIKey string
 }
 
 // Dev defaults. Named constants so Load() and validateProduction() share one
@@ -92,6 +124,9 @@ const (
 
 func Load() (*Config, error) {
 	var l loader
+	// Must run before the first getenv below, and it only fills in variables
+	// that are unset, so an explicit environment still wins over the file.
+	loadDotEnv(&l)
 	c := &Config{
 		AppEnv:          getenv("BLOOM_APP_ENV", "development"),
 		HTTPAddr:        getenv("BLOOM_HTTP_ADDR", "0.0.0.0:8080"),
@@ -109,6 +144,9 @@ func Load() (*Config, error) {
 		MaxUploadBytes:  l.int64Val("BLOOM_MAX_UPLOAD_BYTES", 25<<20), // 25 MiB
 		TrustedProxies:  l.proxies("BLOOM_TRUSTED_PROXIES"),
 		WSHandshakeLimit: l.intVal("BLOOM_WS_HANDSHAKE_LIMIT", 300),
+		AuditAdmins:      l.uuidList("BLOOM_AUDIT_ADMINS"),
+		GIFProvider:      strings.ToLower(getenv("BLOOM_GIF_PROVIDER", "")),
+		GIFAPIKey:        getenv("BLOOM_GIF_API_KEY", ""),
 		S3: S3{
 			Endpoint:  getenv("BLOOM_S3_ENDPOINT", "localhost:9000"),
 			AccessKey: getenv("BLOOM_S3_ACCESS_KEY", "minioadmin"),
@@ -133,6 +171,20 @@ func Load() (*Config, error) {
 	}
 	if len(c.OTPHMACSecret) < 16 {
 		l.errs = append(l.errs, fmt.Errorf("BLOOM_OTP_HMAC_SECRET must be at least 16 bytes"))
+	}
+	// A misspelled provider name would otherwise silently disable the picker: the
+	// route would answer 404 forever and nothing would say why. Same reasoning as
+	// the loader refusing to fall back on a parse error.
+	switch c.GIFProvider {
+	case "", "tenor", "giphy":
+	default:
+		l.errs = append(l.errs, fmt.Errorf("BLOOM_GIF_PROVIDER must be tenor or giphy, got %q", c.GIFProvider))
+	}
+	// A provider with no key is not "off", it is broken: the route would exist,
+	// the tab would render, and every search would fail. That is worse than
+	// refusing to boot, so it is refused.
+	if c.GIFProvider != "" && c.GIFAPIKey == "" {
+		l.errs = append(l.errs, fmt.Errorf("BLOOM_GIF_API_KEY is required when BLOOM_GIF_PROVIDER is set"))
 	}
 	c.validateProduction(&l)
 	if len(l.errs) > 0 {
@@ -193,6 +245,12 @@ func (c *Config) AfterInit() {
 		// Named explicitly because the empty list is the fail-closed default
 		// and "trusts nothing" is a decision an operator needs to see.
 		"trusted_proxies", c.TrustedProxies,
+		// A count, not the ids: the list is the credential. The zero is the
+		// fail-closed state where the audit endpoint is closed to everyone, and
+		// an operator needs to see that at boot rather than discover it as a 403.
+		"audit_admins", len(c.AuditAdmins),
+		"gif_provider", c.GIFProvider,
+		"gif_api_key_set", c.GIFAPIKey != "",
 	)
 }
 
@@ -366,6 +424,56 @@ func (c *Config) ClientIP(remoteAddr, forwardedFor string) string {
 	return ip
 }
 
+// uuidList parses a comma-separated list of user ids, rejecting an entry that is
+// not a uuid.
+//
+// The strictness is the point. This list is an authorization allowlist, so a
+// misspelt id is an operator who cannot read the audit log and will not find out
+// until they try -- whereas a value that is understood and simply grants nothing
+// is indistinguishable from a typo. Failing the boot names the bad entry.
+//
+// The same reasoning is why the empty list is not an error: "nobody may read the
+// audit log" is a coherent configuration, not a mistake.
+func (l *loader) uuidList(key string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, field := range strings.Split(os.Getenv(key), ",") {
+		field = strings.TrimSpace(field)
+		if field == "" {
+			continue
+		}
+		if _, err := uuid.Parse(field); err != nil {
+			l.fail("%s entry %q is not a user id", key, field)
+			continue
+		}
+		// A duplicate is a typo, but a harmless one: it grants the same person
+		// access once. Silently collapsing it is kinder than failing the boot.
+		if seen[field] {
+			continue
+		}
+		seen[field] = true
+		out = append(out, field)
+	}
+	return out
+}
+
+// IsAuditAdmin reports whether userID may read the audit log. An empty allowlist
+// authorizes nobody, which is the fail-closed default.
+func (c *Config) IsAuditAdmin(userID string) bool {
+	if userID == "" {
+		return false
+	}
+	for _, id := range c.AuditAdmins {
+		if id == userID {
+			return true
+		}
+	}
+	return false
+}
+
+// parseLogLevel maps a configured level name onto slog's. An unrecognized value
+// falls back to info rather than failing the boot: log level is the one setting
+// where refusing to start helps nobody.
 func parseLogLevel(v string) slog.Level {
 	switch v {
 	case "debug":

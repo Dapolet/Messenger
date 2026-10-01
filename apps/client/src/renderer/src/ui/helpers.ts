@@ -1,12 +1,30 @@
 import { File as FileShape, MediaKind, Message } from "@bloom/shared"
-import type { User } from "@bloom/shared"
+import type { KeyboardRow, User } from "@bloom/shared"
 import i18n from "../i18n"
 
 export function msgText(msg: Message): string {
   const content = msg.content
   if (content?.type.case === "text") return content.type.value?.text ?? ""
   if (content?.type.case === "media") return content.type.value?.caption ?? ""
+  // An inline-keyboard message is a text message with buttons attached, and its
+  // text half is a full TextContent. Without this arm a bot's reply reads as an
+  // empty row: no reply quote, no search hit, no "you said" line.
+  if (content?.type.case === "inlineKeyboard") return content.type.value?.text?.text ?? ""
   return ""
+}
+
+/**
+ * Buttons attached to a message, if any.
+ *
+ * The rows are returned as-is rather than flattened, because the bot authored
+ * the row grouping as a layout decision (up to 4 across) and the bubble is the
+ * only place that knows the available width. Flattening here would throw away
+ * the only signal the bot had about how its buttons should sit.
+ */
+export function msgKeyboard(msg: Message): KeyboardRow[] {
+  const content = msg.content
+  if (content?.type.case !== "inlineKeyboard") return []
+  return content.type.value?.inlineKeyboard ?? []
 }
 
 /** Media attachment of a message, if any. */

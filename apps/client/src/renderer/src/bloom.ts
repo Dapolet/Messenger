@@ -12,6 +12,9 @@ import {
   ForwardMessageSchema,
   HeartbeatSchema,
   Hello,
+  InlineKeyboardContentSchema,
+  KeyboardButtonSchema,
+  KeyboardRowSchema,
   LocationContentSchema,
   MediaContentSchema,
   Message,
@@ -22,6 +25,7 @@ import {
   ReadUpToSchema,
   SendMessageSchema,
   ServerEnvelopeSchema,
+  GifContentSchema,
   StickerContentSchema,
   SyncQuerySchema,
   TypingSchema,
@@ -291,6 +295,29 @@ export class BloomSocket {
     })
   }
 
+  sendGif(
+    conversationId: string,
+    clientMessageId: string,
+    file: FileShape,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "gif",
+            value: create(GifContentSchema, { file }),
+          },
+        },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
   sendLocation(
     conversationId: string,
     clientMessageId: string,
@@ -355,6 +382,48 @@ export class BloomSocket {
             case: "poll",
             value: create(PollContentSchema, {
               poll: { question: poll.question, options: poll.options, anonymous: poll.anonymous },
+            }),
+          },
+        },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
+  /**
+   * Send a text message with an inline keyboard attached.
+   *
+   * The keyboard travels in the same content oneof as the text, in its own arm,
+   * so this is one frame and one server-side authorization — not a text message
+   * plus a follow-up. The server validates the grid shape (row and button counts,
+   * label and callback-data lengths) and rejects the whole message otherwise, so
+   * a client cannot ship a keyboard the renderer could not draw.
+   */
+  sendInlineKeyboard(
+    conversationId: string,
+    clientMessageId: string,
+    text: string,
+    rows: { text: string; callbackData: string }[][],
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "inlineKeyboard",
+            value: create(InlineKeyboardContentSchema, {
+              text: { text },
+              inlineKeyboard: rows.map((buttons) =>
+                create(KeyboardRowSchema, {
+                  buttons: buttons.map((b) =>
+                    create(KeyboardButtonSchema, { text: b.text, callbackData: b.callbackData }),
+                  ),
+                }),
+              ),
             }),
           },
         },

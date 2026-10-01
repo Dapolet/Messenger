@@ -5,6 +5,7 @@ import { create } from "@bufbuild/protobuf"
 import type { User, File as FileShape } from "@bloom/shared"
 import { MediaKind, PollOptionSchema, PollSchema } from "@bloom/shared"
 import * as realtime from "../realtime"
+import type { GifResult } from "../api"
 import {
   chatInfo,
   chats,
@@ -23,6 +24,7 @@ import {
 import { useAvatarUrl } from "../hooks"
 import type { ChatItem } from "../stores"
 import { jump, jumpStore } from "../stores"
+import { createDraftWriter } from "./draftWriter"
 import { Avatar } from "./Avatar"
 import { NowPlayingBar } from "./NowPlayingBar"
 import { MessageSearch } from "./MessageSearch"
@@ -31,6 +33,7 @@ import { GroupInfoDialog } from "./GroupInfo"
 import { ChannelPostFooter } from "./ChannelPost"
 import { Dialog, IconButton, Menu, Popover } from "./primitives"
 import { PICKER_EMOJI, STICKERS } from "./conversation/pickerData"
+import { GifPanel, useGifAvailability } from "./conversation/GifPicker"
 import { fmtDayLabel, fmtDuration } from "./conversation/format"
 import { buildRows } from "./conversation/rows"
 import { Bubble } from "./conversation/Bubbles"
@@ -72,7 +75,9 @@ export function Conversation({
 }: {
   chat: ChatItem
   user: User
-  onBack: () => void
+  /** Supplied only on narrow, where the list is hidden and back is the only way
+   * out. Undefined on desktop; the header omits the arrow entirely. */
+  onBack?: () => void
   onOpenProfile: (peer: User) => void
 }) {
   const { items, loading, loadingOlder, hasMore, error, pinned } = useStore(messagesStore)
@@ -181,7 +186,21 @@ export function Conversation({
   const [galleryIndex, setGalleryIndex] = useState<number>()
   const [dragOver, setDragOver] = useState(false)
   const typingTimerRef = useRef<number | undefined>(undefined)
-  const draftTimerRef = useRef<number | undefined>(undefined)
+  // Draft writes go through a writer rather than a bare timer, because a bare
+  // timer has one failure mode that matters here and it is invisible until it
+  // happens: a debounce armed by the last keystroke firing *after* the send that
+  // cleared the draft, restoring the pre-send text into a chat the message was
+  // just sent to.
+  const draftWriter = useMemo(
+    () =>
+      createDraftWriter((id, text) => {
+        chats.patchDraft(id, text)
+        return api.saveChatDraft(id, text).catch(() => {
+          /* draft is best-effort; the server value stays authoritative */
+        })
+      }),
+    [chats],
+  )
   const draftRef = useRef(draft)
   draftRef.current = draft
   const [replyingTo, setReplyingTo] = useState<ViewMessage>()
@@ -208,7 +227,16 @@ export function Conversation({
   const [highlightId, setHighlightId] = useState<string>()
   // Rich-send popovers/composers.
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [pickerTab, setPickerTab] = useState<"emoji" | "sticker">("emoji")
+  const [pickerTab, setPickerTab] = useState<"emoji" | "sticker" | "gif">("emoji")
+  // Resolved lazily, when the picker is first opened. Undefined means "not known
+  // yet", which is what keeps the tab from flashing in and out before the probe
+  // answers.
+  const [gifAvailable, gifChecking, markGifUnavailable] = useGifAvailability(pickerOpen)
+  useEffect(() => {
+    // The probe can also discover mid-session that there is no provider, and a
+    // user left looking at a tab that just vanished would see an empty panel.
+    if (!gifAvailable && pickerTab === "gif") setPickerTab("emoji")
+  }, [gifAvailable, pickerTab])
   const [contactShareOpen, setContactShareOpen] = useState(false)
   const [pollComposerOpen, setPollComposerOpen] = useState(false)
   // In-chat full-text search panel.
@@ -249,27 +277,12 @@ export function Conversation({
   // live read cursor.
   const [unreadBoundary] = useState(() => chat.readSeq)
 
-  function persistDraft(text: string): void {
-    chats.patchDraft(chat.id, text)
-    void api.saveChatDraft(chat.id, text).catch(() => {
-      /* draft is best-effort; the server value stays authoritative */
-    })
-  }
-
   // The panel loads on open rather than with the conversation, so opening a
   // group does not pay for the member list, the invite links, and the join queue
   // of a chat the user may never administer.
   function openInfo(): void {
     setInfoOpen(true)
     void chatInfo.load(chat.id)
-  }
-
-  function scheduleDraftSave(text: string): void {
-    if (draftTimerRef.current) window.clearTimeout(draftTimerRef.current)
-    draftTimerRef.current = window.setTimeout(() => {
-      draftTimerRef.current = undefined
-      persistDraft(text)
-    }, 600)
   }
 
   // Load history whenever the active chat changes.
@@ -289,13 +302,13 @@ export function Conversation({
       // pin into whichever chat this view has since been reused for.
       geoTokenRef.current++
       setLocating(false)
-      // Flush any un-sent draft so the chat list keeps the last keystrokes.
-      if (draftTimerRef.current) {
-        window.clearTimeout(draftTimerRef.current)
-        if (draftRef.current !== (chat.draft ?? "")) {
-          void api.saveChatDraft(chat.id, draftRef.current).catch(() => {})
-        }
+      // Flush any un-sent draft so the chat list keeps the last keystrokes, but
+      // only if one is actually waiting: otherwise the server already has this
+      // text and the write would be noise.
+      if (draftWriter.pending() && draftRef.current !== (chat.draft ?? "")) {
+        draftWriter.flush(chat.id, draftRef.current)
       }
+      draftWriter.cancel()
     }
   }, [chat.id, user.id])
 
@@ -402,7 +415,11 @@ export function Conversation({
       conversation.markFailed(clientMessageId)
     }
     setDraft("")
-    persistDraft("")
+    // Through the writer, not straight to the API: this has to cancel the
+    // pending keystroke write, or that write lands afterwards and puts the text
+    // back. The draft came back only when the send fell inside the debounce
+    // window, which is why it looked intermittent.
+    draftWriter.flush(chat.id, "")
     setReplyingTo(undefined)
     stickRef.current = true
     realtime.sendTyping(chat.id, false)
@@ -814,7 +831,7 @@ export function Conversation({
     const end = el?.selectionEnd ?? draft.length
     const { text: next, caret } = insertEmojiAtCursor(draft, start, end, emoji)
     setDraft(next)
-    if (!editing) scheduleDraftSave(next)
+    if (!editing) draftWriter.schedule(chat.id, next)
     window.requestAnimationFrame(() => {
       el?.focus()
       el?.setSelectionRange(caret, caret)
@@ -841,6 +858,42 @@ export function Conversation({
     } catch (err) {
       if (err instanceof Error && err.message === "cancelled") return
       setUploadError(err instanceof Error ? err.message : "sticker failed")
+    } finally {
+      setUploading(undefined)
+    }
+  }
+
+  /**
+   * Send a searched GIF.
+   *
+   * The result is a provider url, not an upload: it is fetched into a blob here,
+   * uploaded through the ordinary attachment path, and only then enqueued as a
+   * GifContent. The fetch is what makes this work under the app's CSP, and
+   * uploadAttachment passes an image/gif through without re-encoding — a photo
+   * recompress would drop every frame but the first.
+   */
+  async function sendGif(result: GifResult): Promise<void> {
+    setPickerOpen(false)
+    const controller = new AbortController()
+    const name = "gif.gif"
+    setUploading({ name, percent: 0, stage: "upload", cancel: () => controller.abort() })
+    try {
+      const res = await fetch(result.media_url)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const blob = await res.blob()
+      const file = new File([blob], name, { type: "image/gif" })
+      const f = await uploadAttachment(file, (p) =>
+        setUploading({ name, percent: p.percent, stage: p.stage, cancel: () => controller.abort() }),
+        controller.signal,
+      )
+      const clientMessageId = uuid()
+      conversation.enqueueGif(f, clientMessageId, user.id)
+      if (!realtime.sendGif(chat.id, clientMessageId, f)) {
+        conversation.markFailed(clientMessageId)
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === "cancelled") return
+      setUploadError(err instanceof Error ? err.message : "gif failed")
     } finally {
       setUploading(undefined)
     }
@@ -1077,6 +1130,24 @@ export function Conversation({
     realtime.sendClosePoll(view.msg.conversationId, view.msg.id)
   }
 
+  /**
+   * Report an inline-keyboard button tap.
+   *
+   * A tap is an HTTP POST rather than a socket frame, because the server has to
+   * resolve which bot owns the button from the message and answer before the
+   * user's tap can be told apart from a spoofed one. Its 202 means the update is
+   * queued, not delivered.
+   *
+   * Nothing is written to the store here on purpose. The only thing this tap
+   * produces is a *new message* from the bot, and that arrives over the ordinary
+   * WS path with no special casing — so an optimistic row here would be a second
+   * copy of something the server is about to send. The error is rethrown for the
+   * bubble to render: a silently ignored tap looks like a broken button.
+   */
+  async function onPressButton(view: ViewMessage, callbackData: string): Promise<void> {
+    await api.sendMessageCallback(view.msg.conversationId, view.msg.id, callbackData)
+  }
+
   const headerPresence = peerTyping
     ? t("chats.typing")
     : presence
@@ -1169,10 +1240,16 @@ export function Conversation({
           <p className="text-body font-medium text-accent">{t("conv.dropToSend")}</p>
         </div>
       )}
-      <header className="flex items-center gap-3 border-b border-border px-4 py-3">
-        <IconButton onClick={onBack} label={t("common.backToChats")} className="-ml-1">
-          <I.BackIcon />
-        </IconButton>
+      {/* calc for the same reason as the composer footer: `py-3` here would
+          otherwise compete with a `pt-safe` class for padding-top. */}
+      <header className="flex items-center gap-3 border-b border-border px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))]">
+        {/* Omitted on desktop, where the chat list is always beside this pane,
+            so the control has nothing to navigate back to. */}
+        {onBack && (
+          <IconButton onClick={onBack} label={t("common.backToChats")} className="-ml-1">
+            <I.BackIcon />
+          </IconButton>
+        )}
         <button
           onClick={() => (isGroup ? openInfo() : peer && onOpenProfile(peer))}
           className="flex min-w-0 items-center gap-3 rounded-lg p-1 text-left transition hover:bg-elevated/60 active:bg-elevated/60"
@@ -1434,6 +1511,7 @@ export function Conversation({
                   onOpenProfile={onOpenProfile}
                   onVotePoll={onVotePoll}
                   onClosePoll={onClosePoll}
+                  onPressButton={onPressButton}
                 />
                 {isChannel && !row.view.msg.deletedAt && (
                   <ChannelPostFooter
@@ -1468,8 +1546,12 @@ export function Conversation({
         </div>
       </div>
 
+      {/* calc rather than a `pb-safe` class: this footer already carries `py-3`,
+          and whether a `pb-*` utility or a `py-*` shorthand wins the cascade
+          depends on generated-CSS order. The inset is added to the base padding
+          here so the result does not. */}
       {canPost && (
-      <footer className="border-t border-border px-4 py-3">
+      <footer className="border-t border-border px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] pt-3">
         {(uploading || uploadError || locating || locationError) && (
           <div className="mb-2 flex items-center gap-2 rounded-xl bg-panel px-3 py-1.5 text-meta">
             {uploading ? (
@@ -1561,7 +1643,9 @@ export function Conversation({
           <Menu
             side="top"
             align="start"
-            className="w-44"
+            // Clamped, not fixed: `w-44` on a 320px screen plus the trigger's
+            // offset overflows the viewport.
+            className="w-[min(11rem,calc(100vw-2rem))]"
             trigger={(tp) => (
               <IconButton
                 ref={tp.ref}
@@ -1600,7 +1684,7 @@ export function Conversation({
             open={pickerOpen}
             onOpenChange={setPickerOpen}
             label={t("conv.emojiTab")}
-            className="w-80"
+            className="w-[min(20rem,calc(100vw-2rem))]"
             trigger={(pp) => (
               <IconButton
                 ref={pp.ref}
@@ -1624,18 +1708,33 @@ export function Conversation({
                     >
                       {t("conv.emojiTab")}
                     </button>
-                    <button
-                      role="tab"
-                      aria-selected={pickerTab === "sticker"}
-                      className={`flex-1 px-3 py-2 transition ${pickerTab === "sticker" ? "text-accent" : "text-muted hover:text-text active:text-text"}`}
-                      onClick={() => setPickerTab("sticker")}
-                    >
-                      {t("conv.stickerTab")}
-                    </button>
+<button
+                  role="tab"
+                  aria-selected={pickerTab === "sticker"}
+                  className={`flex-1 px-3 py-2 transition ${pickerTab === "sticker" ? "text-accent" : "text-muted hover:text-text active:text-text"}`}
+                  onClick={() => setPickerTab("sticker")}
+                >
+                  {t("conv.stickerTab")}
+                </button>
+                {/* Only rendered once the server has confirmed it has a provider,
+                    so a deployment without one shows two tabs rather than a tab
+                    that fails. */}
+                {gifAvailable ? (
+                  <button
+                    role="tab"
+                    aria-selected={pickerTab === "gif"}
+                    className={`flex-1 px-3 py-2 transition ${pickerTab === "gif" ? "text-accent" : "text-muted hover:text-text active:text-text"}`}
+                    onClick={() => setPickerTab("gif")}
+                  >
+                    {t("conv.gifTab")}
+                  </button>
+                ) : gifChecking ? (
+                  <span className="flex-1" aria-hidden="true" />
+                ) : null}
               </div>
             </div>
                   {pickerTab === "emoji" ? (
-                    <div className="grid max-h-64 grid-cols-8 overflow-y-auto p-2">
+                    <div className="grid max-h-[min(16rem,50dvh)] grid-cols-7 overflow-y-auto p-2 sm:grid-cols-8">
                       {PICKER_EMOJI.map((em) => (
                         <IconButton
                           key={em}
@@ -1648,8 +1747,8 @@ export function Conversation({
                         </IconButton>
                       ))}
                     </div>
-                  ) : (
-                    <div className="grid max-h-64 grid-cols-4 overflow-y-auto p-2">
+                  ) : pickerTab === "sticker" ? (
+                    <div className="grid max-h-[min(16rem,50dvh)] grid-cols-4 overflow-y-auto p-2">
                       {STICKERS.map((st) => (
                         <button
                           key={st.src}
@@ -1665,6 +1764,12 @@ export function Conversation({
                         </button>
                       ))}
                     </div>
+                  ) : (
+                    <GifPanel
+                      onSend={(r) => void sendGif(r)}
+                      disabled={!!uploading}
+                      markUnavailable={markGifUnavailable}
+                    />
                   )}
           </Popover>
           <textarea
@@ -1675,7 +1780,7 @@ export function Conversation({
               const next = e.target.value
               setDraft(next)
               fitComposer()
-              if (!editing) scheduleDraftSave(next)
+              if (!editing) draftWriter.schedule(chat.id, next)
               handleTyping()
             }}
             onPaste={(e) => {

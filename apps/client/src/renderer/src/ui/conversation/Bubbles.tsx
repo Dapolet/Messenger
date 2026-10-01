@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
-import type { User, File as FileShape } from "@bloom/shared"
+import type { User, File as FileShape, KeyboardRow } from "@bloom/shared"
 import { MediaKind } from "@bloom/shared"
 import type { ViewMessage, PlaybackTrack } from "../../stores"
 import { playback, playbackStore, useStore } from "../../stores"
@@ -25,6 +25,7 @@ import {
   fmtClock,
   isSelf,
   msgExcerpt,
+  msgKeyboard,
   msgMedia,
   msgText,
   QUICK_REACTIONS,
@@ -70,6 +71,7 @@ export function Bubble({
   onOpenProfile,
   onVotePoll,
   onClosePoll,
+  onPressButton,
 }: {
   view: ViewMessage
   user: User
@@ -101,6 +103,7 @@ export function Bubble({
   onOpenProfile: (peer: User) => void
   onVotePoll: (view: ViewMessage, optionId: number) => void
   onClosePoll: (view: ViewMessage) => void
+  onPressButton: (view: ViewMessage, callbackData: string) => Promise<void>
 }) {
   const { msg, optimistic, sendStatus } = view
   const { t } = useTranslation()
@@ -330,6 +333,7 @@ export function Bubble({
             onOpenProfile={onOpenProfile}
             onVotePoll={(optionId) => onVotePoll(view, optionId)}
             onClosePoll={() => onClosePoll(view)}
+            onPressButton={(callbackData) => onPressButton(view, callbackData)}
           />
         </div>
         {/* The meta row lives under the shell, not inside it, so a single-line
@@ -495,6 +499,7 @@ function BubbleContent({
   onOpenProfile,
   onVotePoll,
   onClosePoll,
+  onPressButton,
 }: {
   msg: ViewMessage["msg"]
   chatId: string
@@ -507,6 +512,7 @@ function BubbleContent({
   onOpenProfile: (peer: User) => void
   onVotePoll: (optionId: number) => void
   onClosePoll: () => void
+  onPressButton: (callbackData: string) => Promise<void>
 }) {
   const { t } = useTranslation()
   const deleted = msg.deletedAt !== undefined && msg.deletedAt > 0n
@@ -555,6 +561,14 @@ function BubbleContent({
       const sticker = content.value
       return <StickerBubble file={sticker.file as FileShape} alt={sticker.emoji || t("helper.sticker")} />
     }
+    if (content?.case === "gif") {
+      // A GIF is an image to the browser, so this is an <img> and not a <video>.
+      // The distinction from the media branch above is not how it is drawn but
+      // why: a media bubble would show a still frame of an animation, which is
+      // the one thing a GIF is not supposed to become.
+      const gif = content.value
+      return <GifBubble file={gif.file as FileShape} alt={t("helper.gif")} />
+    }
     if (content?.case === "location") {
       const loc = content.value
       return (
@@ -591,6 +605,18 @@ function BubbleContent({
           />
         )
       }
+    }
+    // A keyboard rides on a text message rather than replacing it, so this arm
+    // is the only one that renders two things: the bot's words, then its
+    // buttons. Kept last in the not-deleted block, and deliberately before the
+    // media branch — the two content shapes are mutually exclusive server-side.
+    if (content?.case === "inlineKeyboard") {
+      return (
+        <>
+          {text && <RichText text={text} entities={entities} mine={mine} deleted={deleted} />}
+          <KeyboardBubble rows={msgKeyboard(msg)} mine={mine} onPress={onPressButton} />
+        </>
+      )
     }
   }
   if (media && !deleted) {
@@ -1172,6 +1198,23 @@ function StickerBubble({ file, alt }: { file: FileShape; alt: string }) {
   )
 }
 
+function GifBubble({ file, alt }: { file: FileShape; alt: string }) {
+  const { url } = useFileUrl(file.id)
+  // No poster and no preload hint: the browser decodes an animated GIF on its own
+  // schedule, and a poster frame would flash before the animation starts. The
+  // pulse is only for the gap where the object url does not exist yet.
+  if (!url) return <div className="h-36 w-48 animate-pulse rounded-xl bg-elevated" />
+  return (
+    <img
+      src={url}
+      alt={alt}
+      className="max-h-72 max-w-72 rounded-xl object-contain"
+      draggable={false}
+      loading="lazy"
+    />
+  )
+}
+
 function LocationBubble({
   lat,
   lng,
@@ -1329,6 +1372,105 @@ function PollBubble({
               {t("conv.closePoll")}
             </button>
           )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Turn a failed tap into something a person can read.
+ *
+ * The server's `error` values are stable wire tokens, not sentences: showing a
+ * raw `forbidden` under a button is worse than showing nothing, and it leaks the
+ * protocol into the UI. Only the two cases a user can actually act on get their
+ * own text — the message is gone, or they are no longer in the chat — and
+ * everything else collapses to one honest line rather than a wrong specific one.
+ */
+function keyboardErrorText(e: unknown, t: (k: string) => string): string {
+  if (e instanceof api.ApiError) {
+    if (e.status === 404) return t("conv.keyboardGone")
+    if (e.status === 403) return t("conv.keyboardForbidden")
+  }
+  return t("conv.keyboardFailed")
+}
+
+/**
+ * An inline keyboard attached to a message: a grid of buttons the bot laid out.
+ *
+ * This is the one bubble that holds state, which the rest of this file avoid.
+ * The exception is not laziness: a poll tap updates a store the server then
+ * confirms over the socket, so the vote is already on screen. A keyboard tap has
+ * nothing to show — the bot's answer is a *new message* that arrives later, and
+ * until it does the only honest states are "the tap is in flight" and "the tap
+ * failed". Both have to live next to the buttons, because that is where the user
+ * is looking, and a global banner would blame the composer for a button press.
+ *
+ * The button a bot posted is not re-enabled optimistically on success. It is
+ * simply left in its pressed-looking state until a reply arrives or the user
+ * navigates away, because the server's 202 means "accepted for delivery", not
+ * "delivered" — see api.sendMessageCallback.
+ */
+function KeyboardBubble({
+  rows,
+  mine,
+  onPress,
+}: {
+  rows: KeyboardRow[]
+  mine: boolean
+  onPress: (callbackData: string) => Promise<void>
+}) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState<string>()
+  const [err, setErr] = useState<string>()
+
+  // Nothing to render means nothing to press, and a keyboard-less message of this
+  // shape is the bot's own doing. Rather than an empty gap in the bubble, fall
+  // through to the text alone.
+  if (rows.length === 0) return null
+
+  async function press(callbackData: string): Promise<void> {
+    if (busy) return
+    setBusy(callbackData)
+    setErr(undefined)
+    try {
+      await onPress(callbackData)
+    } catch (e) {
+      setErr(keyboardErrorText(e, t))
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  return (
+    <div className="mt-2 flex flex-col gap-1.5">
+      {rows.map((row, ri) => (
+        <div key={ri} className="flex flex-wrap gap-1.5">
+          {row.buttons.map((btn, bi) => {
+            const pressed = busy === btn.callbackData
+            return (
+              <button
+                key={bi}
+                disabled={busy !== undefined}
+                onClick={() => void press(btn.callbackData)}
+                className={`min-w-0 flex-1 rounded-lg border px-2.5 py-1.5 text-meta transition ${
+                  pressed
+                    ? "border-accent font-semibold"
+                    : mine
+                      ? "border-white/25 hover:bg-white/10 active:bg-white/10"
+                      : "border-border hover:bg-elevated active:bg-elevated"
+                } disabled:opacity-60`}
+                aria-label={btn.text}
+              >
+                {pressed ? t("conv.keyboardSending") : btn.text}
+              </button>
+            )
+          })}
+        </div>
+      ))}
+      {err && (
+        <div className={`text-micro ${mine ? "text-accent-ink-muted" : "text-danger"}`} role="alert">
+          {err}
         </div>
       )}
     </div>

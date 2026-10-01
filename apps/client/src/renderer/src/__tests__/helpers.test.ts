@@ -14,6 +14,7 @@ import {
   isToday,
   MAX_MUTE_MS,
   msgExcerpt,
+  msgKeyboard,
   msgMedia,
   msgText,
   muteUntilFromDuration,
@@ -42,6 +43,43 @@ describe("ui or helpers", () => {
   it("msgText falls back to the caption for media messages", () => {
     expect(msgText(media({ id: "f1" }, "look at this") as any)).toBe("look at this")
     expect(msgText(media({ id: "f1" }) as any)).toBe("")
+  })
+
+  it("msgText reads the text half of an inline-keyboard message", () => {
+    // The regression this arm exists for: without it a bot's reply summarised as
+    // an empty string, so reply quotes, search results and the RichText
+    // fallthrough all rendered blank for every message carrying a keyboard.
+    const kb = (text?: string, rows: unknown[] = []) => ({
+      content: {
+        type: {
+          case: "inlineKeyboard",
+          value: { text: text === undefined ? undefined : { text }, inlineKeyboard: rows },
+        },
+      },
+    })
+    expect(msgText(kb("pick one") as any)).toBe("pick one")
+    // A keyboard with no text is legal server-side and must not throw.
+    expect(msgText(kb() as any)).toBe("")
+    expect(msgText(kb(undefined, [{ buttons: [] }]) as any)).toBe("")
+  })
+
+  it("msgKeyboard returns the bot's rows untouched and empty for other content", () => {
+    // Rows are passed through rather than flattened: the row grouping is the
+    // bot's own layout decision and the bubble is the only thing that knows the
+    // available width, so flattening here would discard it.
+    const rows = [{ buttons: [{ text: "a", callbackData: "x" }] }]
+    const msg = {
+      content: {
+        type: { case: "inlineKeyboard", value: { text: { text: "t" }, inlineKeyboard: rows } },
+      },
+    }
+    expect(msgKeyboard(msg as any)).toBe(rows)
+    expect(msgKeyboard(text("hi") as any)).toEqual([])
+    expect(msgKeyboard({} as any)).toEqual([])
+    // A keyboard whose content decoded without rows must not explode the bubble.
+    expect(
+      msgKeyboard({ content: { type: { case: "inlineKeyboard", value: {} } } } as any),
+    ).toEqual([])
   })
 
   it("msgMedia extracts the file and caption, undefined otherwise", () => {

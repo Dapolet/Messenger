@@ -42,7 +42,9 @@ export function ContactsView({
   onBack,
   onMessage,
 }: {
-  onBack: () => void
+  /** Supplied only on narrow; undefined on desktop, where the list stays
+   * visible and the arrow would have nowhere to go. */
+  onBack?: () => void
   onMessage: (peerId: string) => void
 }) {
   const { t } = useTranslation()
@@ -63,14 +65,19 @@ export function ContactsView({
 
   return (
     <section className="animate-rise-in flex h-full min-w-0 flex-1 flex-col bg-bg">
-      <header className="flex items-center gap-3 border-b border-border px-4 py-3">
-        <IconButton
-          onClick={onBack}
-          label={t("common.backToChats")}
-          className="-ml-1"
-        >
-          <I.BackIcon />
-        </IconButton>
+      {/* calc for the same reason as the conversation header: on a phone this
+          pane is the whole screen, so the header has to clear the notch, and
+          `py-3` would compete with a `pt-safe` class for padding-top. */}
+      <header className="flex items-center gap-3 border-b border-border px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))]">
+        {onBack && (
+          <IconButton
+            onClick={onBack}
+            label={t("common.backToChats")}
+            className="-ml-1"
+          >
+            <I.BackIcon />
+          </IconButton>
+        )}
         <div>
           <h2 className="text-title-sm font-semibold text-text">{t("contacts.title")}</h2>
           <p className="text-body text-muted">{t("contacts.subtitle")}</p>

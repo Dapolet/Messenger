@@ -31,6 +31,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/perms"
 	"bloom/server/internal/store"
 )
@@ -124,6 +125,23 @@ func (s *Service) CreateInviteLink(ctx context.Context, uid, chatID string, req 
 	if err != nil {
 		return nil, "", err
 	}
+	// The link id, never the token. The token is a bearer credential that
+	// admits anybody who holds it and is not recoverable from the row, so it is
+	// returned exactly once above and deliberately not written anywhere: an
+	// audit log is read far more widely than the response that carried it, and a
+	// leaked audit table would leak every live invite.
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      uid,
+		Action:     audit.ActionInviteCreate,
+		TargetKind: audit.TargetChat,
+		TargetID:   chatID,
+		Detail: map[string]any{
+			"link_id":           link.ID,
+			"label":             label,
+			"requires_approval": req.RequiresApproval,
+			"max_uses":          req.MaxUses,
+		},
+	})
 	return inviteDTO(link), token, nil
 }
 
@@ -154,7 +172,17 @@ func (s *Service) RevokeInviteLink(ctx context.Context, uid, chatID, linkID stri
 		return err
 	}
 	_, err := s.db.RevokeInviteLink(ctx, chatID, linkID)
-	return err
+	if err != nil {
+		return err
+	}
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      uid,
+		Action:     audit.ActionInviteRevoke,
+		TargetKind: audit.TargetChat,
+		TargetID:   chatID,
+		Detail:     map[string]any{"link_id": linkID},
+	})
+	return nil
 }
 
 // RedeemInvite follows a link.
@@ -299,6 +327,17 @@ func (s *Service) DecideJoinRequest(ctx context.Context, uid, chatID, reqID stri
 	if err != nil {
 		return "", err
 	}
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      uid,
+		Action:     audit.ActionJoinRequestDecide,
+		TargetKind: audit.TargetChat,
+		TargetID:   chatID,
+		Detail: map[string]any{
+			"request_id": reqID,
+			"user_id":    req.UserID,
+			"approved":   approve,
+		},
+	})
 	return req.UserID, nil
 }
 

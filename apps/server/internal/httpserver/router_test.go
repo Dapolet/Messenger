@@ -227,6 +227,28 @@ func TestSecurityHeadersArePresentOnEveryResponse(t *testing.T) {
 	}
 }
 
+func TestHSTSIsOnlySentOverTLS(t *testing.T) {
+	// Plaintext: no HSTS. A browser cannot bypass the header once it has seen
+	// it, so emitting this over http would make the local dev origin
+	// unreachable rather than merely unprotected.
+	plain := do(bareRouter(t, "production"), http.MethodGet, "/healthz", nil)
+	if got := plain.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Errorf("HSTS over plaintext = %q, want it absent", got)
+	}
+
+	// Behind a proxy that terminated TLS, the forwarded scheme arms it.
+	rec := do(bareRouter(t, "production"), http.MethodGet, "/healthz",
+		map[string]string{"X-Forwarded-Proto": "https"})
+	if got := rec.Header().Get("Strict-Transport-Security"); got == "" {
+		t.Error("HSTS missing when X-Forwarded-Proto is https")
+	}
+	// `preload` is not undoable, so it must not ride along with the ordinary
+	// deployment.
+	if got := rec.Header().Get("Strict-Transport-Security"); strings.Contains(got, "preload") {
+		t.Errorf("HSTS = %q, must not include preload", got)
+	}
+}
+
 func TestSecurityHeadersApplyToErrorResponsesToo(t *testing.T) {
 	// The headers are set before the handler runs, so a 401 still carries them.
 	// A header dropped on the error path is how a strict policy ends up only
@@ -372,6 +394,9 @@ var authedRoutes = []struct{ method, pattern string }{
 	{http.MethodGet, "/v1/me"},
 	{http.MethodPatch, "/v1/me"},
 	{http.MethodGet, "/v1/permissions"},
+	// Optional by configuration, always registered: the handler 404s when no
+	// provider is set, which is the signal the client uses to hide the tab.
+	{http.MethodGet, "/v1/gifs"},
 	{http.MethodGet, "/v1/users/search"},
 	{http.MethodGet, "/v1/users/contacts"},
 	{http.MethodGet, "/v1/users/{id}"},
@@ -426,6 +451,50 @@ var authedRoutes = []struct{ method, pattern string }{
 	{http.MethodDelete, "/v1/files/upload/{uploadId}"},
 	{http.MethodPost, "/v1/push/subscribe"},
 	{http.MethodPost, "/v1/push/unsubscribe"},
+	// Read-only, and gated by BLOOM_AUDIT_ADMINS inside the handler rather than
+	// by chat membership, so it sits in the authed group.
+	{http.MethodGet, "/v1/admin/audit"},
+
+	// Bot ownership. Scoped by owner_user_id in the query, so no conversation
+	// permission is involved and these sit in the authed group like any other
+	// user-authenticated route.
+	{http.MethodPost, "/v1/bots"},
+	{http.MethodGet, "/v1/bots"},
+	{http.MethodGet, "/v1/bots/{id}"},
+	{http.MethodDelete, "/v1/bots/{id}"},
+	{http.MethodPost, "/v1/bots/{id}/token"},
+	{http.MethodPut, "/v1/bots/{id}/webhook"},
+	{http.MethodPost, "/v1/chats/{id}/bots"},
+	{http.MethodDelete, "/v1/chats/{id}/bots/{botId}"},
+	// A button tap, authenticated as the person tapping. The bot is resolved from
+	// the message that carries the button rather than named by the caller.
+	{http.MethodPost, "/v1/chats/{id}/messages/{messageId}/callback"},
+}
+
+// botTokenRoutes is the third authentication scheme: a bot bearer token rather
+// than a session. They are registered outside the authed group and authenticate
+// themselves, which is why they are not in authedRoutes — a session never reaches
+// them, and requireAuth would reject a bot token as a malformed session.
+// probe, when set, is the path to actually request instead of the mechanical
+// substitution of concrete(). Needed for the identity route: "/v1/bots/me" is a
+// leaf, so it collides with the owner-scoped "/v1/bots/{id}" registered earlier,
+// and substituting "test-value" for the param would exercise that one instead.
+var botTokenRoutes = []struct {
+	method, pattern, probe string
+}{
+	{http.MethodPost, "/v1/bots/{id}/messages", ""},
+	{http.MethodGet, "/v1/bots/{id}/updates", ""},
+	// Editing a message the bot itself sent, so an inline keyboard can answer in
+	// place. Own-message-only is enforced below this route, not here.
+	{http.MethodPatch, "/v1/bots/{id}/messages/{messageId}", ""},
+	// The token's own bot, for a caller holding the token and nothing else.
+	// Registered as a constraint so the id param is always populated.
+	{http.MethodPost, "/v1/bots/{id:me}/messages", ""},
+	{http.MethodGet, "/v1/bots/{id:me}/updates", ""},
+	{http.MethodPatch, "/v1/bots/{id:me}/messages/{messageId}", ""},
+	// Identity, for the same reason: a token is opaque, so a bot cannot learn
+	// its own user id any other way.
+	{http.MethodGet, "/v1/bots/{id:me}", "/v1/bots/me"},
 }
 
 // publicRoutes must stay reachable without a bearer token: the login handshake
@@ -438,6 +507,10 @@ var publicRoutes = []struct{ method, pattern string }{
 	{http.MethodPost, "/v1/auth/verify-code"},
 	{http.MethodPost, "/v1/auth/refresh"},
 	{http.MethodGet, "/v1/ws"},
+	// The webhook ingress is public because its caller is a bot's own server: it
+	// has no session and is by definition not a member of anything. The 256-bit
+	// secret in the path is the credential, and only its sha256 is stored.
+	{http.MethodPost, "/v1/bots/{id}/webhook/{secret}"},
 }
 
 // concrete turns a chi pattern into a requestable path by substituting a value
@@ -474,8 +547,18 @@ func registeredRoutes(t *testing.T) map[string]bool {
 func TestRouteTableMatchesTheDocumentedSurface(t *testing.T) {
 	got := registeredRoutes(t)
 
-	want := make(map[string]bool, len(authedRoutes)+len(publicRoutes))
-	for _, r := range append(append([]struct{ method, pattern string }{}, authedRoutes...), publicRoutes...) {
+	// The surface is the registered patterns, so the probe paths play no part
+	// here: they exist to aim a request at a route, not to describe it. Built as
+	// keys rather than as a slice of structs so the three lists can differ in
+	// shape without append needing them to agree.
+	want := map[string]bool{}
+	for _, r := range authedRoutes {
+		want[r.method+" "+r.pattern] = true
+	}
+	for _, r := range botTokenRoutes {
+		want[r.method+" "+r.pattern] = true
+	}
+	for _, r := range publicRoutes {
 		want[r.method+" "+r.pattern] = true
 	}
 
@@ -489,8 +572,8 @@ func TestRouteTableMatchesTheDocumentedSurface(t *testing.T) {
 			t.Errorf("route %s is registered but not in the documented surface", route)
 		}
 	}
-	if len(want) != 64 {
-		t.Errorf("documented surface has %d routes, want 64 — update this test when a route is added", len(want))
+	if len(want) != 83 {
+		t.Errorf("documented surface has %d routes, want 83 — update this test when a route is added", len(want))
 	}
 }
 
@@ -514,6 +597,36 @@ func TestEveryAuthedRouteRejectsAnAnonymousCaller(t *testing.T) {
 			}
 			if envelope.Error != "missing bearer token" {
 				t.Errorf("error = %q, want %q", envelope.Error, "missing bearer token")
+			}
+		})
+	}
+}
+
+func TestEveryBotTokenRouteRejectsAnAnonymousCaller(t *testing.T) {
+	// The session-authed list cannot cover these: they authenticate with a bot
+	// token, so the rejection message is a bot one. The status is still 401 and
+	// the JSON envelope is still required, which is what matters — a route left
+	// out of its authentication entirely would answer 500 here instead.
+	h := bareRouter(t, "production")
+
+	for _, route := range botTokenRoutes {
+		t.Run(route.method+" "+route.pattern, func(t *testing.T) {
+			path := route.probe
+			if path == "" {
+				path = concrete(route.pattern)
+			}
+			rec := do(h, route.method, path, nil)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401 (body: %s)", rec.Code, rec.Body.String())
+			}
+			var envelope struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+				t.Fatalf("401 body is not the JSON error envelope: %v (%q)", err, rec.Body.String())
+			}
+			if envelope.Error != "invalid bot token" {
+				t.Errorf("error = %q, want %q", envelope.Error, "invalid bot token")
 			}
 		})
 	}

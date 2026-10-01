@@ -60,6 +60,7 @@ import {
   Play,
   Plus,
   PushPin,
+  Robot,
   SignOut,
   SkipBack,
   SkipForward,
@@ -144,6 +145,7 @@ export const LockIcon = icon(Lock)
 export const LaptopIcon = icon(Laptop)
 export const BellOffIcon = icon(BellSlash)
 export const PlusIcon = icon(Plus)
+export const RobotIcon = icon(Robot)
 
 /** Brand mark. Not a Phosphor icon and never will be -- the official asset is
  * shipped unmodified so it keeps its proportions and clear space.

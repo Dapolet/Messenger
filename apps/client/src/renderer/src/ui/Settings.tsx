@@ -26,6 +26,7 @@ import i18n, { LOCALES, changeLocale } from "../i18n"
 import { displayName } from "./helpers"
 import { Avatar } from "./Avatar"
 import { FoldersManager } from "./FoldersManager"
+import { BotsManager } from "./BotsManager"
 import { Button, IconButton, Segmented, Switch, TextArea, TextField } from "./primitives"
 import * as I from "./icons"
 
@@ -100,7 +101,7 @@ function wallpaperBg(state: { custom?: string }): string | undefined {
   return state.custom ? `url("${state.custom}") center / cover no-repeat` : undefined
 }
 
-type SettingCategory = "profile" | "appearance" | "privacy" | "folders" | "devices" | "notifications"
+type SettingCategory = "profile" | "appearance" | "privacy" | "folders" | "devices" | "notifications" | "bots"
 
 /** The settings rail. Notifications is appended separately, since it only exists where push is supported. */
 const CATEGORIES: { id: SettingCategory; labelKey: string; Icon: (p: { className?: string }) => React.ReactElement }[] = [
@@ -108,6 +109,7 @@ const CATEGORIES: { id: SettingCategory; labelKey: string; Icon: (p: { className
   { id: "appearance", labelKey: "settings.appearance", Icon: I.MonitorIcon },
   { id: "privacy", labelKey: "settings.privacy", Icon: I.LockIcon },
   { id: "folders", labelKey: "folders.section", Icon: I.FileIcon },
+  { id: "bots", labelKey: "bots.section", Icon: I.RobotIcon },
   { id: "devices", labelKey: "settings.devices", Icon: I.LaptopIcon },
 ]
 
@@ -117,7 +119,9 @@ export function SettingsView({
   onLogout,
 }: {
   user: User
-  onBack: () => void
+  /** Supplied only on narrow; undefined on desktop, where the list stays
+   * visible and the arrow would have nowhere to go. */
+  onBack?: () => void
   onLogout: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -151,6 +155,7 @@ export function SettingsView({
 
   const [launchAtLogin, setLaunchAtLogin] = useState(false)
   const [foldersOpen, setFoldersOpen] = useState(false)
+  const [botsOpen, setBotsOpen] = useState(false)
   const [cat, setCat] = useState<SettingCategory>("profile")
   // Notifications joins the categories only where push is supported; it is a
   // plain array so both the phone chip row and the desktop rail render it once.
@@ -353,10 +358,15 @@ export function SettingsView({
 
   return (
     <section className="animate-rise-in flex h-full min-w-0 flex-1 flex-col bg-bg">
-      <header className="flex items-center gap-3 border-b border-border px-4 py-3">
-        <IconButton onClick={onBack} label={t("common.backToChats")} className="-ml-1">
-          <I.BackIcon />
-        </IconButton>
+      {/* calc for the same reason as the conversation header: on a phone this
+          pane is the whole screen, so the header has to clear the notch, and
+          `py-3` would compete with a `pt-safe` class for padding-top. */}
+      <header className="flex items-center gap-3 border-b border-border px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))]">
+        {onBack && (
+          <IconButton onClick={onBack} label={t("common.backToChats")} className="-ml-1">
+            <I.BackIcon />
+          </IconButton>
+        )}
         <div>
           <h2 className="text-title-sm font-semibold text-text">{t("settings.title")}</h2>
           <p className="text-body text-muted">{t("settings.signedInAs", { name: displayName(user) })}</p>
@@ -596,6 +606,18 @@ export function SettingsView({
                 </div>
               </section>
             </div>
+          ) : cat === "bots" ? (
+            <div className="mx-auto grid max-w-md gap-5">
+              <section className="grid gap-3">
+                <h3 className="text-body font-semibold uppercase tracking-wide text-muted">{t("bots.section")}</h3>
+                <p className="text-body text-muted">{t("bots.hint")}</p>
+                <div>
+                  <Button type="button" variant="secondary" onClick={() => setBotsOpen(true)}>
+                    {t("bots.manage")}
+                  </Button>
+                </div>
+              </section>
+            </div>
           ) : cat === "notifications" ? (
             <div className="mx-auto grid max-w-md gap-5">
               <section className="grid gap-3">
@@ -706,6 +728,7 @@ export function SettingsView({
         </Button>
       </footer>
       {foldersOpen && <FoldersManager onClose={() => setFoldersOpen(false)} />}
+      {botsOpen && <BotsManager onClose={() => setBotsOpen(false)} />}
     </section>
   )
 }

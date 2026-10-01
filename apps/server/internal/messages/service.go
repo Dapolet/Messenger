@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/observability"
 	"bloom/server/internal/perms"
 	"bloom/server/internal/rpc"
@@ -37,6 +38,24 @@ const (
 	maxPollOptionLen   = 80
 	minPollOptions     = 2
 	maxPollOptions     = 10
+
+	// Inline keyboards are bot-authored, which does not make them trustworthy:
+	// a bot is a third party whose webhook output reaches every member of a
+	// chat, and its author chose neither the label lengths nor the payload
+	// sizes. These bounds are enforced here rather than trusted to the bot
+	// SDK for the same reason maxVideoDurationMs is -- the client sending the
+	// request is the bot, and "my bot is well behaved" is not a check.
+	//
+	// The row and label caps are generous for a tappable button and small
+	// enough that a keyboard cannot be used to push a wall of text or a
+	// megabyte of JSON into every message list that renders it.
+	maxKeyboardRows    = 10
+	maxButtonsPerRow   = 4
+	maxButtonLabelLen  = 64
+	maxCallbackDataLen = 64
+	// A keyboard with no rows is a text message with dead weight attached, and
+	// the client would render the text with an empty gap under it.
+	minKeyboardRows = 1
 )
 
 var (
@@ -62,10 +81,49 @@ type MediaResolver interface {
 	Resolve(ctx context.Context, ownerID, fileID string) (*rpc.File, error)
 }
 
+// BotDispatcher is handed a text message that may be a command. The bots
+// package implements it.
+//
+// It is an interface for the same reason MediaResolver is: bots needs
+// messages.Service.Send to reply, so one of the two has to depend on an
+// interface rather than the other, and this is the direction that keeps
+// messages free of any knowledge of bots. The setter exists so the link can be
+// closed after both objects are built.
+//
+// The argument carries only what a bot needs to decide whether to answer, and
+// the fan-out to individual bots happens inside the implementation — so the send
+// path pays one call, not one call per bot, and pays nothing at all in a
+// conversation with no bots.
+type BotDispatcher interface {
+	DispatchCommand(ctx context.Context, cmd BotCommand) error
+}
+
+// BotCommand is a committed text message offered to the bots in its
+// conversation.
+//
+// SenderUsername is deliberately absent. Resolving it costs a query on every
+// send, and the only conversations that need it are the ones with a bot in
+// them, so the implementation resolves it after it has established that there
+// is a bot to tell.
+type BotCommand struct {
+	ConversationID string
+	MessageID      string
+	Seq            int64
+	Text           string
+	SenderID       string
+}
+
 type Service struct {
 	db      *store.DB
 	metrics *observability.Metrics
 	files   MediaResolver
+	// bots is optional and set after construction, on the same terms as audit:
+	// nil means commands are not dispatched and every other send is unaffected.
+	bots BotDispatcher
+
+	// audit is optional and set after construction, on the same terms as the
+	// chats service's: nil means the moderation events are simply not written.
+	audit audit.Recorder
 
 	// now is the clock, indirected so slow mode can be tested against a
 	// 30-second window without a 30-second test. Production always reads
@@ -76,6 +134,14 @@ type Service struct {
 func New(db *store.DB, metrics *observability.Metrics, files MediaResolver) *Service {
 	return &Service{db: db, metrics: metrics, files: files, now: time.Now}
 }
+
+// SetAuditor wires the audit recorder in after construction.
+func (s *Service) SetAuditor(a audit.Recorder) { s.audit = a }
+
+// SetBotDispatcher installs the bot command dispatcher. It is called after
+// construction because bots.Service needs this service to reply, and the two
+// cannot both be constructor arguments.
+func (s *Service) SetBotDispatcher(d BotDispatcher) { s.bots = d }
 
 // authorize resolves the caller's permission set in a conversation.
 //
@@ -146,6 +212,36 @@ var ErrSlowMode = errors.New("messages: slow mode active")
 
 // Send persists a message and returns created=false when the supplied
 // client_message_id was already accepted (idempotent retry).
+// commandPrefix is the character that marks a text message as addressed to a
+// bot. It is a single leading slash and nothing looser: a bot that answers
+// ordinary prose would be a bot that interrupts conversations it is merely
+// present in.
+const commandPrefix = "/"
+
+// dispatchBotCommand offers a newly committed message to the bots in its
+// conversation, if it is addressed to one.
+func (s *Service) dispatchBotCommand(ctx context.Context, m *rpc.Message) {
+	if s.bots == nil {
+		return
+	}
+	text := m.GetContent().GetText().GetText()
+	if !strings.HasPrefix(text, commandPrefix) {
+		// Not a command. This is the overwhelmingly common case, and it is
+		// checked before anything is looked up, so a conversation with no bots
+		// and no command prefix costs one string comparison.
+		return
+	}
+	if err := s.bots.DispatchCommand(ctx, BotCommand{
+		ConversationID: m.GetConversationId(),
+		MessageID:      m.GetId(),
+		Seq:            int64(m.GetSeq()),
+		Text:           text,
+		SenderID:       m.GetSenderId(),
+	}); err != nil {
+		slog.Warn("bots: command dispatch failed", "chat", m.GetConversationId(), "err", err)
+	}
+}
+
 func (s *Service) Send(ctx context.Context, senderID string, req *rpc.SendMessage) (*rpc.Message, bool, error) {
 	if req.GetConversationId() == "" {
 		return nil, false, fmt.Errorf("%w: conversation_id required", ErrInvalid)
@@ -214,6 +310,12 @@ func (s *Service) Send(ctx context.Context, senderID string, req *rpc.SendMessag
 		s.metrics.MessagesSent.Inc()
 	}
 	out := Proto(row)
+	// After the commit, and outside it. A bot that is slow, or a webhook that
+	// hangs, must not be able to fail or delay the user's message: the row is
+	// already durable and already fanned out. A dispatch failure is logged and
+	// counted, never returned, because by this point there is nothing the
+	// sender could do about it.
+	s.dispatchBotCommand(ctx, out)
 	if out.GetContent().GetPoll() != nil {
 		if err := s.attachPoll(ctx, req.ConversationId, out, senderID); err != nil {
 			return nil, false, err
@@ -291,6 +393,12 @@ func (s *Service) Forward(ctx context.Context, senderID string, req *rpc.Forward
 		s.metrics.MessagesSent.Inc()
 	}
 	out := Proto(row)
+	// After the commit, and outside it. A bot that is slow, or a webhook that
+	// hangs, must not be able to fail or delay the user's message: the row is
+	// already durable and already fanned out. A dispatch failure is logged and
+	// counted, never returned, because by this point there is nothing the
+	// sender could do about it.
+	s.dispatchBotCommand(ctx, out)
 	if out.GetContent().GetPoll() != nil {
 		if err := s.attachPoll(ctx, req.ConversationId, out, senderID); err != nil {
 			return nil, false, err
@@ -308,6 +416,27 @@ func (s *Service) Forward(ctx context.Context, senderID string, req *rpc.Forward
 // depends on who sent it. Both reads are member-gated, so a non-member cannot
 // use the difference in error to probe for a message's existence.
 func (s *Service) Edit(ctx context.Context, senderID, chatID, msgID string, newContent *rpc.MessageContent) (*rpc.Message, error) {
+	return s.edit(ctx, senderID, chatID, msgID, newContent, false)
+}
+
+// EditOwn is Edit restricted to the caller's own messages.
+//
+// It exists for bots. CanEdit is CanDelete, which includes can_delete_others, so
+// handing a bot token the ordinary Edit would let a bot that had been granted
+// moderation rewrite any member's message -- a capability no bot has today, and
+// one that a bot cannot be given by accident since it follows from a permission
+// meant for human moderators. A button tap only ever needs to rewrite the
+// message the button is attached to, which is the bot's own, so the narrow rule
+// covers the feature and grants nothing beyond it.
+//
+// The ownership test is on the stored row rather than on a permission set: it
+// does not vary with the bot's role, so a bot cannot edit its way out of this by
+// being promoted, and it fails identically in a direct chat and a channel.
+func (s *Service) EditOwn(ctx context.Context, senderID, chatID, msgID string, newContent *rpc.MessageContent) (*rpc.Message, error) {
+	return s.edit(ctx, senderID, chatID, msgID, newContent, true)
+}
+
+func (s *Service) edit(ctx context.Context, senderID, chatID, msgID string, newContent *rpc.MessageContent, ownOnly bool) (*rpc.Message, error) {
 	if _, err := uuid.Parse(msgID); err != nil {
 		return nil, fmt.Errorf("%w: malformed message_id", ErrInvalid)
 	}
@@ -319,7 +448,13 @@ func (s *Service) Edit(ctx context.Context, senderID, chatID, msgID string, newC
 	if err != nil {
 		return nil, err
 	}
-	if !set.CanEdit(senderID, row.SenderID) {
+	if ownOnly {
+		// Compared directly rather than through CanEdit, so a moderator bot still
+		// cannot reach anyone else's message on this path.
+		if row.SenderID != senderID {
+			return nil, fmt.Errorf("%w: cannot edit a message this sender did not write", ErrForbidden)
+		}
+	} else if !set.CanEdit(senderID, row.SenderID) {
 		return nil, fmt.Errorf("%w: cannot edit this message", ErrForbidden)
 	}
 	contentBytes, err := s.resolveContentForRow(ctx, senderID, row, newContent)
@@ -366,6 +501,22 @@ func (s *Service) DeleteForEveryone(ctx context.Context, senderID, chatID, msgID
 	if _, err := s.db.ClearPinIfMessage(ctx, chatID, msgID); err != nil {
 		return nil, err
 	}
+	// The subject is the message, not the chat: the question this row answers is
+	// "who removed that message, and whose was it", and the original sender is
+	// the part that is not recoverable from the (now tombstoned) message itself.
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      senderID,
+		Action:     audit.ActionMessageDeleteForEveryone,
+		TargetKind: audit.TargetMessage,
+		TargetID:   msgID,
+		Detail: map[string]any{
+			"conversation_id": chatID,
+			"message_sender":  row.SenderID,
+			// False means the author deleted their own, which is ordinary and
+			// reads very differently from a moderator action in the same log.
+			"moderated": senderID != row.SenderID,
+		},
+	})
 	return Proto(deleted), nil
 }
 
@@ -797,6 +948,31 @@ func (s *Service) resolveContent(ctx context.Context, ownerID string, c *rpc.Mes
 		return marshalContent(&rpc.MessageContent{Type: &rpc.MessageContent_Sticker{
 			Sticker: &rpc.StickerContent{File: file, Emoji: sticker.GetEmoji()},
 		}})
+	case *rpc.MessageContent_Gif:
+		// Resolved through the files service like every other attachment, so the
+		// stored row carries the server's authoritative metadata and the sender's
+		// claim of ownership is checked. The still frame is not named here: it
+		// rides on File.thumbnail_file_id, linked with the same call video uses.
+		file, err := s.attachmentFile(ctx, ownerID, fileRefOf(t.Gif.GetFile()))
+		if err != nil {
+			return nil, "", err
+		}
+		// The MIME on that row was sniffed from the bytes at upload rather than
+		// taken from the sender, so this is the check that keeps the gif arm
+		// honest. Without it a client can relabel any photo or video as a GIF and
+		// the only symptom is a "GIF" in the picker that never animates -- which is
+		// indistinguishable from a broken picker.
+		if !strings.HasPrefix(file.GetMime(), "image/gif") {
+			return nil, "", fmt.Errorf("%w: a gif message needs an image/gif file", ErrInvalid)
+		}
+		return marshalContent(&rpc.MessageContent{Type: &rpc.MessageContent_Gif{
+			Gif: &rpc.GifContent{File: file},
+		}})
+	case *rpc.MessageContent_InlineKeyboard:
+		// No file to resolve: a button carries a label and an opaque payload, so
+		// there is no ownership to check. The validation that matters (row and
+		// label sizes, required callback_data) lives in sanitizeInlineKeyboard.
+		return marshalContent(c)
 	case *rpc.MessageContent_Contact:
 		if _, err := uuid.Parse(t.Contact.GetUserId()); err != nil {
 			return nil, "", fmt.Errorf("%w: malformed contact user_id", ErrInvalid)
@@ -846,8 +1022,20 @@ func (s *Service) attachmentFile(ctx context.Context, ownerID, fileID string) (*
 func (s *Service) resolveContentForRow(ctx context.Context, ownerID string, row *store.MessageRow, c *rpc.MessageContent) ([]byte, error) {
 	switch row.Kind {
 	case "text":
-		if _, ok := c.GetType().(*rpc.MessageContent_Text); !ok {
-			return nil, fmt.Errorf("%w: a text message can only be edited as text", ErrInvalid)
+		// Both the plain text arm and the inline keyboard arm, because a keyboard
+		// is stored as kind "text" -- that is the whole point of giving it no
+		// MessageKind. Matching on the stored kind alone would refuse to edit a
+		// bot's keyboard at all, and the refusal would read as a server that does
+		// not support editing buttons rather than as a content mismatch.
+		//
+		// Converting between the two is allowed in both directions on purpose: a
+		// keyboard dropped back to plain text is how a bot takes its buttons away
+		// once they have served their purpose, and the alternative is an
+		// unrepresentable state a bot can never leave.
+		switch c.GetType().(type) {
+		case *rpc.MessageContent_Text, *rpc.MessageContent_InlineKeyboard:
+		default:
+			return nil, fmt.Errorf("%w: a text message can only be edited as text or a keyboard", ErrInvalid)
 		}
 		b, _, err := marshalContent(c)
 		return b, err
@@ -1016,9 +1204,97 @@ func marshalContent(c *rpc.MessageContent) ([]byte, string, error) {
 			Type: &rpc.MessageContent_Poll{Poll: &rpc.PollContent{Poll: poll}},
 		})
 		return b, "poll", err
+	case *rpc.MessageContent_Gif:
+		gif := t.Gif
+		if gif == nil || gif.GetFile() == nil || gif.GetFile().GetId() == "" {
+			return nil, "", fmt.Errorf("%w: gif file required", ErrInvalid)
+		}
+		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
+			Type: &rpc.MessageContent_Gif{Gif: gif},
+		})
+		return b, "gif", err
+	case *rpc.MessageContent_InlineKeyboard:
+		kb, err := sanitizeInlineKeyboard(t.InlineKeyboard)
+		if err != nil {
+			return nil, "", err
+		}
+		b, err := protojson.MarshalOptions{}.Marshal(&rpc.MessageContent{
+			Type: &rpc.MessageContent_InlineKeyboard{InlineKeyboard: kb},
+		})
+		// Deliberately "text": an inline keyboard is a text bubble with buttons
+		// under it, and a new MESSAGE_KIND would have every existing client
+		// render it as unknown content until it shipped an update.
+		return b, "text", err
 	default:
 		return nil, "", fmt.Errorf("%w: unsupported content", ErrInvalid)
 	}
+}
+
+// sanitizeInlineKeyboard validates a bot's keyboard and normalizes it for
+// storage. It returns a rebuilt copy rather than the input, so a caller cannot
+// smuggle an unbounded payload past the checks by aliasing the message.
+func sanitizeInlineKeyboard(in *rpc.InlineKeyboardContent) (*rpc.InlineKeyboardContent, error) {
+	if in == nil {
+		return nil, fmt.Errorf("%w: inline keyboard required", ErrInvalid)
+	}
+	// The text is validated by the same text path as any other message, so a
+	// keyboard cannot be a way around maxTextLen.
+	text := in.GetText()
+	if text == nil || strings.TrimSpace(text.GetText()) == "" {
+		return nil, fmt.Errorf("%w: inline keyboard text required", ErrInvalid)
+	}
+	if len(text.GetText()) > maxTextLen {
+		return nil, fmt.Errorf("%w: inline keyboard text too long", ErrInvalid)
+	}
+	if err := validateTextEntities(text); err != nil {
+		return nil, err
+	}
+
+	rows := in.GetInlineKeyboard()
+	if len(rows) < minKeyboardRows || len(rows) > maxKeyboardRows {
+		return nil, fmt.Errorf("%w: inline keyboard needs %d-%d rows", ErrInvalid, minKeyboardRows, maxKeyboardRows)
+	}
+	out := make([]*rpc.KeyboardRow, 0, len(rows))
+	for i, row := range rows {
+		// An empty row renders as a gap with nothing in it. Rejecting it is
+		// better than dropping it silently, which would leave the bot's own
+		// layout subtly different from what it asked for.
+		if row == nil || len(row.GetButtons()) == 0 {
+			return nil, fmt.Errorf("%w: inline keyboard row %d has no buttons", ErrInvalid, i)
+		}
+		if len(row.GetButtons()) > maxButtonsPerRow {
+			return nil, fmt.Errorf("%w: inline keyboard row %d has more than %d buttons", ErrInvalid, i, maxButtonsPerRow)
+		}
+		btns := make([]*rpc.KeyboardButton, 0, len(row.GetButtons()))
+		for j, btn := range row.GetButtons() {
+			if btn == nil {
+				return nil, fmt.Errorf("%w: inline keyboard row %d button %d is empty", ErrInvalid, i, j)
+			}
+			label := strings.TrimSpace(btn.GetText())
+			if label == "" {
+				return nil, fmt.Errorf("%w: inline keyboard row %d button %d has no label", ErrInvalid, i, j)
+			}
+			// Runes, not bytes: the bound is about how much a human has to read
+			// on a phone, and a 64-rune limit must not become a 21-character one
+			// for labels in a non-Latin script.
+			if len([]rune(label)) > maxButtonLabelLen {
+				return nil, fmt.Errorf("%w: inline keyboard button label too long", ErrInvalid)
+			}
+			// callback_data is opaque to Bloom but is echoed back to the bot on
+			// press, so it is bounded and required: a button that returns nothing
+			// is a button that cannot be told apart from a broken one.
+			data := btn.GetCallbackData()
+			if data == "" {
+				return nil, fmt.Errorf("%w: inline keyboard button %d has no callback_data", ErrInvalid, j)
+			}
+			if len(data) > maxCallbackDataLen {
+				return nil, fmt.Errorf("%w: inline keyboard callback_data too long", ErrInvalid)
+			}
+			btns = append(btns, &rpc.KeyboardButton{Text: label, CallbackData: data})
+		}
+		out = append(out, &rpc.KeyboardRow{Buttons: btns})
+	}
+	return &rpc.InlineKeyboardContent{Text: text, InlineKeyboard: out}, nil
 }
 
 // sanitizePoll validates a poll payload and normalizes it for storage. Vote
@@ -1083,7 +1359,7 @@ func validateTextEntities(text *rpc.TextContent) error {
 			// javascript:/data:/file: span here would hand the message content a
 			// clickable script; the renderer re-checks on display, but the write
 			// path is where it is cheaply refused for everyone.
-			if e.GetLength() == 0 || !safeURLEntity(text.GetText()[e.GetOffset() : e.GetOffset()+e.GetLength()]) {
+			if e.GetLength() == 0 || !safeURLEntity(text.GetText()[e.GetOffset():e.GetOffset()+e.GetLength()]) {
 				return fmt.Errorf("%w: url entity has a disallowed scheme", ErrInvalid)
 			}
 		default:
@@ -1123,6 +1399,12 @@ func kindFromRow(kind string) rpc.MessageKind {
 		return rpc.MessageKind_MESSAGE_KIND_VIDEO
 	case "sticker":
 		return rpc.MessageKind_MESSAGE_KIND_STICKER
+	case "gif":
+		// 5 was reserved in the first draft and never sent, so filling the gap
+		// costs nothing on the wire. Without this case a stored GIF row would
+		// fall through to the default and be reported as a text message, so the
+		// client would render a GIF bubble as an empty text bubble.
+		return rpc.MessageKind_MESSAGE_KIND_GIF
 	case "location":
 		return rpc.MessageKind_MESSAGE_KIND_LOCATION
 	case "contact":

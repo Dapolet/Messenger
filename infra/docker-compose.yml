@@ -1,0 +1,83 @@
+# Development infrastructure for Bloom: PostgreSQL, Redis, S3-compatible object
+# storage and an SMTP sink. Start it with:
+#
+#   docker compose -f infra/docker-compose.yml up -d
+#
+# `name:` is load-bearing. Compose derives every container and volume name from
+# it, so dropping or renaming this orphans the running stack and the pgdata /
+# redisdata / miniodata volumes — a `down -v` and a full re-pull. It is the whole
+# difference between moving this file and losing everyone's local database.
+name: bloom
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    pull_policy: if_not_present
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bloom}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bloom}
+      POSTGRES_DB: ${POSTGRES_DB:-bloom}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bloom} -d ${POSTGRES_DB:-bloom}"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    pull_policy: if_not_present
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  # MinIO's Docker Hub repository now refuses anonymous pulls, so this is
+  # rustfs, an S3-compatible server the minio-go client talks to unchanged:
+  # same ports, same minioadmin/minioadmin credentials, and it still answers
+  # /minio/health/live. Pinned rather than :latest so a future image change
+  # cannot break the integration and e2e lanes the way minio/minio:latest did.
+  #
+  # The variable names are MINIO_*, matching .env and .env.example, even though
+  # the server reads its own credentials as BLOOM_S3_ACCESS_KEY /
+  # BLOOM_S3_SECRET_KEY. These two spellings were previously S3_ROOT_* here and
+  # MINIO_ROOT_* in .env, so compose never matched: the real password in .env was
+  # silently ignored and the stack always came up on minioadmin/minioadmin.
+  objectstore:
+    image: rustfs/rustfs:1.0.0
+    pull_policy: if_not_present
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      RUSTFS_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    pull_policy: if_not_present
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:

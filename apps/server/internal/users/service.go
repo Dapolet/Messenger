@@ -7,15 +7,23 @@ import (
 	"errors"
 	"fmt"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/rpc"
 	"bloom/server/internal/store"
 )
 
 type Service struct {
 	db *store.DB
+
+	// audit is optional and set after construction, like every other optional
+	// collaborator in the tree.
+	audit audit.Recorder
 }
 
 func New(db *store.DB) *Service { return &Service{db: db} }
+
+// SetAuditor wires the audit recorder in after construction.
+func (s *Service) SetAuditor(a audit.Recorder) { s.audit = a }
 
 // ToProto maps a stored user to its protobuf wire form.
 func ToProto(u *store.User, self bool) *rpc.User {
@@ -149,7 +157,47 @@ func (s *Service) UpdateProfile(ctx context.Context, id string, in UpdateIn) (*r
 		}
 		u = updated
 	}
+	// The subject is the user, and the old and new username are both in the row
+	// because taking another person's handle is the impersonation this exists to
+	// catch -- a bare "username changed" would not tell a reviewer what it changed
+	// to. The remaining fields are named rather than valued: a display name or bio
+	// edit is not an incident, and copying one into the log would make every
+	// profile tweak a row someone later has to read.
+	detail := map[string]any{"fields": changedFields(in)}
+	if in.Username != nil && *in.Username != current.Username && *in.Username != "" {
+		detail["username_from"] = current.Username
+		detail["username_to"] = *in.Username
+	}
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      id,
+		Action:     audit.ActionUserProfileUpdate,
+		TargetKind: audit.TargetUser,
+		TargetID:   id,
+		Detail:     detail,
+	})
 	return ToProto(u, true), nil
+}
+
+// changedFields names the fields the request actually carried, so the audit row
+// says "changed a display name" rather than restating its value.
+func changedFields(in UpdateIn) []string {
+	var out []string
+	if in.DisplayName != nil {
+		out = append(out, "display_name")
+	}
+	if in.Username != nil {
+		out = append(out, "username")
+	}
+	if in.Bio != nil {
+		out = append(out, "bio")
+	}
+	if in.LastSeen != nil {
+		out = append(out, "privacy.last_seen")
+	}
+	if in.Avatar != nil {
+		out = append(out, "avatar")
+	}
+	return out
 }
 
 // bucket guards blank display names without importing extra validation deps.

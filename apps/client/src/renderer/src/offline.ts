@@ -32,7 +32,7 @@ const SEQ_WIDTH = 16
 export interface OutboxRow {
   clientMessageId: string
   chatId: string
-  kind: "text" | "media" | "forward" | "voice" | "video" | "sticker" | "location" | "contact" | "poll"
+  kind: "text" | "media" | "forward" | "voice" | "video" | "sticker" | "gif" | "location" | "contact" | "poll"
   text?: string
   file?: FileShape
   caption?: string

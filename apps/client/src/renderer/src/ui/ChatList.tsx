@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { User } from "@bloom/shared"
 import { chats, chatsStore, connStore, folders, foldersStore, presenceStore, quickFiltersStore, typingStore, useStore } from "../stores"
@@ -17,7 +17,7 @@ import {
 import { useAvatarUrl } from "../hooks"
 import { Avatar } from "./Avatar"
 import { CreateGroupDialog } from "./CreateGroup"
-import { Button, IconButton, Menu, Segmented } from "./primitives"
+import { Button, IconButton, Menu, Segmented, useDismissOnOutside } from "./primitives"
 import i18n from "../i18n"
 import * as I from "./icons"
 import type { ChatItem } from "../stores"
@@ -70,6 +70,7 @@ function ChatRow({
   const online = peer ? presenceMap[peer.id]?.online : undefined
   const unread = Number(chat.unreadCount)
   const [hovered, setHovered] = useState(false)
+  const [rowMenuOpen, setRowMenuOpen] = useState(false)
   const [muteOpen, setMuteOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -78,6 +79,63 @@ function ChatRow({
   // peer to mute and must never be archived or deleted by accident, so its
   // per-chat actions are hidden entirely.
   const isSaved = chat.kind === "saved"
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  // Long-press opens the same action bar on touch. Without it, and without the
+  // per-row ⋯ button below, `hover` never fires on a phone and mute, pin,
+  // archive and delete are simply unreachable there.
+  const holdTimerRef = useRef<number | undefined>(undefined)
+  const holdStartRef = useRef<{ x: number; y: number } | undefined>(undefined)
+  const suppressClickRef = useRef(false)
+
+  const cancelHold = useCallback(() => {
+    if (holdTimerRef.current !== undefined) {
+      window.clearTimeout(holdTimerRef.current)
+      holdTimerRef.current = undefined
+    }
+    holdStartRef.current = undefined
+  }, [])
+
+  const closeBar = useCallback(() => {
+    setRowMenuOpen(false)
+    setMuteOpen(false)
+    setDeleteOpen(false)
+  }, [])
+
+  // The bar opens by hover on a pointer device and by tap or long-press on a
+  // touch one, and only the touch path needs 44px targets. `rowMenuOpen` is
+  // precisely that signal: long-press is mouse-gated above and the ⋯ trigger is
+  // `md:hidden`, so it cannot be set from a mouse.
+  const barSize = rowMenuOpen ? "lg" : "sm"
+
+  useEffect(() => cancelHold, [cancelHold])
+  // Scoped to the row, so a press anywhere else — another chat, the composer —
+  // dismisses the open bar. The ⋯ press itself is inside the row and does not.
+  useDismissOnOutside(rootRef, rowMenuOpen, closeBar)
+
+  function onPointerDown(e: React.PointerEvent<HTMLDivElement>): void {
+    cancelHold()
+    // Mouse and pen already have hover; long-press would only fire alongside a
+    // click and fight it.
+    if (isSaved || e.pointerType === "mouse") return
+    holdStartRef.current = { x: e.clientX, y: e.clientY }
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = undefined
+      holdStartRef.current = undefined
+      navigator.vibrate?.(12)
+      setRowMenuOpen(true)
+      // The finger stays down and its release still produces a click, which
+      // would otherwise select the chat underneath the bar that just opened.
+      suppressClickRef.current = true
+    }, 500)
+  }
+
+  function onPointerMove(e: React.PointerEvent<HTMLDivElement>): void {
+    const start = holdStartRef.current
+    if (!start) return
+    // Past the slop radius this is a scroll, not a long press.
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 12) cancelHold()
+  }
 
   async function confirmDelete(): Promise<void> {
     if (deleting) return
@@ -93,13 +151,26 @@ function ChatRow({
 
   return (
     <div
+      ref={rootRef}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => {
         setHovered(false)
+        // A bar opened by tap outlives the pointer leaving the row, so only the
+        // hover-only popovers are torn down here.
         setMuteOpen(false)
         setDeleteOpen(false)
       }}
-      onClick={() => onSelect(chat.id)}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={cancelHold}
+      onPointerCancel={cancelHold}
+      onClick={() => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false
+          return
+        }
+        onSelect(chat.id)
+      }}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
@@ -144,15 +215,49 @@ function ChatRow({
         </div>
       </div>
 
-      {hovered && !isSaved && (
+      {/* Touch entry point. Hover never fires on a phone, so without this the
+          bar below is unreachable there. Hidden at md and up, where the hover
+          bar already covers it and a third affordance would be noise. */}
+      {!isSaved && (
+        <IconButton
+          onClick={() => {
+            if (rowMenuOpen) closeBar()
+            else setRowMenuOpen(true)
+          }}
+          // The row's own onClick selects the chat. Stopping the click in the
+          // capture phase is the only place that works from inside a nested
+          // button without also having to suppress the following row click.
+          onClickCapture={(e) => e.stopPropagation()}
+          label={t("chats.rowActions")}
+          // `lg` is the 44px target. This button only exists on narrow, where
+          // there is no hover bar to lean on, so it has to be thumb-sized.
+          size="lg"
+          className="shrink-0 md:hidden"
+        >
+          <I.DotsIcon />
+        </IconButton>
+      )}
+
+      {(hovered || rowMenuOpen) && !isSaved && (
+        // `right-20` on narrow clears the 44px ⋯ trigger, which ends 16px in
+        // from the row's `px-4` edge and so occupies 16–60px. At `right-2` the
+        // bar sat on top of its own trigger at a higher z-index and the only
+        // way out was an outside press. From `md` up the trigger is `md:hidden`
+        // and nothing has to be avoided, so the bar returns to the edge.
         <div
-          className="absolute right-2 top-1/2 z-20 flex -translate-y-1/2 items-center gap-0.5 rounded-lg border border-border bg-elevated p-0.5 shadow-sm"
+          className="absolute right-20 top-1/2 z-20 flex -translate-y-1/2 items-center gap-0.5 rounded-lg border border-border bg-elevated p-0.5 shadow-sm md:right-2"
           onClick={(e) => e.stopPropagation()}
         >
           <IconButton
-            onClick={() => chats.pin(chat.id, !chat.isPinned)}
+            onClick={() => {
+              chats.pin(chat.id, !chat.isPinned)
+              // Applied immediately, so there is nothing left for the bar to
+              // offer. Left open on a touch device it would sit on top of the
+              // row's own controls until the user happened to tap elsewhere.
+              closeBar()
+            }}
             label={chat.isPinned ? t("chats.unpinChat") : t("chats.pinChat")}
-            size="sm"
+            size={barSize}
             title={chat.isPinned ? t("chats.unpin") : t("chats.pin")}
             className={chat.isPinned ? "text-accent" : ""}
           >
@@ -163,12 +268,13 @@ function ChatRow({
               setDeleteOpen(false)
               if (muted) {
                 chats.mute(chat.id, undefined)
+                closeBar()
               } else {
                 setMuteOpen((v) => !v)
               }
             }}
             label={muted ? t("chats.unmuteChat") : t("chats.muteChat")}
-            size="sm"
+            size={barSize}
             title={muted ? t("chats.unmute") : t("chats.mute")}
             className={muted ? "text-accent" : ""}
           >
@@ -180,16 +286,19 @@ function ChatRow({
               setDeleteOpen((v) => !v)
             }}
             label={t("chats.deleteChat")}
-            size="sm"
+            size={barSize}
             variant="danger"
             title={t("chats.deleteChat")}
           >
             <I.TrashIcon className="h-3.5 w-3.5" />
           </IconButton>
           <IconButton
-            onClick={() => chats.archive(chat.id, !chat.isArchived)}
+            onClick={() => {
+              chats.archive(chat.id, !chat.isArchived)
+              closeBar()
+            }}
             label={chat.isArchived ? t("chats.unarchiveChat") : t("chats.archiveChat")}
-            size="sm"
+            size={barSize}
             title={chat.isArchived ? t("chats.unarchiveChat") : t("chats.archiveChat")}
             className={chat.isArchived ? "text-accent" : ""}
           >
@@ -200,16 +309,16 @@ function ChatRow({
 
       {deleteOpen && (
         <div
-          className="absolute right-2 top-full z-30 w-56 rounded-card border border-border bg-elevated p-2.5 shadow-md"
+          className="absolute right-2 top-full z-30 w-56 max-w-[calc(100vw-1rem)] rounded-card border border-border bg-elevated p-2.5 shadow-md"
           onClick={(e) => e.stopPropagation()}
         >
           <p className="text-meta font-semibold text-text">{t("chats.deleteChatConfirm")}</p>
           <p className="mt-1 text-micro leading-snug text-muted">{t("chats.deleteChatWarning")}</p>
           <div className="mt-2.5 flex justify-end gap-1.5">
-            <Button size="sm" variant="ghost" onClick={() => setDeleteOpen(false)}>
+            <Button size={barSize} variant="ghost" onClick={closeBar}>
               {t("chats.cancel")}
             </Button>
-            <Button size="sm" variant="dangerSolid" onClick={() => void confirmDelete()} disabled={deleting}>
+            <Button size={barSize} variant="dangerSolid" onClick={() => void confirmDelete()} disabled={deleting}>
               {t("chats.delete")}
             </Button>
           </div>
@@ -226,9 +335,11 @@ function ChatRow({
               key={d.key}
               onClick={() => {
                 chats.mute(chat.id, muteUntilFromDuration(d.ms))
-                setMuteOpen(false)
+                closeBar()
               }}
-              className="block w-full rounded-lg px-3 py-1.5 text-left text-meta text-text transition hover:bg-bg active:bg-bg"
+              className={`flex w-full items-center rounded-lg px-3 text-left text-meta text-text transition hover:bg-bg active:bg-bg ${
+                rowMenuOpen ? "min-h-11" : "py-1.5"
+              }`}
             >
               {t(`chats.muteDurations.${d.key}`)}
             </button>
@@ -246,6 +357,7 @@ export function ChatList({
   onSelect,
   onNav,
   onLogout,
+  onOpenSearch,
   focusToken,
 }: {
   activeId?: string
@@ -254,9 +366,10 @@ export function ChatList({
   onSelect: (id: string) => void
   onNav: (view: "chat" | "contacts" | "settings") => void
   onLogout: () => void
+  onOpenSearch: () => void
   focusToken?: number
 }) {
-  const { items, loading, error, search, searchQuery } = useStore(chatsStore)
+  const { items, loading, error, search, searchQuery, searching } = useStore(chatsStore)
   const foldersState = useStore(foldersStore)
   const { hidden } = useStore(quickFiltersStore)
   const conn = useStore(connStore)
@@ -269,7 +382,11 @@ export function ChatList({
   const searchRef = useRef<HTMLInputElement>(null)
   const { t } = useTranslation()
 
-  const searching = searchQuery !== ""
+  // Whether the dropdown should exist at all. Deliberately not named
+  // `searching`: that is the store's in-flight flag, and a local of the same
+  // name shadowing it is what let the dropdown show "No users found" while a
+  // request was still running.
+  const hasQuery = searchQuery !== ""
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 30_000)
@@ -361,7 +478,10 @@ export function ChatList({
       />
     )}
     <aside className="animate-fade-in flex h-full w-full flex-col border-r border-border bg-panel">
-      <header className="flex items-center gap-2 border-b border-border px-4 py-3">
+      {/* calc for the same reason as the conversation header: this is a
+          top-of-viewport pane on a phone, so it has to clear the notch, and
+          `py-3` would compete with a `pt-safe` class for padding-top. */}
+      <header className="flex items-center gap-2 border-b border-border px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))]">
         <Avatar name={displayName(user)} src={selfAvatar} online={false} size="sm" />
         <div className="min-w-0 flex-1">
           <div className="truncate text-body font-semibold text-text">{displayName(user)}</div>
@@ -382,6 +502,13 @@ export function ChatList({
                 : t("common.offline")}
           </div>
         </div>
+        {/* The only entry point to the ⌘K palette and global message search on
+            the web build: on desktop the main process owns that shortcut, and
+            without window.bloom there is no listener at all. Additive, so the
+            desktop path is unchanged and both converge on the same state. */}
+        <IconButton onClick={onOpenSearch} label={t("chats.searchMessages")} className="shrink-0">
+          <I.SearchIcon />
+        </IconButton>
         <div className="relative shrink-0">
           <Menu
             trigger={({ ref, onClick, "aria-expanded": expanded, "aria-haspopup": haspopup }) => (
@@ -422,25 +549,33 @@ export function ChatList({
             className="w-full rounded-full border border-border bg-bg py-2 pl-9 pr-3 text-body text-text outline-none placeholder:text-placeholder focus:border-accent"
           />
         </div>
-        {searching && (
+        {hasQuery && (
           <div className="absolute left-3 right-3 top-16 z-20 max-h-64 overflow-auto rounded-xl border border-border bg-elevated p-1 shadow-md">
-            {search.length === 0 && !loading ? (
-              <p className="px-3 py-2.5 text-body text-muted">{t("chats.noUsers")}</p>
-            ) : (
-              search.map((u) => (
-                <button
-                  key={u.id}
-                  onClick={() => pickUser(u)}
-                  className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-bg active:bg-bg"
-                >
-                  <Avatar name={displayName(u)} online={u.presence?.online} size="sm" />
-                  <div className="min-w-0">
-                    <div className="truncate text-body text-text">{displayName(u)}</div>
-                    <div className="truncate text-meta text-muted">@{u.username}</div>
-                  </div>
-                </button>
-              ))
+            {/* The pending row is keyed on the search's own in-flight flag, not
+                the chat list's `loading`, which is normally false here — the old
+                gate therefore flashed "No users found" mid-request. It renders
+                above the results rather than replacing them, because a
+                superseded query's hits are still worth seeing while the newer
+                one lands. */}
+            {searching && (
+              <p className="px-3 py-2.5 text-body text-muted">{t("chats.searchingUsers")}</p>
             )}
+            {!searching && search.length === 0 && (
+              <p className="px-3 py-2.5 text-body text-muted">{t("chats.noUsers")}</p>
+            )}
+            {search.map((u) => (
+              <button
+                key={u.id}
+                onClick={() => pickUser(u)}
+                className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-bg active:bg-bg"
+              >
+                <Avatar name={displayName(u)} online={u.presence?.online} size="sm" />
+                <div className="min-w-0">
+                  <div className="truncate text-body text-text">{displayName(u)}</div>
+                  <div className="truncate text-meta text-muted">@{u.username}</div>
+                </div>
+              </button>
+            ))}
           </div>
         )}
       </div>
@@ -477,25 +612,25 @@ export function ChatList({
         {!loading && !error && items.length === 0 && (
           <div className="px-4 py-6 text-body text-muted">{t("chats.empty")}</div>
         )}
-        {searching && filtered.length === 0 && items.length > 0 && (
+        {hasQuery && filtered.length === 0 && items.length > 0 && (
           <p className="px-4 py-6 text-body text-muted">{t("chats.noMatch", { q })}</p>
         )}
-        {!searching && activeFolder !== undefined && folderFiltered.length === 0 && items.length > 0 && (
+        {!hasQuery && activeFolder !== undefined && folderFiltered.length === 0 && items.length > 0 && (
           <div className="px-4 py-6 text-body text-muted">{t("folders.empty")}</div>
         )}
-        {!searching && quickFiltered.length === 0 && items.length > 0 && (
+        {!hasQuery && quickFiltered.length === 0 && items.length > 0 && (
           <div className="px-4 py-6 text-body text-muted">{t("chats.filterEmpty")}</div>
         )}
         {renderRows(activeChats)}
-        {!searching && archivedChats.length > 0 && (
+        {!hasQuery && archivedChats.length > 0 && (
           <div className="sticky top-0 z-10 bg-panel/95 px-4 pb-1 pt-3 text-meta font-semibold uppercase tracking-wide text-muted backdrop-blur">
             {t("chats.archived")}
           </div>
         )}
-        {!searching && archivedChats.length > 0 && renderRows(archivedChats)}
+        {!hasQuery && archivedChats.length > 0 && renderRows(archivedChats)}
       </nav>
 
-      <footer className="flex border-t border-border">
+      <footer className="flex border-t border-border pb-safe">
         <button
           onClick={() => onNav("chat")}
           className={`flex flex-1 items-center justify-center gap-2 py-3 text-body font-medium transition ${
@@ -503,7 +638,7 @@ export function ChatList({
           }`}
         >
           <I.ChatIcon className="h-5 w-5" />
-          Chats
+          {t("chats.navChats")}
         </button>
         <button
           onClick={() => onNav("contacts")}
@@ -512,7 +647,7 @@ export function ChatList({
           }`}
         >
           <I.ContactsIcon className="h-5 w-5" />
-          Contacts
+          {t("chats.navContacts")}
         </button>
         <button
           onClick={() => onNav("settings")}
@@ -521,7 +656,7 @@ export function ChatList({
           }`}
         >
           <I.GearIcon className="h-5 w-5" />
-          Settings
+          {t("chats.navSettings")}
         </button>
       </footer>
     </aside>

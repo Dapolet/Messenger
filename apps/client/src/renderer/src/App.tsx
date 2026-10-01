@@ -49,7 +49,7 @@ export function App() {
 
   if (phase === "loading") {
     return (
-      <div className="flex h-screen items-center justify-center bg-bg text-muted">
+      <div className="flex h-dvh items-center justify-center bg-bg text-muted">
         <p className="text-body">{t("app.starting")}</p>
       </div>
     )
@@ -210,8 +210,11 @@ function Shell({ user }: { user: User }) {
     })
   }, [])
 
+  // h-dvh, not h-screen: iOS Safari collapses the URL bar as the user scrolls,
+  // and `100vh` is the height the viewport had *before* it collapsed, which
+  // leaves the composer under the browser chrome.
   return (
-    <div className="relative flex h-screen w-full flex-col overflow-hidden bg-bg text-text">
+    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-bg text-text">
       <div className="flex min-h-0 flex-1">
         {/* On phones the sidebar hides behind an open chat or a non-chat view
             but stays mounted, so a chat-selection search or filter survives a
@@ -232,19 +235,36 @@ function Shell({ user }: { user: User }) {
             }}
             onNav={setView}
             onLogout={logout}
+            onOpenSearch={() => setSwitcherOpen(true)}
           />
         </div>
 
         {view === "settings" ? (
-          <SettingsView user={user} onBack={() => setView("chat")} onLogout={logout} />
+          // `onBack` is deliberately undefined on desktop, where the chat list
+          // is always visible and the arrow would have nowhere to go. On narrow
+          // it is the only way out of the pane.
+          <SettingsView
+            user={user}
+            onBack={wide ? undefined : () => setView("chat")}
+            onLogout={logout}
+          />
         ) : view === "contacts" ? (
-          <ContactsView onBack={() => setView("chat")} onMessage={openChat} />
+          <ContactsView onBack={wide ? undefined : () => setView("chat")} onMessage={openChat} />
         ) : active ? (
           <Conversation
             key={active.id}
             chat={active}
             user={user}
-            onBack={() => setActiveId(undefined)}
+            // Also resets the view, so backing out of a conversation reached
+            // from Contacts lands on the chat list rather than a stale view.
+            onBack={
+              wide
+                ? undefined
+                : () => {
+                    setView("chat")
+                    setActiveId(undefined)
+                  }
+            }
             onOpenProfile={setProfilePeer}
           />
         ) : wide ? (

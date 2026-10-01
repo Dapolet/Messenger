@@ -345,6 +345,58 @@ summary:focus-visible,
   animation: fade-in var(--duration-base) var(--ease-out-soft) both;
 }
 
+/* ---- touch ----------------------------------------------------------------
+   Foundations for using the renderer on a phone. Every rule here is additive
+   below the md breakpoint or is inert on a pointer device, so the desktop build
+   is unaffected. */
+
+/* The blue flash iOS paints over a tapped element. Only it is suppressed —
+   the highlight is a press affordance everywhere else. */
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Drops the 300ms double-tap-to-zoom delay on controls without disabling
+   pinch-zoom, which `touch-action: none` would do. */
+button,
+[role="button"],
+a,
+label,
+summary {
+  touch-action: manipulation;
+}
+
+/* iOS Safari zooms the viewport on focus for any form control under 16px, and
+   does not zoom back out when focus moves to another 16px control. The only
+   fix is to make the text that size. */
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/* Pull-to-refresh fights the app shell: the panes scroll, the page must not. */
+body {
+  overscroll-behavior: none;
+}
+
+/* Safe-area insets. These resolve to 0px on a device with no notch, so no
+   conditional logic or feature query is needed. `viewport-fit=cover` in
+   index.html is what makes env() non-zero at all.
+
+   These set the padding outright, so apply them only to an element that has no
+   padding utility of its own. Where one does, compose the inset into a calc
+   instead — see the conversation header and composer footer. */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 /* ---- chat wallpaper effects --------------------------------------------- */
 
 /* Snow and sakura petals drift down over the conversation. Each particle is

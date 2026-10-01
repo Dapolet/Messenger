@@ -1462,3 +1462,151 @@ export async function listPermissions(): Promise<string[]> {
   const res = await request<{ permissions?: string[] }>("/v1/permissions", { auth: true })
   return res.permissions ?? []
 }
+
+// ---- bots ------------------------------------------------------------------
+
+export interface BotDTO {
+  user_id: string
+  owner_id: string
+  username: string
+  display_name: string
+  webhook_url?: string
+  created_at: string
+}
+
+/**
+ * The registration response, which carries the token.
+ *
+ * Kept as its own type rather than folded into BotDTO because the token appears
+ * here and nowhere else, ever: not in the list, not in the get, and not on the
+ * server to be shown again. A caller that wants to keep it must take it now; a
+ * caller that loses it rotates. The type existing separately is the reminder.
+ */
+export interface BotWithToken {
+  bot: BotDTO
+  token: string
+}
+
+/** The path secret from setting a webhook. Also returned exactly once. */
+export interface BotWebhookSecret {
+  url: string
+  secret: string
+  webhook_path: string
+}
+
+export async function listBots(): Promise<BotDTO[]> {
+  const res = await request<{ bots?: BotDTO[] }>("/v1/bots", { auth: true })
+  return res.bots ?? []
+}
+
+export async function getBot(id: string): Promise<BotDTO> {
+  return request<BotDTO>(`/v1/bots/${encodeURIComponent(id)}`, { auth: true })
+}
+
+export async function createBot(username: string, displayName: string): Promise<BotWithToken> {
+  return request<BotWithToken>("/v1/bots", {
+    method: "POST",
+    body: { username, display_name: displayName },
+    auth: true,
+  })
+}
+
+export async function deleteBot(id: string): Promise<void> {
+  await request(`/v1/bots/${encodeURIComponent(id)}`, { method: "DELETE", auth: true })
+}
+
+/**
+ * Mint a new token for a bot, invalidating the old one.
+ *
+ * The response carries the token and nothing else: there is no "show token"
+ * endpoint on the server, by design, so this is the only way back in after a
+ * leak or a loss.
+ */
+export async function rotateBotToken(id: string): Promise<string> {
+  const res = await request<{ token: string }>(`/v1/bots/${encodeURIComponent(id)}/token`, {
+    method: "POST",
+    auth: true,
+  })
+  return res.token
+}
+
+/** Point the bot at a webhook URL, or pass "" to clear it and stop delivery. */
+export async function setBotWebhook(
+  id: string,
+  url: string,
+): Promise<BotWebhookSecret | { cleared: true }> {
+  return request<BotWebhookSecret | { cleared: true }>(
+    `/v1/bots/${encodeURIComponent(id)}/webhook`,
+    { method: "PUT", body: { url }, auth: true },
+  )
+}
+
+export async function addBotToChat(chatId: string, botUserId: string): Promise<void> {
+  await request(`/v1/chats/${encodeURIComponent(chatId)}/bots`, {
+    method: "POST",
+    body: { bot_user_id: botUserId },
+    auth: true,
+  })
+}
+
+export async function removeBotFromChat(chatId: string, botId: string): Promise<void> {
+  await request(
+    `/v1/chats/${encodeURIComponent(chatId)}/bots/${encodeURIComponent(botId)}`,
+    { method: "DELETE", auth: true },
+  )
+}
+
+/**
+ * Report a button tap. Resolves once the server has *accepted* the tap for
+ * delivery, which is not the same as the bot having seen it: the reply is
+ * queued onto a bounded pool and the endpoint deliberately answers 202. So this
+ * is enough to clear a spinner, and not enough to show a delivered receipt.
+ *
+ * The bot is not named here. It is resolved from the message that carries the
+ * button, so a tap cannot be steered at a bot that did not post it.
+ */
+export async function sendMessageCallback(
+  chatId: string,
+  messageId: string,
+  callbackData: string,
+): Promise<{ accepted: boolean; update_id: string }> {
+  return request<{ accepted: boolean; update_id: string }>(
+    `/v1/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/callback`,
+    { method: "POST", body: { callback_data: callbackData }, auth: true },
+  )
+}
+
+// ---- GIF picker -----------------------------------------------------------
+
+/**
+ * One search result from the configured provider.
+ *
+ * A plain interface rather than a protobuf schema, because this is not a message
+ * content type: nothing here is ever stored. The urls are fetched by the client,
+ * uploaded through the ordinary attachment path, and only then does the result
+ * become a message with a file behind it. The provider being a third party is
+ * why the server vets these urls before they arrive.
+ */
+export interface GifResult {
+  id: string
+  preview_url: string
+  media_url: string
+  width: number
+  height: number
+}
+
+/**
+ * Search the GIF provider.
+ *
+ * Rejects with an ApiError carrying 404 when the deployment has no provider
+ * configured, which is the signal to hide the tab rather than to show an empty
+ * picker. That distinction is the reason this does not resolve to an empty list
+ * on failure: "not configured" and "nothing matched" look identical to a caller
+ * that only sees results.
+ */
+export async function searchGifs(q: string): Promise<GifResult[]> {
+  const res = await request<{ results?: GifResult[] }>(`/v1/gifs?q=${encodeURIComponent(q)}`, {
+    auth: true,
+  })
+  return res.results ?? []
+}

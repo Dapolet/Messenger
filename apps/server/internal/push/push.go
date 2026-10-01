@@ -5,20 +5,18 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/config"
 	"bloom/server/internal/observability"
 	"bloom/server/internal/presence"
 	"bloom/server/internal/rpc"
 	"bloom/server/internal/store"
 )
-
-const previewMax = 120
 
 const (
 	// fanoutCap bounds one notification's recipient set. Beyond it the least
@@ -40,6 +38,8 @@ type Service struct {
 	privateKey string
 	subject    string
 	enabled    bool
+	// audit is optional and set after construction.
+	audit audit.Recorder
 }
 
 func New(db *store.DB, presenceSvc *presence.Service, metrics *observability.Metrics, cfg *config.Config, logger *slog.Logger) *Service {
@@ -56,16 +56,46 @@ func New(db *store.DB, presenceSvc *presence.Service, metrics *observability.Met
 	}
 }
 
+// SetAuditor wires the audit recorder in after construction.
+func (s *Service) SetAuditor(a audit.Recorder) { s.audit = a }
+
 func (s *Service) Enabled() bool { return s.enabled }
 
 func (s *Service) PublicKey() string { return s.publicKey }
 
+// Subscribe registers a push endpoint for the user.
+//
+// The endpoint is the subject, not the user: a browser that can add an endpoint
+// can redirect a user's notifications, so "which endpoint started receiving this
+// account's messages" is the question worth being able to answer later. The
+// endpoint is a bearer-ish URL (the trailing path segment identifies the
+// subscription), but it is already stored verbatim in push_subscriptions, so the
+// audit row adds no new exposure -- unlike the p256dh and auth secrets, which are
+// credentials for that endpoint and are deliberately not recorded.
 func (s *Service) Subscribe(ctx context.Context, userID, endpoint, p256dh, auth string) error {
-	return s.db.UpsertPushSubscription(ctx, userID, endpoint, p256dh, auth)
+	if err := s.db.UpsertPushSubscription(ctx, userID, endpoint, p256dh, auth); err != nil {
+		return err
+	}
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      userID,
+		Action:     audit.ActionPushSubscribe,
+		TargetKind: audit.TargetPush,
+		TargetID:   endpoint,
+	})
+	return nil
 }
 
 func (s *Service) Unsubscribe(ctx context.Context, userID, endpoint string) error {
-	return s.db.DeletePushSubscription(ctx, userID, endpoint)
+	if err := s.db.DeletePushSubscription(ctx, userID, endpoint); err != nil {
+		return err
+	}
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      userID,
+		Action:     audit.ActionPushUnsubscribe,
+		TargetKind: audit.TargetPush,
+		TargetID:   endpoint,
+	})
+	return nil
 }
 
 // NotifyChatMessage fans a chat message out to the push subscriptions of its
@@ -117,7 +147,6 @@ func (s *Service) NotifyChatMessage(ctx context.Context, chatID, senderID string
 	}
 
 	now := time.Now()
-	preview := messagePreview(msg)
 	sem := make(chan struct{}, fanoutConcurrency)
 	var wg sync.WaitGroup
 	for _, t := range targets {
@@ -135,19 +164,29 @@ func (s *Service) NotifyChatMessage(ctx context.Context, chatID, senderID string
 		go func(t store.PushTarget) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			s.sendToTarget(ctx, t, chatID, msg.GetId(), preview)
+			s.sendToTarget(ctx, t, chatID, msg.GetId())
 		}(t)
 	}
 	wg.Wait()
 }
 
 // sendToTarget delivers one notification to one subscription.
-func (s *Service) sendToTarget(ctx context.Context, t store.PushTarget, chatID, messageID, preview string) {
+//
+// The payload deliberately carries no message text. The web-push body is
+// end-to-end encrypted to the subscription (AES-128-GCM, keyed by the
+// subscriber's p256dh/auth), so the push service relays only ciphertext -- but
+// the decrypted text is then rendered on the recipient's *lock screen*, where
+// anyone holding the phone can read it, and it is readable by any other app
+// with notification access. senderName is kept: the recipient has to know who
+// messaged them, and the server already learns membership from the roster.
+//
+// A "show preview" user preference can reintroduce this behind an explicit
+// opt-in; until that exists the notification says only that a message arrived.
+func (s *Service) sendToTarget(ctx context.Context, t store.PushTarget, chatID, messageID string) {
 	payload, err := json.Marshal(map[string]string{
 		"chatId":     chatID,
 		"messageId":  messageID,
 		"senderName": t.DisplayName,
-		"preview":    preview,
 	})
 	if err != nil {
 		return
@@ -178,16 +217,4 @@ func (s *Service) sendOne(ctx context.Context, t store.PushTarget, payload []byt
 			s.logger.Warn("push: prune dead subscription failed", "user", t.UserID, "error", err)
 		}
 	}
-}
-
-func messagePreview(msg *rpc.Message) string {
-	if msg.GetKind() != rpc.MessageKind_MESSAGE_KIND_TEXT {
-		return ""
-	}
-	text := msg.GetContent().GetText().GetText()
-	text = strings.TrimSpace(strings.ReplaceAll(text, "\n", " "))
-	if len([]rune(text)) > previewMax {
-		return string([]rune(text)[:previewMax]) + "…"
-	}
-	return text
 }

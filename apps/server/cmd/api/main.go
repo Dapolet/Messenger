@@ -18,11 +18,14 @@ import (
 	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/redis/go-redis/v9"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/auth"
+	"bloom/server/internal/bots"
 	"bloom/server/internal/chats"
 	"bloom/server/internal/config"
 	"bloom/server/internal/files"
 	"bloom/server/internal/folders"
+	"bloom/server/internal/gifs"
 	"bloom/server/internal/httpserver"
 	"bloom/server/internal/messages"
 	"bloom/server/internal/observability"
@@ -96,6 +99,12 @@ func run() error {
 		func(ctx context.Context) error { return db.Ping(ctx) },
 	)
 
+	// The audit service is built before everything that records into it, and
+	// handed to each mutating service afterwards. It is the only component both
+	// the writers and the admin read endpoint need, which is why it is a single
+	// instance rather than one per package.
+	auditSvc := audit.New(db, metrics)
+
 	usersSvc := users.New(db)
 	presenceSvc := presence.New(rdb)
 	typingSvc := typing.New(rdb)
@@ -105,8 +114,32 @@ func run() error {
 	chatsSvc := chats.New(db, usersSvc, presenceSvc)
 	foldersSvc := folders.New(db)
 	pushSvc := push.New(db, presenceSvc, metrics, cfg, logger)
+	botSvc := bots.New(db, rdb, metrics)
 
 	authSvc := auth.New(db, rdb, cfg, metrics, usersSvc)
+
+	// Optional collaborators, wired one-directional after construction so the
+	// packages stay free of each other. A nil recorder writes no log, which is
+	// why this is a setter rather than a constructor argument every caller has
+	// to supply.
+	authSvc.SetAuditor(auditSvc)
+	usersSvc.SetAuditor(auditSvc)
+	chatsSvc.SetAuditor(auditSvc)
+	msgSvc.SetAuditor(auditSvc)
+	pushSvc.SetAuditor(auditSvc)
+	botSvc.SetAuditRecorder(auditSvc)
+
+	// The one link that has to be closed after both objects exist. messages needs
+	// somewhere to hand a slash command, and bots needs a way to send, so the
+	// dependency between the two packages is real but cannot be a constructor
+	// argument in either direction without an import cycle. The dispatcher is
+	// deliberately a function value rather than the bots service itself, so
+	// messages never has to know the bots package exists.
+	botSvc.SetSender(msgSvc)
+	msgSvc.SetBotDispatcher(botSvc)
+	// The dispatch pool drains on shutdown, so a command accepted just before the
+	// server stops is still told rather than lost.
+	defer botSvc.Stop()
 
 	gateway := wsgateway.New(logger, cfg, rdb, db, metrics, authSvc, chatsSvc, msgSvc, presenceSvc, typingSvc, syncSvc, usersSvc)
 	gateway.SetPush(pushSvc)
@@ -116,6 +149,20 @@ func run() error {
 	chatsSvc.SetRevoker(gateway)
 	gateway.Start()
 	defer gateway.Stop()
+
+	// The GIF provider is optional, and the way it is optional is by being nil
+	// rather than by not registering the route. Leaving Gifs nil is what makes
+	// GET /v1/gifs answer 404, which is the only signal the client has to hide
+	// the tab. A misconfigured provider name has already failed the boot in
+	// config.Load, so reaching here means the feature is simply off.
+	var gifProvider gifs.Provider
+	if p, err := gifs.New(cfg.GIFProvider, cfg.GIFAPIKey); err == nil {
+		gifProvider = p
+	} else if !errors.Is(err, gifs.ErrNotConfigured) {
+		// Anything other than "not configured" is a mistake that would otherwise
+		// show up much later as a tab that quietly never finds anything.
+		slog.Warn("gifs: ignoring unusable provider", "err", err)
+	}
 
 	handler := httpserver.NewRouter(&httpserver.Deps{
 		Config:   cfg,
@@ -130,6 +177,9 @@ func run() error {
 		Folders:  foldersSvc,
 		Gateway:  gateway,
 		Push:     pushSvc,
+		Audit:    auditSvc,
+		Bots:     botSvc,
+		Gifs:     gifProvider,
 	})
 
 	server := &http.Server{

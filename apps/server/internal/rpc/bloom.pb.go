@@ -31,18 +31,21 @@ const (
 type MessageKind int32
 
 const (
-	MessageKind_MESSAGE_KIND_TEXT     MessageKind = 0
-	MessageKind_MESSAGE_KIND_MEDIA    MessageKind = 1
-	MessageKind_MESSAGE_KIND_FILE     MessageKind = 2
-	MessageKind_MESSAGE_KIND_VOICE    MessageKind = 3
-	MessageKind_MESSAGE_KIND_STICKER  MessageKind = 4
+	MessageKind_MESSAGE_KIND_TEXT    MessageKind = 0
+	MessageKind_MESSAGE_KIND_MEDIA   MessageKind = 1
+	MessageKind_MESSAGE_KIND_FILE    MessageKind = 2
+	MessageKind_MESSAGE_KIND_VOICE   MessageKind = 3
+	MessageKind_MESSAGE_KIND_STICKER MessageKind = 4
+	// Reserved from the first draft and now implemented by the GIF picker, so no
+	// message was ever sent as 5 and the gap costs nothing to fill.
 	MessageKind_MESSAGE_KIND_GIF      MessageKind = 5
 	MessageKind_MESSAGE_KIND_LOCATION MessageKind = 6
 	MessageKind_MESSAGE_KIND_CONTACT  MessageKind = 7
 	MessageKind_MESSAGE_KIND_POLL     MessageKind = 8
 	MessageKind_MESSAGE_KIND_SERVICE  MessageKind = 9
-	// Appended rather than slotted into the gap at 5 (GIF, never implemented):
-	// wire values are already sent, so a new kind takes the next free number.
+	// Appended rather than slotted in, because VIDEO did go out on the wire before
+	// the 5 gap was filled: renumbering it would have meant every existing client
+	// and server disagreed about what 10 was.
 	MessageKind_MESSAGE_KIND_VIDEO MessageKind = 10
 )
 
@@ -3331,6 +3334,8 @@ type MessageContent struct {
 	//	*MessageContent_Contact
 	//	*MessageContent_Poll
 	//	*MessageContent_Video
+	//	*MessageContent_Gif
+	//	*MessageContent_InlineKeyboard
 	Type          isMessageContent_Type `protobuf_oneof:"type"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3445,6 +3450,24 @@ func (x *MessageContent) GetVideo() *VideoContent {
 	return nil
 }
 
+func (x *MessageContent) GetGif() *GifContent {
+	if x != nil {
+		if x, ok := x.Type.(*MessageContent_Gif); ok {
+			return x.Gif
+		}
+	}
+	return nil
+}
+
+func (x *MessageContent) GetInlineKeyboard() *InlineKeyboardContent {
+	if x != nil {
+		if x, ok := x.Type.(*MessageContent_InlineKeyboard); ok {
+			return x.InlineKeyboard
+		}
+	}
+	return nil
+}
+
 type isMessageContent_Type interface {
 	isMessageContent_Type()
 }
@@ -3481,6 +3504,14 @@ type MessageContent_Video struct {
 	Video *VideoContent `protobuf:"bytes,8,opt,name=video,proto3,oneof"`
 }
 
+type MessageContent_Gif struct {
+	Gif *GifContent `protobuf:"bytes,9,opt,name=gif,proto3,oneof"`
+}
+
+type MessageContent_InlineKeyboard struct {
+	InlineKeyboard *InlineKeyboardContent `protobuf:"bytes,10,opt,name=inline_keyboard,json=inlineKeyboard,proto3,oneof"`
+}
+
 func (*MessageContent_Text) isMessageContent_Type() {}
 
 func (*MessageContent_Media) isMessageContent_Type() {}
@@ -3497,6 +3528,221 @@ func (*MessageContent_Poll) isMessageContent_Type() {}
 
 func (*MessageContent_Video) isMessageContent_Type() {}
 
+func (*MessageContent_Gif) isMessageContent_Type() {}
+
+func (*MessageContent_InlineKeyboard) isMessageContent_Type() {}
+
+// An animated GIF sent from the picker. Structurally identical to VideoContent
+// minus the duration, but deliberately its own arm: the picker resolves an
+// animated file server-side, the client must not be able to post a GIF by
+// relabelling a video, and a separate arm is what lets the two be validated and
+// rendered differently later without a wire change.
+// The still frame and the pixel dimensions both ride on File, as
+// thumbnail_file_id and width/height, exactly as they do for video. Carrying
+// them here as well would give one GIF two sources of truth for the same value.
+type GifContent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	File          *File                  `protobuf:"bytes,1,opt,name=file,proto3" json:"file,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GifContent) Reset() {
+	*x = GifContent{}
+	mi := &file_bloom_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GifContent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GifContent) ProtoMessage() {}
+
+func (x *GifContent) ProtoReflect() protoreflect.Message {
+	mi := &file_bloom_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GifContent.ProtoReflect.Descriptor instead.
+func (*GifContent) Descriptor() ([]byte, []int) {
+	return file_bloom_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *GifContent) GetFile() *File {
+	if x != nil {
+		return x.File
+	}
+	return nil
+}
+
+// One button row in an inline keyboard.
+type KeyboardRow struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Buttons       []*KeyboardButton      `protobuf:"bytes,1,rep,name=buttons,proto3" json:"buttons,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *KeyboardRow) Reset() {
+	*x = KeyboardRow{}
+	mi := &file_bloom_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *KeyboardRow) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*KeyboardRow) ProtoMessage() {}
+
+func (x *KeyboardRow) ProtoReflect() protoreflect.Message {
+	mi := &file_bloom_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use KeyboardRow.ProtoReflect.Descriptor instead.
+func (*KeyboardRow) Descriptor() ([]byte, []int) {
+	return file_bloom_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *KeyboardRow) GetButtons() []*KeyboardButton {
+	if x != nil {
+		return x.Buttons
+	}
+	return nil
+}
+
+type KeyboardButton struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Rendered label. Bounded server-side (maxButtonLabelLen).
+	Text string `protobuf:"bytes,1,opt,name=text,proto3" json:"text,omitempty"`
+	// Opaque payload returned to the bot when the button is pressed. Bounded
+	// server-side (maxCallbackDataLen) and never interpreted by Bloom itself.
+	CallbackData  string `protobuf:"bytes,2,opt,name=callback_data,json=callbackData,proto3" json:"callback_data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *KeyboardButton) Reset() {
+	*x = KeyboardButton{}
+	mi := &file_bloom_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *KeyboardButton) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*KeyboardButton) ProtoMessage() {}
+
+func (x *KeyboardButton) ProtoReflect() protoreflect.Message {
+	mi := &file_bloom_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use KeyboardButton.ProtoReflect.Descriptor instead.
+func (*KeyboardButton) Descriptor() ([]byte, []int) {
+	return file_bloom_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *KeyboardButton) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *KeyboardButton) GetCallbackData() string {
+	if x != nil {
+		return x.CallbackData
+	}
+	return ""
+}
+
+// A text bubble with buttons underneath, for bot replies.
+//
+// The text and the keyboard share one arm instead of being two arms, or the text
+// being a plain text message with a keyboard attached, because a bot reply is one
+// thing: splitting it would make the client reconcile two messages the sender
+// had to be trusted to keep in order, and would force a new MESSAGE_KIND for
+// something that is visually a text message. It stays MESSAGE_KIND_TEXT.
+type InlineKeyboardContent struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Text           *TextContent           `protobuf:"bytes,1,opt,name=text,proto3" json:"text,omitempty"`
+	InlineKeyboard []*KeyboardRow         `protobuf:"bytes,2,rep,name=inline_keyboard,json=inlineKeyboard,proto3" json:"inline_keyboard,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *InlineKeyboardContent) Reset() {
+	*x = InlineKeyboardContent{}
+	mi := &file_bloom_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InlineKeyboardContent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InlineKeyboardContent) ProtoMessage() {}
+
+func (x *InlineKeyboardContent) ProtoReflect() protoreflect.Message {
+	mi := &file_bloom_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InlineKeyboardContent.ProtoReflect.Descriptor instead.
+func (*InlineKeyboardContent) Descriptor() ([]byte, []int) {
+	return file_bloom_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *InlineKeyboardContent) GetText() *TextContent {
+	if x != nil {
+		return x.Text
+	}
+	return nil
+}
+
+func (x *InlineKeyboardContent) GetInlineKeyboard() []*KeyboardRow {
+	if x != nil {
+		return x.InlineKeyboard
+	}
+	return nil
+}
+
 // A voice message: an audio recording sent via the composer's mic. Rendered
 // as a playable clip with the sender-recorded duration.
 type VoiceContent struct {
@@ -3509,7 +3755,7 @@ type VoiceContent struct {
 
 func (x *VoiceContent) Reset() {
 	*x = VoiceContent{}
-	mi := &file_bloom_proto_msgTypes[41]
+	mi := &file_bloom_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3521,7 +3767,7 @@ func (x *VoiceContent) String() string {
 func (*VoiceContent) ProtoMessage() {}
 
 func (x *VoiceContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[41]
+	mi := &file_bloom_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3534,7 +3780,7 @@ func (x *VoiceContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VoiceContent.ProtoReflect.Descriptor instead.
 func (*VoiceContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{41}
+	return file_bloom_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *VoiceContent) GetFile() *File {
@@ -3565,7 +3811,7 @@ type VideoContent struct {
 
 func (x *VideoContent) Reset() {
 	*x = VideoContent{}
-	mi := &file_bloom_proto_msgTypes[42]
+	mi := &file_bloom_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3577,7 +3823,7 @@ func (x *VideoContent) String() string {
 func (*VideoContent) ProtoMessage() {}
 
 func (x *VideoContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[42]
+	mi := &file_bloom_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3590,7 +3836,7 @@ func (x *VideoContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VideoContent.ProtoReflect.Descriptor instead.
 func (*VideoContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{42}
+	return file_bloom_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *VideoContent) GetFile() *File {
@@ -3619,7 +3865,7 @@ type StickerContent struct {
 
 func (x *StickerContent) Reset() {
 	*x = StickerContent{}
-	mi := &file_bloom_proto_msgTypes[43]
+	mi := &file_bloom_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3631,7 +3877,7 @@ func (x *StickerContent) String() string {
 func (*StickerContent) ProtoMessage() {}
 
 func (x *StickerContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[43]
+	mi := &file_bloom_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3644,7 +3890,7 @@ func (x *StickerContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StickerContent.ProtoReflect.Descriptor instead.
 func (*StickerContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{43}
+	return file_bloom_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *StickerContent) GetFile() *File {
@@ -3674,7 +3920,7 @@ type LocationContent struct {
 
 func (x *LocationContent) Reset() {
 	*x = LocationContent{}
-	mi := &file_bloom_proto_msgTypes[44]
+	mi := &file_bloom_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3686,7 +3932,7 @@ func (x *LocationContent) String() string {
 func (*LocationContent) ProtoMessage() {}
 
 func (x *LocationContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[44]
+	mi := &file_bloom_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3699,7 +3945,7 @@ func (x *LocationContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocationContent.ProtoReflect.Descriptor instead.
 func (*LocationContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{44}
+	return file_bloom_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *LocationContent) GetLatitude() float64 {
@@ -3735,7 +3981,7 @@ type ContactContent struct {
 
 func (x *ContactContent) Reset() {
 	*x = ContactContent{}
-	mi := &file_bloom_proto_msgTypes[45]
+	mi := &file_bloom_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3747,7 +3993,7 @@ func (x *ContactContent) String() string {
 func (*ContactContent) ProtoMessage() {}
 
 func (x *ContactContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[45]
+	mi := &file_bloom_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3760,7 +4006,7 @@ func (x *ContactContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContactContent.ProtoReflect.Descriptor instead.
 func (*ContactContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{45}
+	return file_bloom_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ContactContent) GetUserId() string {
@@ -3781,7 +4027,7 @@ type PollContent struct {
 
 func (x *PollContent) Reset() {
 	*x = PollContent{}
-	mi := &file_bloom_proto_msgTypes[46]
+	mi := &file_bloom_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3793,7 +4039,7 @@ func (x *PollContent) String() string {
 func (*PollContent) ProtoMessage() {}
 
 func (x *PollContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[46]
+	mi := &file_bloom_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3806,7 +4052,7 @@ func (x *PollContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollContent.ProtoReflect.Descriptor instead.
 func (*PollContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{46}
+	return file_bloom_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *PollContent) GetPoll() *Poll {
@@ -3832,7 +4078,7 @@ type Poll struct {
 
 func (x *Poll) Reset() {
 	*x = Poll{}
-	mi := &file_bloom_proto_msgTypes[47]
+	mi := &file_bloom_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3844,7 +4090,7 @@ func (x *Poll) String() string {
 func (*Poll) ProtoMessage() {}
 
 func (x *Poll) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[47]
+	mi := &file_bloom_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3857,7 +4103,7 @@ func (x *Poll) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Poll.ProtoReflect.Descriptor instead.
 func (*Poll) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{47}
+	return file_bloom_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *Poll) GetQuestion() string {
@@ -3912,7 +4158,7 @@ type PollOption struct {
 
 func (x *PollOption) Reset() {
 	*x = PollOption{}
-	mi := &file_bloom_proto_msgTypes[48]
+	mi := &file_bloom_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3924,7 +4170,7 @@ func (x *PollOption) String() string {
 func (*PollOption) ProtoMessage() {}
 
 func (x *PollOption) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[48]
+	mi := &file_bloom_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3937,7 +4183,7 @@ func (x *PollOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollOption.ProtoReflect.Descriptor instead.
 func (*PollOption) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{48}
+	return file_bloom_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *PollOption) GetText() string {
@@ -3985,7 +4231,7 @@ type TextContent struct {
 
 func (x *TextContent) Reset() {
 	*x = TextContent{}
-	mi := &file_bloom_proto_msgTypes[49]
+	mi := &file_bloom_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3997,7 +4243,7 @@ func (x *TextContent) String() string {
 func (*TextContent) ProtoMessage() {}
 
 func (x *TextContent) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[49]
+	mi := &file_bloom_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4010,7 +4256,7 @@ func (x *TextContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextContent.ProtoReflect.Descriptor instead.
 func (*TextContent) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{49}
+	return file_bloom_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *TextContent) GetText() string {
@@ -4040,7 +4286,7 @@ type TextEntity struct {
 
 func (x *TextEntity) Reset() {
 	*x = TextEntity{}
-	mi := &file_bloom_proto_msgTypes[50]
+	mi := &file_bloom_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4052,7 +4298,7 @@ func (x *TextEntity) String() string {
 func (*TextEntity) ProtoMessage() {}
 
 func (x *TextEntity) ProtoReflect() protoreflect.Message {
-	mi := &file_bloom_proto_msgTypes[50]
+	mi := &file_bloom_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4065,7 +4311,7 @@ func (x *TextEntity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextEntity.ProtoReflect.Descriptor instead.
 func (*TextEntity) Descriptor() ([]byte, []int) {
-	return file_bloom_proto_rawDescGZIP(), []int{50}
+	return file_bloom_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *TextEntity) GetType() EntityType {
@@ -4351,7 +4597,7 @@ const file_bloom_proto_rawDesc = "" +
 	"\x12_thumbnail_file_id\"L\n" +
 	"\fMediaContent\x12\"\n" +
 	"\x04file\x18\x01 \x01(\v2\x0e.bloom.v1.FileR\x04file\x12\x18\n" +
-	"\acaption\x18\x02 \x01(\tR\acaption\"\xa7\x03\n" +
+	"\acaption\x18\x02 \x01(\tR\acaption\"\x9d\x04\n" +
 	"\x0eMessageContent\x12+\n" +
 	"\x04text\x18\x01 \x01(\v2\x15.bloom.v1.TextContentH\x00R\x04text\x12.\n" +
 	"\x05media\x18\x02 \x01(\v2\x16.bloom.v1.MediaContentH\x00R\x05media\x12.\n" +
@@ -4360,8 +4606,22 @@ const file_bloom_proto_rawDesc = "" +
 	"\blocation\x18\x05 \x01(\v2\x19.bloom.v1.LocationContentH\x00R\blocation\x124\n" +
 	"\acontact\x18\x06 \x01(\v2\x18.bloom.v1.ContactContentH\x00R\acontact\x12+\n" +
 	"\x04poll\x18\a \x01(\v2\x15.bloom.v1.PollContentH\x00R\x04poll\x12.\n" +
-	"\x05video\x18\b \x01(\v2\x16.bloom.v1.VideoContentH\x00R\x05videoB\x06\n" +
-	"\x04type\"S\n" +
+	"\x05video\x18\b \x01(\v2\x16.bloom.v1.VideoContentH\x00R\x05video\x12(\n" +
+	"\x03gif\x18\t \x01(\v2\x14.bloom.v1.GifContentH\x00R\x03gif\x12J\n" +
+	"\x0finline_keyboard\x18\n" +
+	" \x01(\v2\x1f.bloom.v1.InlineKeyboardContentH\x00R\x0einlineKeyboardB\x06\n" +
+	"\x04type\"0\n" +
+	"\n" +
+	"GifContent\x12\"\n" +
+	"\x04file\x18\x01 \x01(\v2\x0e.bloom.v1.FileR\x04file\"A\n" +
+	"\vKeyboardRow\x122\n" +
+	"\abuttons\x18\x01 \x03(\v2\x18.bloom.v1.KeyboardButtonR\abuttons\"I\n" +
+	"\x0eKeyboardButton\x12\x12\n" +
+	"\x04text\x18\x01 \x01(\tR\x04text\x12#\n" +
+	"\rcallback_data\x18\x02 \x01(\tR\fcallbackData\"\x82\x01\n" +
+	"\x15InlineKeyboardContent\x12)\n" +
+	"\x04text\x18\x01 \x01(\v2\x15.bloom.v1.TextContentR\x04text\x12>\n" +
+	"\x0finline_keyboard\x18\x02 \x03(\v2\x15.bloom.v1.KeyboardRowR\x0einlineKeyboard\"S\n" +
 	"\fVoiceContent\x12\"\n" +
 	"\x04file\x18\x01 \x01(\v2\x0e.bloom.v1.FileR\x04file\x12\x1f\n" +
 	"\vduration_ms\x18\x02 \x01(\rR\n" +
@@ -4454,64 +4714,68 @@ func file_bloom_proto_rawDescGZIP() []byte {
 }
 
 var file_bloom_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_bloom_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
+var file_bloom_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
 var file_bloom_proto_goTypes = []any{
-	(MessageKind)(0),          // 0: bloom.v1.MessageKind
-	(MediaKind)(0),            // 1: bloom.v1.MediaKind
-	(EntityType)(0),           // 2: bloom.v1.EntityType
-	(ErrorCode)(0),            // 3: bloom.v1.ErrorCode
-	(*ClientEnvelope)(nil),    // 4: bloom.v1.ClientEnvelope
-	(*ServerEnvelope)(nil),    // 5: bloom.v1.ServerEnvelope
-	(*Heartbeat)(nil),         // 6: bloom.v1.Heartbeat
-	(*SyncQuery)(nil),         // 7: bloom.v1.SyncQuery
-	(*SendMessage)(nil),       // 8: bloom.v1.SendMessage
-	(*EditMessage)(nil),       // 9: bloom.v1.EditMessage
-	(*DeleteMessage)(nil),     // 10: bloom.v1.DeleteMessage
-	(*ReactMessage)(nil),      // 11: bloom.v1.ReactMessage
-	(*ForwardMessage)(nil),    // 12: bloom.v1.ForwardMessage
-	(*ReadUpTo)(nil),          // 13: bloom.v1.ReadUpTo
-	(*VoteMessage)(nil),       // 14: bloom.v1.VoteMessage
-	(*ClosePoll)(nil),         // 15: bloom.v1.ClosePoll
-	(*DeliveredUpTo)(nil),     // 16: bloom.v1.DeliveredUpTo
-	(*Typing)(nil),            // 17: bloom.v1.Typing
-	(*PresenceSubscribe)(nil), // 18: bloom.v1.PresenceSubscribe
-	(*PresenceGet)(nil),       // 19: bloom.v1.PresenceGet
-	(*Pong)(nil),              // 20: bloom.v1.Pong
-	(*Hello)(nil),             // 21: bloom.v1.Hello
-	(*Ack)(nil),               // 22: bloom.v1.Ack
-	(*NewMessages)(nil),       // 23: bloom.v1.NewMessages
-	(*MessageUpdated)(nil),    // 24: bloom.v1.MessageUpdated
-	(*MessageDeleted)(nil),    // 25: bloom.v1.MessageDeleted
-	(*MessageReacted)(nil),    // 26: bloom.v1.MessageReacted
-	(*PollUpdated)(nil),       // 27: bloom.v1.PollUpdated
-	(*MessagePinned)(nil),     // 28: bloom.v1.MessagePinned
-	(*FoldersUpdated)(nil),    // 29: bloom.v1.FoldersUpdated
-	(*ChatsUpdated)(nil),      // 30: bloom.v1.ChatsUpdated
-	(*Reaction)(nil),          // 31: bloom.v1.Reaction
-	(*ReadReceipt)(nil),       // 32: bloom.v1.ReadReceipt
-	(*DeliveredReceipt)(nil),  // 33: bloom.v1.DeliveredReceipt
-	(*PresenceChanged)(nil),   // 34: bloom.v1.PresenceChanged
-	(*PresenceSnapshot)(nil),  // 35: bloom.v1.PresenceSnapshot
-	(*SyncGap)(nil),           // 36: bloom.v1.SyncGap
-	(*ServerError)(nil),       // 37: bloom.v1.ServerError
-	(*User)(nil),              // 38: bloom.v1.User
-	(*Presence)(nil),          // 39: bloom.v1.Presence
-	(*Message)(nil),           // 40: bloom.v1.Message
-	(*ForwardRef)(nil),        // 41: bloom.v1.ForwardRef
-	(*File)(nil),              // 42: bloom.v1.File
-	(*MediaContent)(nil),      // 43: bloom.v1.MediaContent
-	(*MessageContent)(nil),    // 44: bloom.v1.MessageContent
-	(*VoiceContent)(nil),      // 45: bloom.v1.VoiceContent
-	(*VideoContent)(nil),      // 46: bloom.v1.VideoContent
-	(*StickerContent)(nil),    // 47: bloom.v1.StickerContent
-	(*LocationContent)(nil),   // 48: bloom.v1.LocationContent
-	(*ContactContent)(nil),    // 49: bloom.v1.ContactContent
-	(*PollContent)(nil),       // 50: bloom.v1.PollContent
-	(*Poll)(nil),              // 51: bloom.v1.Poll
-	(*PollOption)(nil),        // 52: bloom.v1.PollOption
-	(*TextContent)(nil),       // 53: bloom.v1.TextContent
-	(*TextEntity)(nil),        // 54: bloom.v1.TextEntity
-	nil,                       // 55: bloom.v1.SyncQuery.LastSeqsEntry
+	(MessageKind)(0),              // 0: bloom.v1.MessageKind
+	(MediaKind)(0),                // 1: bloom.v1.MediaKind
+	(EntityType)(0),               // 2: bloom.v1.EntityType
+	(ErrorCode)(0),                // 3: bloom.v1.ErrorCode
+	(*ClientEnvelope)(nil),        // 4: bloom.v1.ClientEnvelope
+	(*ServerEnvelope)(nil),        // 5: bloom.v1.ServerEnvelope
+	(*Heartbeat)(nil),             // 6: bloom.v1.Heartbeat
+	(*SyncQuery)(nil),             // 7: bloom.v1.SyncQuery
+	(*SendMessage)(nil),           // 8: bloom.v1.SendMessage
+	(*EditMessage)(nil),           // 9: bloom.v1.EditMessage
+	(*DeleteMessage)(nil),         // 10: bloom.v1.DeleteMessage
+	(*ReactMessage)(nil),          // 11: bloom.v1.ReactMessage
+	(*ForwardMessage)(nil),        // 12: bloom.v1.ForwardMessage
+	(*ReadUpTo)(nil),              // 13: bloom.v1.ReadUpTo
+	(*VoteMessage)(nil),           // 14: bloom.v1.VoteMessage
+	(*ClosePoll)(nil),             // 15: bloom.v1.ClosePoll
+	(*DeliveredUpTo)(nil),         // 16: bloom.v1.DeliveredUpTo
+	(*Typing)(nil),                // 17: bloom.v1.Typing
+	(*PresenceSubscribe)(nil),     // 18: bloom.v1.PresenceSubscribe
+	(*PresenceGet)(nil),           // 19: bloom.v1.PresenceGet
+	(*Pong)(nil),                  // 20: bloom.v1.Pong
+	(*Hello)(nil),                 // 21: bloom.v1.Hello
+	(*Ack)(nil),                   // 22: bloom.v1.Ack
+	(*NewMessages)(nil),           // 23: bloom.v1.NewMessages
+	(*MessageUpdated)(nil),        // 24: bloom.v1.MessageUpdated
+	(*MessageDeleted)(nil),        // 25: bloom.v1.MessageDeleted
+	(*MessageReacted)(nil),        // 26: bloom.v1.MessageReacted
+	(*PollUpdated)(nil),           // 27: bloom.v1.PollUpdated
+	(*MessagePinned)(nil),         // 28: bloom.v1.MessagePinned
+	(*FoldersUpdated)(nil),        // 29: bloom.v1.FoldersUpdated
+	(*ChatsUpdated)(nil),          // 30: bloom.v1.ChatsUpdated
+	(*Reaction)(nil),              // 31: bloom.v1.Reaction
+	(*ReadReceipt)(nil),           // 32: bloom.v1.ReadReceipt
+	(*DeliveredReceipt)(nil),      // 33: bloom.v1.DeliveredReceipt
+	(*PresenceChanged)(nil),       // 34: bloom.v1.PresenceChanged
+	(*PresenceSnapshot)(nil),      // 35: bloom.v1.PresenceSnapshot
+	(*SyncGap)(nil),               // 36: bloom.v1.SyncGap
+	(*ServerError)(nil),           // 37: bloom.v1.ServerError
+	(*User)(nil),                  // 38: bloom.v1.User
+	(*Presence)(nil),              // 39: bloom.v1.Presence
+	(*Message)(nil),               // 40: bloom.v1.Message
+	(*ForwardRef)(nil),            // 41: bloom.v1.ForwardRef
+	(*File)(nil),                  // 42: bloom.v1.File
+	(*MediaContent)(nil),          // 43: bloom.v1.MediaContent
+	(*MessageContent)(nil),        // 44: bloom.v1.MessageContent
+	(*GifContent)(nil),            // 45: bloom.v1.GifContent
+	(*KeyboardRow)(nil),           // 46: bloom.v1.KeyboardRow
+	(*KeyboardButton)(nil),        // 47: bloom.v1.KeyboardButton
+	(*InlineKeyboardContent)(nil), // 48: bloom.v1.InlineKeyboardContent
+	(*VoiceContent)(nil),          // 49: bloom.v1.VoiceContent
+	(*VideoContent)(nil),          // 50: bloom.v1.VideoContent
+	(*StickerContent)(nil),        // 51: bloom.v1.StickerContent
+	(*LocationContent)(nil),       // 52: bloom.v1.LocationContent
+	(*ContactContent)(nil),        // 53: bloom.v1.ContactContent
+	(*PollContent)(nil),           // 54: bloom.v1.PollContent
+	(*Poll)(nil),                  // 55: bloom.v1.Poll
+	(*PollOption)(nil),            // 56: bloom.v1.PollOption
+	(*TextContent)(nil),           // 57: bloom.v1.TextContent
+	(*TextEntity)(nil),            // 58: bloom.v1.TextEntity
+	nil,                           // 59: bloom.v1.SyncQuery.LastSeqsEntry
 }
 var file_bloom_proto_depIdxs = []int32{
 	6,  // 0: bloom.v1.ClientEnvelope.heartbeat:type_name -> bloom.v1.Heartbeat
@@ -4546,14 +4810,14 @@ var file_bloom_proto_depIdxs = []int32{
 	27, // 29: bloom.v1.ServerEnvelope.poll_updated:type_name -> bloom.v1.PollUpdated
 	29, // 30: bloom.v1.ServerEnvelope.folders_updated:type_name -> bloom.v1.FoldersUpdated
 	30, // 31: bloom.v1.ServerEnvelope.chats_updated:type_name -> bloom.v1.ChatsUpdated
-	55, // 32: bloom.v1.SyncQuery.last_seqs:type_name -> bloom.v1.SyncQuery.LastSeqsEntry
+	59, // 32: bloom.v1.SyncQuery.last_seqs:type_name -> bloom.v1.SyncQuery.LastSeqsEntry
 	44, // 33: bloom.v1.SendMessage.content:type_name -> bloom.v1.MessageContent
 	44, // 34: bloom.v1.EditMessage.content:type_name -> bloom.v1.MessageContent
 	38, // 35: bloom.v1.Hello.self:type_name -> bloom.v1.User
 	40, // 36: bloom.v1.NewMessages.messages:type_name -> bloom.v1.Message
 	40, // 37: bloom.v1.MessageUpdated.message:type_name -> bloom.v1.Message
 	31, // 38: bloom.v1.MessageReacted.reactions:type_name -> bloom.v1.Reaction
-	51, // 39: bloom.v1.PollUpdated.poll:type_name -> bloom.v1.Poll
+	55, // 39: bloom.v1.PollUpdated.poll:type_name -> bloom.v1.Poll
 	40, // 40: bloom.v1.MessagePinned.message:type_name -> bloom.v1.Message
 	39, // 41: bloom.v1.PresenceChanged.presence:type_name -> bloom.v1.Presence
 	34, // 42: bloom.v1.PresenceSnapshot.items:type_name -> bloom.v1.PresenceChanged
@@ -4565,26 +4829,32 @@ var file_bloom_proto_depIdxs = []int32{
 	41, // 48: bloom.v1.Message.forwarded_from:type_name -> bloom.v1.ForwardRef
 	1,  // 49: bloom.v1.File.kind:type_name -> bloom.v1.MediaKind
 	42, // 50: bloom.v1.MediaContent.file:type_name -> bloom.v1.File
-	53, // 51: bloom.v1.MessageContent.text:type_name -> bloom.v1.TextContent
+	57, // 51: bloom.v1.MessageContent.text:type_name -> bloom.v1.TextContent
 	43, // 52: bloom.v1.MessageContent.media:type_name -> bloom.v1.MediaContent
-	45, // 53: bloom.v1.MessageContent.voice:type_name -> bloom.v1.VoiceContent
-	47, // 54: bloom.v1.MessageContent.sticker:type_name -> bloom.v1.StickerContent
-	48, // 55: bloom.v1.MessageContent.location:type_name -> bloom.v1.LocationContent
-	49, // 56: bloom.v1.MessageContent.contact:type_name -> bloom.v1.ContactContent
-	50, // 57: bloom.v1.MessageContent.poll:type_name -> bloom.v1.PollContent
-	46, // 58: bloom.v1.MessageContent.video:type_name -> bloom.v1.VideoContent
-	42, // 59: bloom.v1.VoiceContent.file:type_name -> bloom.v1.File
-	42, // 60: bloom.v1.VideoContent.file:type_name -> bloom.v1.File
-	42, // 61: bloom.v1.StickerContent.file:type_name -> bloom.v1.File
-	51, // 62: bloom.v1.PollContent.poll:type_name -> bloom.v1.Poll
-	52, // 63: bloom.v1.Poll.options:type_name -> bloom.v1.PollOption
-	54, // 64: bloom.v1.TextContent.entities:type_name -> bloom.v1.TextEntity
-	2,  // 65: bloom.v1.TextEntity.type:type_name -> bloom.v1.EntityType
-	66, // [66:66] is the sub-list for method output_type
-	66, // [66:66] is the sub-list for method input_type
-	66, // [66:66] is the sub-list for extension type_name
-	66, // [66:66] is the sub-list for extension extendee
-	0,  // [0:66] is the sub-list for field type_name
+	49, // 53: bloom.v1.MessageContent.voice:type_name -> bloom.v1.VoiceContent
+	51, // 54: bloom.v1.MessageContent.sticker:type_name -> bloom.v1.StickerContent
+	52, // 55: bloom.v1.MessageContent.location:type_name -> bloom.v1.LocationContent
+	53, // 56: bloom.v1.MessageContent.contact:type_name -> bloom.v1.ContactContent
+	54, // 57: bloom.v1.MessageContent.poll:type_name -> bloom.v1.PollContent
+	50, // 58: bloom.v1.MessageContent.video:type_name -> bloom.v1.VideoContent
+	45, // 59: bloom.v1.MessageContent.gif:type_name -> bloom.v1.GifContent
+	48, // 60: bloom.v1.MessageContent.inline_keyboard:type_name -> bloom.v1.InlineKeyboardContent
+	42, // 61: bloom.v1.GifContent.file:type_name -> bloom.v1.File
+	47, // 62: bloom.v1.KeyboardRow.buttons:type_name -> bloom.v1.KeyboardButton
+	57, // 63: bloom.v1.InlineKeyboardContent.text:type_name -> bloom.v1.TextContent
+	46, // 64: bloom.v1.InlineKeyboardContent.inline_keyboard:type_name -> bloom.v1.KeyboardRow
+	42, // 65: bloom.v1.VoiceContent.file:type_name -> bloom.v1.File
+	42, // 66: bloom.v1.VideoContent.file:type_name -> bloom.v1.File
+	42, // 67: bloom.v1.StickerContent.file:type_name -> bloom.v1.File
+	55, // 68: bloom.v1.PollContent.poll:type_name -> bloom.v1.Poll
+	56, // 69: bloom.v1.Poll.options:type_name -> bloom.v1.PollOption
+	58, // 70: bloom.v1.TextContent.entities:type_name -> bloom.v1.TextEntity
+	2,  // 71: bloom.v1.TextEntity.type:type_name -> bloom.v1.EntityType
+	72, // [72:72] is the sub-list for method output_type
+	72, // [72:72] is the sub-list for method input_type
+	72, // [72:72] is the sub-list for extension type_name
+	72, // [72:72] is the sub-list for extension extendee
+	0,  // [0:72] is the sub-list for field type_name
 }
 
 func init() { file_bloom_proto_init() }
@@ -4641,15 +4911,17 @@ func file_bloom_proto_init() {
 		(*MessageContent_Contact)(nil),
 		(*MessageContent_Poll)(nil),
 		(*MessageContent_Video)(nil),
+		(*MessageContent_Gif)(nil),
+		(*MessageContent_InlineKeyboard)(nil),
 	}
-	file_bloom_proto_msgTypes[48].OneofWrappers = []any{}
+	file_bloom_proto_msgTypes[52].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bloom_proto_rawDesc), len(file_bloom_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   52,
+			NumMessages:   56,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

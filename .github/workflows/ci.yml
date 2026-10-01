@@ -120,8 +120,16 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # No job-level working-directory: the compose steps below must run from the
-    # repository root, where docker-compose.yml lives, while the go steps need
-    # apps/server as their module root. Both are stated per step instead.
+    # repository root, while the go steps need apps/server as their module root.
+    # Both are stated per step instead.
+    #
+    # The stack is defined in infra/docker-compose.yml and reached through the
+    # root docker-compose.yml stub, so these steps invoke plain `docker compose`
+    # exactly as a developer does. That is deliberate: the stub is what pins the
+    # project directory to the repo root so .env resolves, and CI running the same
+    # command is what keeps the stub honest. Pointing these at
+    # `-f infra/docker-compose.yml` would work and would leave the path nobody
+    # else uses unexercised.
     env:
       # The e2e harness reads OTP codes out of the server log, and the docs say
       # the suite does not need Mailpit; this makes the send a no-op so a missing
@@ -135,9 +143,10 @@ jobs:
           go-version-file: apps/server/go.mod
           cache-dependency-path: apps/server/go.sum
 
-      # The repo's own compose file, so CI runs against the same images, ports
-      # and credentials as a laptop. --wait blocks on the healthchecks, which is
-      # what keeps the suites from failing on a cold Postgres.
+      # The repo's own compose file (infra/docker-compose.yml via the root
+      # stub), so CI runs against the same images, ports and credentials as a
+      # laptop. --wait blocks on the healthchecks, which is what keeps the suites
+      # from failing on a cold Postgres.
       - name: Start infrastructure
         run: docker compose up -d --wait postgres redis objectstore
 

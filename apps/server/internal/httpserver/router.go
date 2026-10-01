@@ -10,11 +10,14 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/auth"
+	"bloom/server/internal/bots"
 	"bloom/server/internal/chats"
 	"bloom/server/internal/config"
 	"bloom/server/internal/files"
 	"bloom/server/internal/folders"
+	"bloom/server/internal/gifs"
 	"bloom/server/internal/messages"
 	"bloom/server/internal/observability"
 	"bloom/server/internal/push"
@@ -37,6 +40,13 @@ type Deps struct {
 	Folders  *folders.Service
 	Gateway  *wsgateway.Gateway
 	Push     *push.Service
+	Audit    *audit.Service
+	Bots     *bots.Service
+	// Gifs is an interface rather than a concrete service because the feature is
+	// optional: it is nil unless a provider is configured, and the route reads
+	// that nil as "not offered" rather than as a crash. A concrete type would
+	// have to be a valid zero value for the same reason.
+	Gifs gifs.Provider
 }
 
 // NewRouter assembles the chi router with security/observability middleware.
@@ -65,6 +75,12 @@ func NewRouter(d *Deps) http.Handler {
 			a.Get("/me", h.me)
 			a.Patch("/me", h.patchMe)
 			a.Get("/permissions", h.permissionCatalogue)
+			// Optional by configuration: the handler answers 404 when no provider
+			// is set, which is how the client learns to hide the tab. Registering it
+			// unconditionally keeps the surface honest — a route that appears only
+			// when an operator sets an environment variable cannot be documented,
+			// tested, or reasoned about.
+			a.Get("/gifs", h.gifSearch)
 			a.Get("/users/search", h.userSearch)
 			a.Get("/users/contacts", h.userContacts)
 			a.Get("/users/{id}", h.userGet)
@@ -124,7 +140,58 @@ func NewRouter(d *Deps) http.Handler {
 
 			a.Post("/push/subscribe", h.pushSubscribe)
 			a.Post("/push/unsubscribe", h.pushUnsubscribe)
+
+			// The only route gated by configuration rather than by chat
+			// membership, so it sits in the authed group (it needs a caller to
+			// check against BLOOM_AUDIT_ADMINS) but carries its own 403.
+			a.Get("/admin/audit", h.auditList)
+
+			// Bot ownership routes. Scoped by owner_user_id in the query rather
+			// than by a permission: "may manage this bot" is a fact about the row,
+			// not a thing to hang off a conversation.
+			a.Post("/bots", h.botRegister)
+			a.Get("/bots", h.botList)
+			a.Get("/bots/{id}", h.botGet)
+			a.Delete("/bots/{id}", h.botDelete)
+			a.Post("/bots/{id}/token", h.botRotateToken)
+			a.Put("/bots/{id}/webhook", h.botSetWebhook)
+			a.Post("/chats/{id}/bots", h.botAddToChat)
+			a.Delete("/chats/{id}/bots/{botId}", h.botRemoveFromChat)
+			// The tap. Authenticated as a user, because the tap comes from a
+			// person in the conversation; the bot is resolved from the message
+			// that carries the button, not from the request.
+			a.Post("/chats/{id}/messages/{messageId}/callback", h.messageCallback)
 		})
+
+		// Bot-token routes: a bearer credential with no session, so they sit
+		// outside the authed group and carry their own authentication.
+		// "me" is the token's own bot, for callers that hold the token alone.
+		v.Post("/bots/{id}/messages", h.botSendMessage)
+		v.Get("/bots/{id}/updates", h.botGetUpdates)
+		// Edit, so an inline keyboard can answer in place instead of appending a
+		// message under the one carrying the buttons. Bot-token only because a
+		// bot has no session and the socket edit path authenticates one; the
+		// counterpart of the {id:me} pair below.
+		v.Patch("/bots/{id}/messages/{messageId}", h.botEditMessage)
+		// The constraint is what makes these safe rather than a second way past
+		// requireThisBot: "me" still arrives as the id param, so the check runs
+		// and matches the token's own bot. A literal /bots/me route would leave
+		// the param absent instead. Callers write /v1/bots/me/messages.
+		v.Post("/bots/{id:me}/messages", h.botSendMessage)
+		v.Get("/bots/{id:me}/updates", h.botGetUpdates)
+		v.Patch("/bots/{id:me}/messages/{messageId}", h.botEditMessage)
+		// "Who am I", for a bot holding nothing but its token. A token is opaque,
+		// so without this a bot cannot learn its own user id until the first
+		// message it sends comes back, which is one step too late for a log line
+		// or a health check. Authenticated as the bot rather than as its owner:
+		// this answers about the caller, and the caller is the token.
+		v.Get("/bots/{id:me}", h.botMe)
+
+		// The webhook ingress, in the public group: the caller is a bot's own
+		// server, which has no session and by definition is not a member of
+		// anything, so the path secret is the authorization. Same reasoning as
+		// an invite link.
+		v.Post("/bots/{id}/webhook/{secret}", h.botWebhookIngress)
 
 		v.Get("/ws", d.Gateway.HandleWS)
 	})
@@ -163,6 +230,20 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:")
+		// HSTS, only once the response is actually over TLS. Emitting it on a
+		// plaintext origin is not a weaker version of the header: a browser
+		// would refuse to bypass it, which bricks the local `go run` stack and
+		// any operator still terminating TLS elsewhere. `isSecureRequest`
+		// accepts X-Forwarded-Proto, so this arms as soon as a proxy does.
+		//
+		// The access token rides an Authorization header and the refresh token
+		// a cookie, so an https->http downgrade on any request after the first
+		// would expose both. preload is deliberately omitted: it is not
+		// undoable once a browser has seen it.
+		if isSecureRequest(r) {
+			w.Header().Set("Strict-Transport-Security",
+				"max-age=31536000")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

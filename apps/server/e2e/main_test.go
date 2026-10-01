@@ -2,7 +2,7 @@
 
 // Package e2e exercises the full Bloom stack in-process (real store + real
 // Redis + real gateway + real HTTP router) over an ephemeral httptest server.
-// It reuses the docker-compose infrastructure and skips when it is down.
+// It reuses the infra/docker-compose.yml stack and skips when it is down.
 package e2e
 
 import (
@@ -31,6 +31,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"bloom/server/internal/auth"
+	"bloom/server/internal/bots"
 	"bloom/server/internal/chats"
 	"bloom/server/internal/config"
 	"bloom/server/internal/files"
@@ -80,6 +81,16 @@ type stack struct {
 
 func init() {
 	slog.SetDefault(slog.New(newSpliceHandler(otpRecorder)))
+	// This package assembles its own config -- prepareInfra opens the bucket
+	// with an explicit config.S3 and reads BLOOM_DATABASE_URL directly -- so
+	// config.Load never runs and the checkout's .env would not apply. A
+	// malformed file is fatal even though missing infrastructure is not: absent
+	// infra skips the suite honestly, whereas a silently ignored file would run
+	// it against development defaults and report a pass that proved nothing.
+	if err := config.LoadEnvFile(); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
+		os.Exit(1)
+	}
 	if err := prepareInfra(); err != nil {
 		slog.Warn("e2e: infra unavailable", "error", err)
 		infraOK = false
@@ -142,11 +153,11 @@ func boot(t *testing.T) *stack {
 	typingSvc := typing.New(rdb)
 	syncSvc := syncpkg.New(db)
 
-	// MinIO is part of the compose stack; a missing bucket fails the suite so
-	// the media paths are always exercised, never skipped.
+	// Object storage is part of the compose stack; a missing bucket fails the
+	// suite so the media paths are always exercised, never skipped.
 	bucket, err := storage.Open(ctx, config.S3{
 		// Was hardcoded, which silently pointed the suite at whatever happens to
-		// own port 9000 on the machine -- in this repo's own docker-compose that
+		// own port 9000 on the machine -- in this repo's own compose stack that
 		// is a different project's MinIO, not Bloom's. The keys are overridden
 		// here to match the dedicated stack's own defaults.
 		Endpoint:  getenv("BLOOM_S3_ENDPOINT", "localhost:9000"),
@@ -203,6 +214,13 @@ func boot(t *testing.T) *stack {
 	gateway.SetPush(pushSvc)
 
 	foldersSvc := folders.New(db)
+	// The same two links cmd/api closes between bots and messages: a bot needs a
+	// way to send, and a slash command needs a way to reach the bots in the chat.
+	// Both directions are required for the update queue to ever be fed.
+	botSvc := bots.New(db, rdb, metrics)
+	botSvc.SetSender(msgSvc)
+	msgSvc.SetBotDispatcher(botSvc)
+	t.Cleanup(botSvc.Stop)
 
 	handler := httpserver.NewRouter(&httpserver.Deps{
 		Config:   &config.Config{AppEnv: "test", MaxUploadBytes: 25 << 20},
@@ -217,6 +235,7 @@ func boot(t *testing.T) *stack {
 		Folders:  foldersSvc,
 		Gateway:  gateway,
 		Push:     pushSvc,
+		Bots:     botSvc,
 	})
 	srv := httptest.NewServer(handler)
 

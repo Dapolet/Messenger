@@ -173,10 +173,10 @@ export function Switcher({
   }
 
   return (
-    <Scrim onClose={onClose} className="items-start bg-black/40 pt-24 backdrop-blur-sm">
+    <Scrim onClose={onClose} className="items-start bg-black/40 pt-16 backdrop-blur-sm md:pt-24">
       <div
         ref={cardRef}
-        className="w-96 overflow-hidden rounded-dialog border border-border bg-panel shadow-lg"
+        className="w-[min(24rem,calc(100vw-2rem))] overflow-hidden rounded-dialog border border-border bg-panel shadow-lg"
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={onKeyDown}
         role="dialog"
