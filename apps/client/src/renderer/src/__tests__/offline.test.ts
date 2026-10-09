@@ -248,3 +248,36 @@ describe("offline chats/users/drafts", () => {
     expect(await cache.getCachedDrafts()).toEqual([{ chatId: "chat-b", draft: "" }])
   })
 })
+it("does not restore pending chat/message writes after logout", async () => {
+  cache.cacheChats([{ id: "old-account", lastSeq: 2n } as any])
+  await cache.cacheMessages("chat-a", [makeMessage(1, "old-message")])
+  await cache.clearCache()
+  await new Promise((resolve) => setTimeout(resolve, 900))
+  expect(await cache.getCachedChats()).toEqual([])
+  expect((await cache.getCachedRecent("chat-a")).rows).toEqual([])
+})
+
+it("partitions outboxes and messages by account", async () => {
+  cache.setAccount("account-a")
+  await cache.clearCache()
+  await cache.cacheMessages("chat-a", [makeMessage(1, "account-a-message")])
+  await cache.enqueueOutbox({ clientMessageId: "private-pending", chatId: "chat-a", kind: "text", text: "private", createdAt: 1n })
+  await cache.flush()
+  cache.setAccount("account-b")
+  await cache.clearCache()
+  expect(await cache.listOutbox()).toEqual([])
+  expect((await cache.getCachedRecent("chat-a")).rows).toEqual([])
+  cache.setAccount("account-a")
+  expect((await cache.listOutbox()).map(r => r.clientMessageId)).toEqual(["private-pending"])
+  await cache.clearCache()
+})
+
+it("clears the departing account even when the account switches immediately", async () => {
+  cache.setAccount("departing-account")
+  await cache.enqueueOutbox({ clientMessageId: "to-clear", chatId: "chat-a", kind: "text", text: "private", createdAt: 1n })
+  const clearing = cache.clearCache()
+  cache.setAccount("next-account")
+  await clearing
+  cache.setAccount("departing-account")
+  expect(await cache.listOutbox()).toEqual([])
+})

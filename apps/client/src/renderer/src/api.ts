@@ -35,6 +35,7 @@ export class ApiError extends Error {
 const cookieMode = bridge === undefined
 
 let accessToken: string | null = null
+let requestEpoch = 0
 
 function readStoredRefresh(): string | null {
   // Runs at module scope, so a throw here must not take the renderer down (the
@@ -91,6 +92,7 @@ export function refreshTokens(): Promise<boolean> {
 }
 
 export function clearTokens(): void {
+  requestEpoch++
   accessToken = null
   refreshToken = null
   persistRefresh(null)
@@ -132,6 +134,7 @@ async function request<T>(
   init?: { method?: string; body?: unknown; auth?: boolean },
   retried = false,
 ): Promise<T> {
+  const epoch = requestEpoch
   const headers: Record<string, string> = {}
   if (init?.body !== undefined) headers["Content-Type"] = "application/json"
   if (init?.auth && accessToken) headers["Authorization"] = `Bearer ${accessToken}`
@@ -146,8 +149,10 @@ async function request<T>(
     // and has no cookie to attach.
     credentials: cookieMode ? "include" : "same-origin",
   })
+  if (epoch !== requestEpoch) throw new Error("Session changed during request")
   if (res.status === 401 && init?.auth && !retried) {
     const ok = await tryRefresh()
+    if (epoch !== requestEpoch) throw new Error("Session changed during request")
     if (ok) return request<T>(path, init, true)
     throw new ApiError(401, "unauthorized")
   }
@@ -159,14 +164,17 @@ async function request<T>(
     } catch {
       /* non-json body */
     }
+    if (epoch !== requestEpoch) throw new Error("Session changed during request")
     throw new ApiError(res.status, message)
   }
   if (res.status === 204 || res.status === 205) return undefined as T
   const text = await res.text()
+  if (epoch !== requestEpoch) throw new Error("Session changed during request")
   return (text.length > 0 ? JSON.parse(text) : undefined) as T
 }
 
-async function tryRefresh(): Promise<boolean> {
+async function tryRefresh(throwTransient = false): Promise<boolean> {
+  const epoch = requestEpoch
   // Web mode has no local refresh token to guard on: the credential is the
   // cookie, so the request either returns a fresh pair or 401s. Only the
   // keychain path can short-circuit a run without a token.
@@ -179,9 +187,11 @@ async function tryRefresh(): Promise<boolean> {
         : // Cookie mode: the refresh token goes in the cookie, not the body.
           { device: deviceInfo() },
     })
+    if (epoch !== requestEpoch) throw new Error("Session changed during request")
     setTokens(res)
     return true
-  } catch {
+  } catch (err) {
+    if (throwTransient && !(err instanceof ApiError && (err.status === 401 || err.status === 403))) throw err
     return false
   }
 }
@@ -203,10 +213,13 @@ export async function verifyCode(
   destination: string,
   code: string,
 ): Promise<{ user: User; expiresIn: number }> {
+  const epoch = requestEpoch
   const res = await request<AuthResponse>("/v1/auth/verify-code", {
     method: "POST",
     body: { destination, kind: "email", code, device: deviceInfo() },
   })
+  if (epoch !== requestEpoch) throw new Error("Session changed during login")
+  requestEpoch++
   setTokens(res)
   return { user: fromJson(UserSchema, res.user as never), expiresIn: res.expires_in }
 }
@@ -216,21 +229,15 @@ export async function restoreSession(): Promise<User | null> {
   // Web mode cannot see whether the cookie exists, so a signed-out boot costs
   // one 401 round-trip; the keychain path knows locally and skips the call.
   if (bridge && !refreshToken) return null
-  const ok = await tryRefresh()
+  const ok = await tryRefresh(true)
   if (!ok) {
     clearTokens()
     return null
   }
   try {
     return await me()
-  } catch {
-    // A refresh that succeeds followed by a failing /v1/me -- a deleted or
-    // suspended account, a proxy blip -- used to reject out of here with the
-    // token still persisted, so every subsequent boot repeated the same failure
-    // instead of landing on the sign-in screen. The token really is still valid,
-    // but the caller sees an exception rather than a null, and the state we
-    // return is "signed out": clear it so the next boot is a clean sign-in
-    // instead of the same replay.
+  } catch (err) {
+    if (!(err instanceof ApiError && (err.status === 401 || err.status === 403))) throw err
     clearTokens()
     return null
   }

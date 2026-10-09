@@ -18,15 +18,20 @@ const TOKEN_FILE = join(app.getPath("userData"), "refresh-token.bin")
 // directory name is load-bearing here and must not follow the rename.
 const LEGACY_TOKEN_FILES = [join(app.getPath("appData"), "Morse", "refresh-token.bin")]
 
+function secureStorageAvailable(): boolean {
+  return safeStorage.isEncryptionAvailable() &&
+    (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text")
+}
+
 export function saveRefreshToken(token: string): void {
-  if (!safeStorage.isEncryptionAvailable()) {
+  if (!secureStorageAvailable()) {
     throw new Error("safeStorage unavailable; refusing to persist refresh token")
   }
   writeFileSync(TOKEN_FILE, safeStorage.encryptString(token))
 }
 
 export function loadRefreshToken(): string | null {
-  if (!safeStorage.isEncryptionAvailable()) return null
+  if (!secureStorageAvailable()) return null
   for (const file of [TOKEN_FILE, ...LEGACY_TOKEN_FILES]) {
     if (!existsSync(file)) continue
     try {

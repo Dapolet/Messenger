@@ -24,15 +24,26 @@ func TestPushSubscribeRoundTrip(t *testing.T) {
 		t.Fatalf("push key = %+v, want enabled with a public key", key)
 	}
 
+	for _, endpoint := range []string{"http://127.0.0.1/private", "https://169.254.169.254/latest/meta-data", "https://fcm.googleapis.com.evil.test/a"} {
+		res = s.request(t, "POST", "/v1/push/subscribe", alice.AccessToken, map[string]any{
+			"endpoint": endpoint,
+			"keys":     map[string]string{"p256dh": "pub", "auth": "auth"},
+		})
+		res.Body.Close()
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("unsafe endpoint %q: status = %d, want 400", endpoint, res.StatusCode)
+		}
+	}
+
 	res = s.request(t, "POST", "/v1/push/subscribe", alice.AccessToken, map[string]any{
-		"endpoint": "https://push.example/abc",
+		"endpoint": "https://fcm.googleapis.com/abc",
 	})
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("subscribe (no keys) status = %d, want 400", res.StatusCode)
 	}
 
 	res = s.request(t, "POST", "/v1/push/subscribe", alice.AccessToken, map[string]any{
-		"endpoint": "https://push.example/abc",
+		"endpoint": "https://fcm.googleapis.com/abc",
 		"keys":     map[string]string{"p256dh": "pub-1", "auth": "auth-1"},
 	})
 	if res.StatusCode != http.StatusOK {
@@ -42,12 +53,12 @@ func TestPushSubscribeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list subscriptions: %v", err)
 	}
-	if len(subs) != 1 || subs[0].Endpoint != "https://push.example/abc" || subs[0].P256dh != "pub-1" {
+	if len(subs) != 1 || subs[0].Endpoint != "https://fcm.googleapis.com/abc" || subs[0].P256dh != "pub-1" {
 		t.Fatalf("stored subscriptions = %+v, want the one just added", subs)
 	}
 
 	res = s.request(t, "POST", "/v1/push/subscribe", alice.AccessToken, map[string]any{
-		"endpoint": "https://push.example/abc",
+		"endpoint": "https://fcm.googleapis.com/abc",
 		"keys":     map[string]string{"p256dh": "pub-2", "auth": "auth-2"},
 	})
 	if res.StatusCode != http.StatusOK {
@@ -59,7 +70,7 @@ func TestPushSubscribeRoundTrip(t *testing.T) {
 	}
 
 	res = s.request(t, "POST", "/v1/push/unsubscribe", alice.AccessToken, map[string]any{
-		"endpoint": "https://push.example/abc",
+		"endpoint": "https://fcm.googleapis.com/abc",
 	})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("unsubscribe status = %d, want 200", res.StatusCode)

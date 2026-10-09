@@ -8,7 +8,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -34,6 +34,9 @@ env:
   CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
 jobs:
+  validate:
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -176,7 +179,10 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, validate]
+    permissions:
+      contents: write
+      actions: write
     runs-on: ubuntu-latest
     steps:
       # gh resolves the target repo from the git remote, and --generate-notes
@@ -268,14 +274,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
+          prerelease=false
+          flags=()
+          if [[ "${TAG#v}" == *-* ]]; then
+            prerelease=true
+            flags+=(--latest=false)
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" assets/* --clobber
           else
-            gh release create "$TAG" assets/* \
-              --verify-tag \
-              --title "Bloom $TAG" \
-              --generate-notes
+            # Keep the release invisible to update clients until all assets land.
+            gh release create "$TAG" assets/* --draft \
+              --verify-tag --title "Bloom $TAG" --generate-notes --prerelease="$prerelease" "${flags[@]}"
           fi
+          gh release edit "$TAG" --draft=false --prerelease="$prerelease" "${flags[@]}"
 
       - name: Summarise
         env:
@@ -307,7 +319,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+          gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
             --jq ".artifacts[] | select(.workflow_run.id == $RUN_ID) | .id" > /tmp/ids.txt
           found=$(wc -l < /tmp/ids.txt | tr -d ' ')
           deleted=0

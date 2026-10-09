@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
  * test's token.
  */
 
+afterEach(() => vi.unstubAllGlobals())
+
 const REFRESH_KEY = "bloom.refresh"
 const DEVICE_KEY = "bloom.device_id"
 
@@ -839,4 +841,28 @@ describe("refreshTokens", () => {
 
     expect(await api.refreshTokens()).toBe(false)
   })
+})
+
+it("preserves a desktop refresh token when restoration fails temporarily", async () => {
+  const clear = vi.fn()
+  vi.stubGlobal("bloom", { getRefreshToken: () => "persisted-refresh", setRefreshToken: vi.fn(), clearRefreshToken: clear })
+  stubFetch([{ reject: new TypeError("offline") }])
+  const api = await freshApi()
+  await expect(api.restoreSession()).rejects.toThrow("offline")
+  expect(clear).not.toHaveBeenCalled()
+  expect(api.hasRefreshToken()).toBe(true)
+})
+
+it("does not restore tokens from a refresh completed after logout", async () => {
+  let resolve!: (res: Response) => void
+  vi.stubGlobal("bloom", { getRefreshToken: () => "persisted-refresh", setRefreshToken: vi.fn(), clearRefreshToken: vi.fn() })
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((done) => { resolve = done })))
+  const api = await freshApi()
+  const pending = api.refreshTokens()
+  api.clearTokens()
+  resolve(jsonResponse({ body: AUTH_OK }))
+  expect(await pending).toBe(false)
+  expect(api.getAccessToken()).toBeNull()
+  expect(api.hasRefreshToken()).toBe(false)
+  vi.unstubAllGlobals()
 })

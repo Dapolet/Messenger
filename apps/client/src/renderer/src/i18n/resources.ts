@@ -24,6 +24,8 @@ export const DEFAULT_LOCALE = "en"
 export const resources = {
   en: {
     app: {
+      connectionUnavailable: "Unable to connect. Your session is saved.",
+      retry: "Retry",
       starting: "Starting Bloom…",
       pickPrompt: "Pick a chat or search for someone to talk to.",
     },
@@ -437,6 +439,7 @@ export const resources = {
         revoke: "couldn't revoke that session",
         avatar: "avatar upload failed",
         removeAvatar: "couldn't remove avatar",
+        loginItem: "Could not change launch at login.",
         loadSessions: "Couldn't load your sessions",
       },
       ago: {
@@ -496,6 +499,8 @@ export const resources = {
   },
   ru: {
     app: {
+      connectionUnavailable: "Не удалось подключиться. Ваша сессия сохранена.",
+      retry: "Повторить",
       starting: "Запуск Bloom…",
       pickPrompt: "Выберите чат или найдите собеседника.",
     },
@@ -916,6 +921,7 @@ export const resources = {
         revoke: "не удалось завершить сессию",
         avatar: "не удалось загрузить аватар",
         removeAvatar: "не удалось удалить аватар",
+        loginItem: "Не удалось изменить запуск при входе.",
         loadSessions: "Не удалось загрузить ваши сессии",
       },
       ago: {

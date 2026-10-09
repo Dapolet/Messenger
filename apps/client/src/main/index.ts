@@ -8,6 +8,7 @@ import { registerAppProtocol, registerAppSchemePrivileges } from "./protocol"
 import { createTray } from "./tray"
 import { attachShortcuts } from "./shortcuts"
 import { initUpdater } from "./updater"
+import { queueDeepLink, resetDeepLinkDelivery } from "./deep-link-queue"
 
 // Must run before the app is ready so `app://` is a privileged (secure,
 // standard) scheme by the time any window loads.
@@ -32,11 +33,12 @@ function focusMainWindow(): void {
 
 function handleDeepLink(url: string): void {
   const payload = parseDeepLink(url)
-  sendToWindow("bloom:deep-link", payload)
+  if (!queueDeepLink(payload)) sendToWindow("bloom:deep-link", payload)
   focusMainWindow()
 }
 
 function createWindow(): void {
+  resetDeepLinkDelivery()
   win = new BrowserWindow({
     width: 1200,
     height: 800,
@@ -75,7 +77,9 @@ function createWindow(): void {
 
   attachShortcuts(win)
   win.once("ready-to-show", () => win?.show())
+  win.webContents.on("did-start-loading", resetDeepLinkDelivery)
   win.on("closed", () => {
+    resetDeepLinkDelivery()
     win = null
   })
 
@@ -112,6 +116,8 @@ const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
+  const initialUrl = process.argv.find((arg) => DEEP_LINK_SCHEMES.some((s) => arg.startsWith(`${s}://`)))
+  if (initialUrl) handleDeepLink(initialUrl)
   app.on("second-instance", (_event, argv) => {
     focusMainWindow()
     const url = argv.find((arg) => DEEP_LINK_SCHEMES.some((s) => arg.startsWith(`${s}://`)))

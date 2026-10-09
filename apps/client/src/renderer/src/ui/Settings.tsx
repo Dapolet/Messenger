@@ -174,15 +174,18 @@ export function SettingsView({
   useEffect(() => {
     if (!desktop.isDesktop()) return
     let alive = true
-    desktop.getLoginItem().then((v) => alive && setLaunchAtLogin(v))
+    desktop.getLoginItem().then((v) => alive && setLaunchAtLogin(v)).catch(() => {
+      if (alive) setSessError(t("settings.errors.loginItem"))
+    })
     return () => {
       alive = false
     }
   }, [])
 
   function toggleLaunchAtLogin(): void {
-    void desktop.setLoginItem(!launchAtLogin).then((ok) => {
-      if (ok) setLaunchAtLogin(!launchAtLogin)
+    setSessError(undefined)
+    void desktop.setLoginItem(!launchAtLogin).then(setLaunchAtLogin).catch(() => {
+      setSessError(t("settings.errors.loginItem"))
     })
   }
 
@@ -228,7 +231,7 @@ export function SettingsView({
     setPushError(undefined)
     try {
       const res = pushOn ? await push.disablePush() : await push.enablePush()
-      setPushOn(res.ok)
+      if (res.ok) setPushOn(!pushOn)
       if (!res.ok) setPushError(t(`settings.pushErrors.${res.reason}`))
     } catch {
       setPushError(t("settings.pushError"))
@@ -270,7 +273,7 @@ export function SettingsView({
       const r = await patchMe({
         display_name: displayNameVal.trim() || undefined,
         username: username.trim() || undefined,
-        bio: bio.trim() || undefined,
+        bio: bio.trim(),
       })
       session.patch(r.user)
       setPrivacy(r.privacy)

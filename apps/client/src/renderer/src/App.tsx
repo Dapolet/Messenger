@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import type { DeepLinkPayload } from "../../preload/api"
 import type { User } from "@bloom/shared"
 import * as api from "./api"
 import * as desktop from "./desktop"
@@ -73,14 +74,22 @@ export function App() {
 
   useEffect(() => () => realtime.stopRealtime(), [])
 
-  // Stash join links while there is no session to redeem them with. Subscribe
-  // for the whole lifetime of the app, not just the signed-in shell.
-  useEffect(() => {
-    return desktop.onDeepLink?.(({ joinToken }) => {
-      if (joinToken && !ready) pendingJoinToken = joinToken
-    })
-  }, [ready])
+  // Keep one subscriber across login/loading so cold-start links survive until
+  // the signed-in shell can consume them.
+  useEffect(() => desktop.onDeepLink((link) => {
+    if (dispatchDeepLink) dispatchDeepLink(link)
+    else {
+      pendingDeepLinks.push(link)
+      if (pendingDeepLinks.length > 32) pendingDeepLinks.shift()
+    }
+  }), [])
 
+  if (phase === "unavailable") {
+    return <div className="flex h-dvh flex-col items-center justify-center gap-4 bg-bg text-text">
+      <p>{t("app.connectionUnavailable")}</p>
+      <button onClick={() => { sessionStore.set({ phase: "loading" }); void session.restore() }}>{t("app.retry")}</button>
+    </div>
+  }
   if (phase === "loading") {
     return (
       <div className="flex h-dvh items-center justify-center bg-bg text-muted">
@@ -102,7 +111,8 @@ type MainView = "chat" | "contacts" | "settings"
  * here until sign-in produces one, instead of being dropped on the floor — a
  * link clicked in a mail client and then a deliberate sign-in is the normal path.
  */
-let pendingJoinToken: string | undefined
+let pendingDeepLinks: DeepLinkPayload[] = []
+let dispatchDeepLink: ((link: DeepLinkPayload) => void) | undefined
 
 function Shell({ user }: { user: User }) {
   const { t } = useTranslation()
@@ -150,6 +160,7 @@ function Shell({ user }: { user: User }) {
   }, [conversationOpen, activeId])
 
   function logout(): void {
+    realtime.stopRealtime()
     session.logout()
   }
 
@@ -214,20 +225,16 @@ function Shell({ user }: { user: User }) {
     })
   }, [])
 
-  // bloom://chat/<id> and bloom://join/<token> (single-instance + open-url).
   useEffect(() => {
-    return desktop.onDeepLink?.(({ chatId, joinToken }) => {
+    const handler = ({ chatId, joinToken }: DeepLinkPayload): void => {
       if (chatId) openChatRef.current(chatId)
       if (joinToken) void redeemJoin(joinToken)
-    })
-  }, [])
-
-  // A link stashed before sign-in is redeemed now that there is a session.
-  useEffect(() => {
-    if (!pendingJoinToken) return
-    const token = pendingJoinToken
-    pendingJoinToken = undefined
-    void redeemJoin(token)
+    }
+    dispatchDeepLink = handler
+    const links = pendingDeepLinks
+    pendingDeepLinks = []
+    for (const link of links) handler(link)
+    return () => { if (dispatchDeepLink === handler) dispatchDeepLink = undefined }
   }, [])
 
   /**

@@ -1399,3 +1399,30 @@ describe("notification replies", () => {
     expect(desktopMock.onNotificationReply).toHaveBeenCalledTimes(1)
   })
 })
+
+it("ignores envelopes from a stopped session after a new socket starts", async () => {
+  const { rt, stores, socket } = await load()
+  rt.stopRealtime()
+  rt.startRealtime()
+  wire.sent.length = 0
+  socket.emit("hello", { self: { id: "old-account" } })
+  socket.emit("messages", { messages: [message()] })
+  socket.emit("presenceChanged", { userId: "old-peer", online: true })
+  expect(stores.messagesStore.get().items).toEqual([])
+  expect(stores.presenceStore.get().map["old-peer"]).toBeUndefined()
+  expect(cacheMock.cacheMessages).not.toHaveBeenCalled()
+  expect(wire.sent).toEqual([])
+})
+
+it("does not replay an old outbox after the account socket changes", async () => {
+  const { rt } = await load()
+  let resolve!: (rows: unknown[]) => void
+  cacheMock.listOutbox.mockImplementationOnce(() => new Promise((done) => { resolve = done }))
+  const pending = rt.flushOutbox()
+  rt.stopRealtime()
+  rt.startRealtime()
+  wire.sent.length = 0
+  resolve([{ kind: "text", chatId: "private-chat", clientMessageId: "old", text: "private" }])
+  await pending
+  expect(wire.sent).toEqual([])
+})

@@ -65,7 +65,7 @@ export function useStore<T>(store: Store<T>): T {
 // session
 // ---------------------------------------------------------------------------
 
-type SessionPhase = "loading" | "anon" | "ready"
+type SessionPhase = "loading" | "anon" | "ready" | "unavailable"
 
 interface SessionState {
   phase: SessionPhase
@@ -74,25 +74,36 @@ interface SessionState {
 
 export const sessionStore = createStore<SessionState>({ phase: "loading" })
 
+let accountEpoch = 0
+
 export const session = {
   async restore(): Promise<void> {
+    const epoch = accountEpoch
     try {
       const user = await api.restoreSession()
+      if (epoch !== accountEpoch) return
+      cache.setAccount(user?.id)
+      accountEpoch++
       sessionStore.set(user ? { phase: "ready", user } : { phase: "anon" })
       if (user) void cache.cacheUsers([user])
     } catch (err) {
+      if (epoch !== accountEpoch) return
       console.error("session restore failed", err)
-      api.clearTokens()
-      sessionStore.set({ phase: "anon" })
+      sessionStore.set({ phase: "unavailable" })
     }
   },
   async login(destination: string, code: string): Promise<User> {
+    const epoch = accountEpoch
     const { user } = await api.verifyCode(destination, code)
+    if (epoch !== accountEpoch) throw new Error("Session changed during login")
+    accountEpoch++
+    cache.setAccount(user.id)
     sessionStore.set({ phase: "ready", user })
     void cache.cacheUsers([user])
     return user
   },
   logout(): void {
+    accountEpoch++
     // Remove this device's session server-side (best effort) so it stops
     // showing in the device list; local state below is cleared regardless.
     api.logoutSession()
@@ -104,9 +115,15 @@ export const session = {
     chatsStore.set({ items: [], loaded: false, loading: false, search: [], searching: false, searchQuery: "" })
     foldersStore.set({ items: [], activeId: undefined, loaded: false, loading: false, error: undefined, saving: false })
     conversation.clear()
+    chatInfo.reset()
+    playback.stop()
+    playback.setPlaylist([])
+    permissionCatalogue = undefined
+    searchToken++
     presenceStore.set({ map: {} })
     typingStore.set({ map: {} })
     void cache.clearCache()
+    cache.setAccount(undefined)
   },
   patch(user: User): void {
     const cur = sessionStore.get()
@@ -151,7 +168,7 @@ function sortChats(items: ChatItem[]): ChatItem[] {
     const bSaved = b.kind === "saved"
     if (aSaved !== bSaved) return aSaved ? -1 : 1
     if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1
-    return a.lastSeq < b.lastSeq ? 1 : a.lastSeq > b.lastSeq ? -1 : 0
+    return (b.lastMessageAt?.getTime() ?? 0) - (a.lastMessageAt?.getTime() ?? 0)
   })
 }
 
@@ -160,8 +177,9 @@ function persistChats(): void {
 }
 
 async function hydrateDrafts(): Promise<void> {
+  const epoch = accountEpoch
   const drafts = await cache.getCachedDrafts()
-  if (drafts.length === 0) return
+  if (epoch !== accountEpoch || drafts.length === 0) return
   const cur = chatsStore.get()
   let changed = false
   const items = cur.items.map((i) => {
@@ -177,9 +195,11 @@ async function hydrateDrafts(): Promise<void> {
 
 export const chats = {
   async load(): Promise<void> {
+    const epoch = accountEpoch
     chatsStore.set({ ...chatsStore.get(), loading: true, error: undefined })
     // Cache-first: paint whatever we have instantly, then reconcile via API.
     const cached = await cache.getCachedChats()
+    if (epoch !== accountEpoch) return
     if (cached.length > 0) {
       chatsStore.set({
         ...chatsStore.get(),
@@ -191,11 +211,13 @@ export const chats = {
     }
     try {
       const items = sortChats(await api.listChats())
+      if (epoch !== accountEpoch) return
       chatsStore.set({ ...chatsStore.get(), items, loaded: true, loading: false })
       void cache.cacheChats(items)
       void cache.cacheUsers(items.map((i) => i.peer).filter((u): u is User => Boolean(u)))
       await hydrateDrafts()
     } catch (err) {
+      if (epoch !== accountEpoch) return
       if (cached.length === 0) {
         chatsStore.set({
           ...chatsStore.get(),
@@ -217,14 +239,17 @@ export const chats = {
    * flash exactly the rows this call exists to remove.
    */
   async reload(): Promise<void> {
+    const epoch = accountEpoch
     try {
       const items = sortChats(await api.listChats())
+      if (epoch !== accountEpoch) return
       chatsStore.set({ ...chatsStore.get(), items, loaded: true, loading: false, error: undefined })
       void cache.cacheChats(items)
       void cache.cacheUsers(items.map((i) => i.peer).filter((u): u is User => Boolean(u)))
       await hydrateDrafts()
       void chats.ensureSaved()
     } catch {
+      if (epoch !== accountEpoch) return
       // Keep whatever is on screen: a failed refresh must not blank the list.
       chatsStore.set({ ...chatsStore.get(), loading: false })
     }
@@ -250,6 +275,7 @@ export const chats = {
     persistChats()
   },
   async remove(id: string): Promise<void> {
+    const epoch = accountEpoch
     const cur = chatsStore.get()
     const prev = cur.items
     chatsStore.set({ ...cur, items: cur.items.filter((i) => i.id !== id) })
@@ -257,6 +283,7 @@ export const chats = {
     try {
       await api.deleteChat(id)
     } catch (err) {
+      if (epoch !== accountEpoch) return
       chatsStore.set({ ...chatsStore.get(), items: prev })
       persistChats()
       throw err
@@ -341,7 +368,9 @@ export const chats = {
     }
   },
   async startDirect(userId: string): Promise<ChatItem | undefined> {
+    const epoch = accountEpoch
     const dto = await api.startDirect(userId)
+    if (epoch !== accountEpoch) return
     chats.upsert(dto)
     // Bump the token so a search still in flight cannot repopulate the dropdown
     // for a chat the user has already opened.
@@ -357,9 +386,11 @@ export const chats = {
    * get-or-create is race-safe, so every device converges on the same one.
    */
   async ensureSaved(): Promise<void> {
+    const epoch = accountEpoch
     if (chatsStore.get().items.some((i) => i.kind === "saved")) return
     try {
       const dto = await api.getOrCreateSaved()
+      if (epoch !== accountEpoch) return
       // Re-read after the await: a concurrent load() may have replaced the list
       // and already brought the saved chat in.
       if (chatsStore.get().items.some((i) => i.kind === "saved")) return
@@ -437,14 +468,17 @@ export function emptyFolderFilter(): FolderFilter {
 
 export const folders = {
   async load(): Promise<void> {
+    const epoch = accountEpoch
     foldersStore.set({ ...foldersStore.get(), loading: true, error: undefined })
     try {
       const items = (await api.listFolders()).sort((a, b) => a.position - b.position)
+      if (epoch !== accountEpoch) return
       const cur = foldersStore.get()
       // Drop a now-deleted active folder so the tab bar falls back to "All".
       const activeId = items.some((f) => f.id === cur.activeId) ? cur.activeId : undefined
       foldersStore.set({ ...cur, items, activeId, loaded: true, loading: false })
     } catch (err) {
+      if (epoch !== accountEpoch) return
       foldersStore.set({
         ...foldersStore.get(),
         loading: false,
@@ -473,39 +507,49 @@ export const folders = {
     })
   },
   async create(name: string, filter: FolderFilter): Promise<FolderItem | undefined> {
+    const epoch = accountEpoch
     foldersStore.set({ ...foldersStore.get(), saving: true })
     try {
       const created = await api.createFolder(name, filter)
+      if (epoch !== accountEpoch) return undefined
       folders.apply(created)
       return created
     } catch {
+      if (epoch !== accountEpoch) return undefined
       return undefined
     } finally {
-      foldersStore.set({ ...foldersStore.get(), saving: false })
+      if (epoch === accountEpoch) foldersStore.set({ ...foldersStore.get(), saving: false })
     }
   },
   async update(id: string, patch: { name?: string; filter?: FolderFilter }): Promise<boolean> {
+    const epoch = accountEpoch
     foldersStore.set({ ...foldersStore.get(), saving: true })
     try {
       const updated = await api.updateFolder(id, patch)
+      if (epoch !== accountEpoch) return false
       folders.apply(updated)
       return true
     } catch {
+      if (epoch !== accountEpoch) return false
       return false
     } finally {
-      foldersStore.set({ ...foldersStore.get(), saving: false })
+      if (epoch === accountEpoch) foldersStore.set({ ...foldersStore.get(), saving: false })
     }
   },
   async removeRemote(id: string): Promise<boolean> {
+    const epoch = accountEpoch
     try {
       await api.deleteFolder(id)
+      if (epoch !== accountEpoch) return false
       folders.remove(id)
       return true
     } catch {
+      if (epoch !== accountEpoch) return false
       return false
     }
   },
   async reorder(folderIds: string[]): Promise<boolean> {
+    const epoch = accountEpoch
     const prev = foldersStore.get().items
     // Optimistic: mirror the requested order immediately, roll back on failure.
     const byId = new Map(prev.map((f) => [f.id, f]))
@@ -520,8 +564,10 @@ export const folders = {
     }
     try {
       await api.reorderFolders(folderIds)
+      if (epoch !== accountEpoch) return false
       return true
     } catch {
+      if (epoch !== accountEpoch) return false
       foldersStore.set({ ...foldersStore.get(), items: prev })
       return false
     }
@@ -638,6 +684,7 @@ function forwardedTextOf(m: MessageShape): string {
 
 export const conversation = {
   async open(chatId: string, selfId: string): Promise<void> {
+    const epoch = accountEpoch
     messagesStore.set({
       chatId,
       selfId,
@@ -657,6 +704,7 @@ export const conversation = {
         api.chatMessages(chatId, MAX_UINT64, 50),
         api.pinnedMessage(chatId),
       ])
+      if (epoch !== accountEpoch || messagesStore.get().chatId !== chatId) return
       messagesStore.set((cur) => ({
         ...cur,
         items: hydrateWithReceipts(page),
@@ -671,6 +719,7 @@ export const conversation = {
     } catch (err) {
       const cur = messagesStore.get()
       const cached = await cache.getCachedRecent(chatId, 50)
+      if (epoch !== accountEpoch || messagesStore.get().chatId !== chatId) return
       if (cached.rows.length > 0) {
         messagesStore.set({
           ...cur,
@@ -690,6 +739,7 @@ export const conversation = {
     }
   },
   async openAt(chatId: string, selfId: string, seq: bigint): Promise<void> {
+    const epoch = accountEpoch
     messagesStore.set({
       chatId,
       selfId,
@@ -709,6 +759,7 @@ export const conversation = {
         api.chatMessages(chatId, seq + 1n, 50),
         api.pinnedMessage(chatId),
       ])
+      if (epoch !== accountEpoch || messagesStore.get().chatId !== chatId) return
       messagesStore.set((cur) => ({
         ...cur,
         items: hydrateWithReceipts(page),
@@ -723,6 +774,7 @@ export const conversation = {
     } catch (err) {
       const cur = messagesStore.get()
       const cached = await cache.getCachedRecent(chatId, 50)
+      if (epoch !== accountEpoch || messagesStore.get().chatId !== chatId) return
       if (cached.rows.length > 0) {
         messagesStore.set({
           ...cur,
@@ -755,6 +807,7 @@ export const conversation = {
     })
   },
   async loadOlder(): Promise<void> {
+    const epoch = accountEpoch
     const cur = messagesStore.get()
     if (!cur.chatId || cur.loadingOlder || cur.loading) return
     const before = cur.items.reduce((acc, i) => (i.msg.seq > 0n ? bigIntMin(acc, i.msg.seq) : acc), MAX_UINT64)
@@ -770,7 +823,7 @@ export const conversation = {
       // receipts/messages may have landed too. Re-read instead of reusing the
       // pre-await snapshot so this page can never clobber them.
       const latest = messagesStore.get()
-      if (latest.chatId !== chatId) return
+      if (epoch !== accountEpoch || latest.chatId !== chatId) return
       const existing = new Set(latest.items.map((i) => i.msg.id))
       const fresh = page.messages
         .filter((m) => !existing.has(m.id))
@@ -794,8 +847,10 @@ export const conversation = {
       void cache.cacheMessages(chatId, page.messages)
     } catch {
       // Offline fallback: serve the next cached page so history keeps scrolling.
-      const c = messagesStore.get()
+      if (epoch !== accountEpoch || messagesStore.get().chatId !== chatId) return
       const cached = await cache.getCachedBefore(chatId, before, 50)
+      if (epoch !== accountEpoch || messagesStore.get().chatId !== chatId) return
+      const c = messagesStore.get()
       const existing = new Set(c.items.map((i) => i.msg.id))
       const fresh = cached.rows
         .filter((m) => !existing.has(m.id))
@@ -2001,12 +2056,14 @@ export const chatInfo = {
    * moment before the fetch lands.
    */
   async load(chatId: string, page?: { limit?: number; offset?: number }): Promise<void> {
+    const epoch = accountEpoch
     chatInfoStore.set({ ...emptyChatInfo, chatId, loading: true })
     try {
       const [info, permissions] = await Promise.all([
         api.getChatInfo(chatId, page),
         chatInfo.loadPermissions(),
       ])
+      if (epoch !== accountEpoch) return
       // A slow response for a chat the user has since left must not overwrite
       // the panel they are now looking at.
       if (chatInfoStore.get().chatId !== chatId) return
@@ -2026,6 +2083,7 @@ export const chatInfo = {
         void chatInfo.loadRequests(chatId)
       }
     } catch (err) {
+      if (epoch !== accountEpoch) return
       if (chatInfoStore.get().chatId !== chatId) return
       chatInfoStore.set({
         ...chatInfoStore.get(),
@@ -2037,10 +2095,14 @@ export const chatInfo = {
 
   /** Cached across chats: the vocabulary is the same for the whole session. */
   async loadPermissions(): Promise<string[]> {
+    const epoch = accountEpoch
     if (permissionCatalogue) return permissionCatalogue
     try {
-      permissionCatalogue = await api.listPermissions()
+      const permissions = await api.listPermissions()
+      if (epoch !== accountEpoch) return []
+      permissionCatalogue = permissions
     } catch {
+      if (epoch !== accountEpoch) return []
       // A missing catalogue costs the editor its pickers, not the panel, so the
       // failure is swallowed and the empty list is simply what the UI renders.
       permissionCatalogue = []
@@ -2050,10 +2112,12 @@ export const chatInfo = {
 
   /** Appends the next member page, keyed by how many are already held. */
   async loadMoreMembers(): Promise<void> {
+    const epoch = accountEpoch
     const { chatId, info, members } = chatInfoStore.get()
     if (!chatId || !info?.hasMoreMembers) return
     try {
       const page = await api.getChatInfo(chatId, { offset: members.length })
+      if (epoch !== accountEpoch) return
       if (chatInfoStore.get().chatId !== chatId) return
       const cur = chatInfoStore.get()
       chatInfoStore.set({
@@ -2071,18 +2135,22 @@ export const chatInfo = {
         },
       })
     } catch {
+      if (epoch !== accountEpoch) return
       // Leave the loaded pages in place: a failed extra page is not a reason to
       // drop the members already on screen.
     }
   },
 
   async loadLinks(chatId: string): Promise<void> {
+    const epoch = accountEpoch
     chatInfoStore.set({ ...chatInfoStore.get(), linksLoading: true })
     try {
       const links = await api.listInviteLinks(chatId)
+      if (epoch !== accountEpoch) return
       if (chatInfoStore.get().chatId !== chatId) return
       chatInfoStore.set({ ...chatInfoStore.get(), links, linksLoading: false })
     } catch (err) {
+      if (epoch !== accountEpoch) return
       if (chatInfoStore.get().chatId !== chatId) return
       chatInfoStore.set({
         ...chatInfoStore.get(),
@@ -2093,12 +2161,15 @@ export const chatInfo = {
   },
 
   async loadRequests(chatId: string): Promise<void> {
+    const epoch = accountEpoch
     chatInfoStore.set({ ...chatInfoStore.get(), requestsLoading: true })
     try {
       const requests = await api.listJoinRequests(chatId)
+      if (epoch !== accountEpoch) return
       if (chatInfoStore.get().chatId !== chatId) return
       chatInfoStore.set({ ...chatInfoStore.get(), requests, requestsLoading: false })
     } catch (err) {
+      if (epoch !== accountEpoch) return
       if (chatInfoStore.get().chatId !== chatId) return
       chatInfoStore.set({
         ...chatInfoStore.get(),
@@ -2116,11 +2187,13 @@ export const chatInfo = {
   async createLink(
     input: { label?: string; requires_approval?: boolean; max_uses?: number; expires_in_seconds?: number },
   ): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId } = chatInfoStore.get()
     if (!chatId) return false
     chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
     try {
       const res = await api.createInviteLink(chatId, input)
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({
         ...chatInfoStore.get(),
         links: [res.link, ...chatInfoStore.get().links],
@@ -2129,6 +2202,7 @@ export const chatInfo = {
       })
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({
         ...chatInfoStore.get(),
         saving: false,
@@ -2143,26 +2217,31 @@ export const chatInfo = {
   },
 
   async revokeLink(linkId: string): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId, links } = chatInfoStore.get()
     if (!chatId) return false
     try {
       await api.revokeInviteLink(chatId, linkId)
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({
         ...chatInfoStore.get(),
         links: links.filter((l) => l.id !== linkId),
       })
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({ ...chatInfoStore.get(), error: errorText(err, "failed to revoke link") })
       return false
     }
   },
 
   async decideRequest(requestId: string, approve: boolean): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId, requests } = chatInfoStore.get()
     if (!chatId) return false
     try {
       await api.decideJoinRequest(chatId, requestId, approve)
+      if (epoch !== accountEpoch) return false
       // A decided request leaves the queue, and an approved applicant joins the
       // roster — so the member list is re-read rather than patched.
       chatInfoStore.set({
@@ -2170,26 +2249,32 @@ export const chatInfo = {
         requests: requests.filter((r) => r.id !== requestId),
       })
       await chatInfo.reloadMembers()
+      if (epoch !== accountEpoch) return false
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({ ...chatInfoStore.get(), error: errorText(err, "failed to decide request") })
       return false
     }
   },
 
   async reloadMembers(): Promise<void> {
+    const epoch = accountEpoch
     const { chatId } = chatInfoStore.get()
     if (!chatId) return
     try {
       const fresh = await api.getChatInfo(chatId, { limit: 100 })
+      if (epoch !== accountEpoch) return
       if (chatInfoStore.get().chatId !== chatId) return
       chatInfoStore.set({ ...chatInfoStore.get(), info: fresh, members: fresh.members })
     } catch {
+      if (epoch !== accountEpoch) return
       // Best effort: the panel keeps the roster it has.
     }
   },
 
   async updateMeta(patch: { title?: string; description?: string; slow_mode_seconds?: number }): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId, info } = chatInfoStore.get()
     if (!chatId) return false
     chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
@@ -2201,11 +2286,13 @@ export const chatInfo = {
     }
     try {
       await api.updateChatMeta(chatId, patch)
+      if (epoch !== accountEpoch) return false
       // The chat list shows the title too, so both surfaces are corrected.
       if (patch.title !== undefined) chats.patch(chatId, { title: patch.title })
       chatInfoStore.set({ ...chatInfoStore.get(), saving: false })
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({
         ...chatInfoStore.get(),
         info: prev,
@@ -2226,6 +2313,7 @@ export const chatInfo = {
    * "on" while every reply is being rejected.
    */
   async setDiscussions(enabled: boolean): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId, info } = chatInfoStore.get()
     if (!chatId || !info) return false
     chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
@@ -2237,6 +2325,7 @@ export const chatInfo = {
     }
     try {
       const res = await api.setDiscussionsEnabled(chatId, enabled)
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({
         ...chatInfoStore.get(),
         info: { ...info, discussionsEnabled: res },
@@ -2244,6 +2333,7 @@ export const chatInfo = {
       })
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({
         ...chatInfoStore.get(),
         info,
@@ -2261,6 +2351,7 @@ export const chatInfo = {
    * to promote its way up.
    */
   async setRole(userId: string, role: string): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId, members } = chatInfoStore.get()
     if (!chatId) return false
     chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
@@ -2271,9 +2362,11 @@ export const chatInfo = {
     })
     try {
       await api.setMemberRole(chatId, userId, role)
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({ ...chatInfoStore.get(), saving: false })
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({
         ...chatInfoStore.get(),
         members: prev,
@@ -2291,15 +2384,19 @@ export const chatInfo = {
    * it is about to display.
    */
   async setPermissions(userId: string, grant: string[], revoke: string[]): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId } = chatInfoStore.get()
     if (!chatId) return false
     chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
     try {
       await api.setMemberPerms(chatId, userId, grant, revoke)
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({ ...chatInfoStore.get(), saving: false })
       await chatInfo.reloadMembers()
+      if (epoch !== accountEpoch) return false
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({
         ...chatInfoStore.get(),
         saving: false,
@@ -2310,15 +2407,19 @@ export const chatInfo = {
   },
 
   async addMembers(userIds: string[]): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId } = chatInfoStore.get()
     if (!chatId || userIds.length === 0) return false
     chatInfoStore.set({ ...chatInfoStore.get(), saving: true, error: undefined })
     try {
       await api.addMembers(chatId, userIds)
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({ ...chatInfoStore.get(), saving: false })
       await chatInfo.reloadMembers()
+      if (epoch !== accountEpoch) return false
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({
         ...chatInfoStore.get(),
         saving: false,
@@ -2329,31 +2430,39 @@ export const chatInfo = {
   },
 
   async removeMember(userId: string): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId } = chatInfoStore.get()
     if (!chatId) return false
     try {
       await api.removeMember(chatId, userId)
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({
         ...chatInfoStore.get(),
         members: chatInfoStore.get().members.filter((m) => m.userId !== userId),
       })
       await chatInfo.reloadMembers()
+      if (epoch !== accountEpoch) return false
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({ ...chatInfoStore.get(), error: errorText(err, "failed to remove member") })
       return false
     }
   },
 
   async transfer(userId: string): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId } = chatInfoStore.get()
     if (!chatId) return false
     try {
       await api.transferOwnership(chatId, userId)
+      if (epoch !== accountEpoch) return false
       // Both roles moved, so nothing local about either member is trustworthy.
       await chatInfo.reloadMembers()
+      if (epoch !== accountEpoch) return false
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({ ...chatInfoStore.get(), error: errorText(err, "failed to transfer ownership") })
       return false
     }
@@ -2364,13 +2473,16 @@ export const chatInfo = {
    * already broadcast the removal, and the chat list drops it.
    */
   async leave(): Promise<boolean> {
+    const epoch = accountEpoch
     const { chatId } = chatInfoStore.get()
     if (!chatId) return false
     try {
       await api.leaveGroup(chatId)
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({ ...emptyChatInfo })
       return true
     } catch (err) {
+      if (epoch !== accountEpoch) return false
       chatInfoStore.set({ ...chatInfoStore.get(), error: errorText(err, "failed to leave") })
       return false
     }

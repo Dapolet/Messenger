@@ -142,6 +142,8 @@ const MAGIC = Buffer.from("BLOOMSAFE\x00", "utf8")
 
 export const safeStorage = {
   encryptionAvailable: true,
+  storageBackend: "gnome_libsecret",
+  getSelectedStorageBackend(): string { return safeStorage.storageBackend },
   isEncryptionAvailable(): boolean {
     return safeStorage.encryptionAvailable
   },
@@ -329,6 +331,7 @@ export function resetElectron(): void {
   calls.permissionCheckHandler = undefined
   calls.permissionRequestHandler = undefined
   safeStorage.encryptionAvailable = true
+  safeStorage.storageBackend = "gnome_libsecret"
   FakeNotification.supported = true
 }
 

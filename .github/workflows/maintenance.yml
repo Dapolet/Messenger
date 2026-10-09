@@ -35,6 +35,8 @@ jobs:
   prune:
     name: Prune caches and artifacts
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       # gh ships with the runner image, so this needs no third-party action.
       - name: Report before
@@ -55,7 +57,7 @@ jobs:
       # Duplicate keys are the bigger of the two: GitHub's own eviction only
       # drops a cache that has gone unused for seven days, so a burst of tags
       # over a weekend survives intact and is indistinguishable from useful
-      # data. Entries are byte-identical for a given key, so only the newest is
+      # data. Entries are interchangeable within the same ref, key and version, so only the newest is
       # worth keeping and the rest are dead weight.
       #
       # Anything unused for a fortnight is dropped whatever its key. That is
@@ -69,23 +71,23 @@ jobs:
           # Fractional seconds stripped so the timestamps are the same shape as
           # the cutoff below; ISO 8601 in UTC sorts correctly as text, which is
           # what lets this stay a string comparison.
-          gh api "repos/${{ github.repository }}/actions/caches?per_page=100" \
+          gh api --paginate "repos/${{ github.repository }}/actions/caches?per_page=100" \
             --jq '.actions_caches[]
-                  | "\(.last_accessed_at | sub("\\.[0-9]+Z$"; "Z"))|\(.key)|\(.id)"' \
+                  | "\(.last_accessed_at | sub("\\.[0-9]+Z$"; "Z"))|\(.ref)|\(.key)|\(.version)|\(.id)"' \
             > /tmp/caches.txt
           echo "$(wc -l < /tmp/caches.txt) caches before pruning"
 
           cutoff=$(date -u -d "$IDLE_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
-          # Sorted by key, then newest first. The first row of a key is the one
-          # to keep, and only if it is fresh; every later row of that key is a
+          # Sorted by ref/key/version, then newest first. The first row is the one
+          # to keep, and only if it is fresh; every later row of that identity is a
           # duplicate and goes regardless of its own age, since being fresh is
-          # a property of the key here - the newest entry is what any later run
-          # would restore. A key whose newest entry is already idle therefore
+          # a property of that identity here - the newest entry is what any later run
+          # would restore. An identity whose newest entry is already idle therefore
           # loses every copy, which is the intent of the stale rule.
-          sort -t'|' -k2,2 -k1,1r /tmp/caches.txt \
+          sort -t'|' -k2,2 -k3,3 -k4,4 -k1,1r /tmp/caches.txt \
             | awk -F'|' -v cutoff="$cutoff" '
-                !seen[$2]++ { print (($1 >= cutoff) ? "keep" : "delete") "|" $3; next }
-                { print "delete|" $3 }
+                !seen[$2 SUBSEP $3 SUBSEP $4]++ { print (($1 >= cutoff) ? "keep" : "delete") "|" $5; next }
+                { print "delete|" $5 }
               ' > /tmp/verdict.txt
 
           kept=$(grep -c '^keep|' /tmp/verdict.txt || true)

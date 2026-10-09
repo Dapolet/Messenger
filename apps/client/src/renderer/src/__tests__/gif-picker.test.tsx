@@ -148,11 +148,13 @@ describe("GifPanel search", () => {
   it("keeps the newest results when an older request answers later", async () => {
     // Out-of-order replies are ordinary for two queries fired 300ms apart. If
     // the slow first one wins, the grid shows "ca" results under a "cat" query.
+    // Exercise the media fallback without a real fetch of preview.example.
+    stubFetch(async () => { throw new Error("preview unavailable") })
     const slow = gif("slow")
     const fast = gif("fast")
     vi.mocked(api.searchGifs).mockImplementation((q: string) =>
       q === "ca"
-        ? new Promise((r) => setTimeout(() => r([slow]), 200))
+        ? new Promise((r) => setTimeout(() => r([slow]), 700))
         : Promise.resolve([fast]),
     )
     render(<GifPanel onSend={vi.fn()} disabled={false} markUnavailable={vi.fn()} />)
@@ -164,6 +166,7 @@ describe("GifPanel search", () => {
     await waitFor(() => expect(screen.getByAltText("")).toHaveProperty("src", expect.stringContaining("fast")), {
       timeout: 3000,
     })
+    await act(async () => { await new Promise((r) => setTimeout(r, 750)) })
     expect(screen.getAllByAltText("").some((i) => (i as HTMLImageElement).src.includes("slow"))).toBe(false)
   })
 

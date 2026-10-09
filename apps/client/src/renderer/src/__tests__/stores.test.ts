@@ -26,6 +26,7 @@ import {
   presence,
   presenceStore,
   resolveTheme,
+  session,
   typing,
   typingStore,
 } from "../stores"
@@ -34,6 +35,8 @@ vi.mock("../api", () => ({
   restoreSession: vi.fn(),
   verifyCode: vi.fn(),
   clearTokens: vi.fn(),
+  logoutSession: vi.fn(),
+  deleteChat: vi.fn(),
   listChats: vi.fn(),
   searchUsers: vi.fn(),
   startDirect: vi.fn(),
@@ -44,6 +47,8 @@ vi.mock("../api", () => ({
   chatMessages: vi.fn(),
   pinnedMessage: vi.fn(),
 }))
+
+vi.mock("../push", () => ({ unsubscribePushLocal: vi.fn().mockResolvedValue(undefined) }))
 
 vi.mock("../offline", () => ({
   cacheUsers: vi.fn().mockResolvedValue(undefined),
@@ -57,6 +62,7 @@ vi.mock("../offline", () => ({
   getCachedBefore: vi.fn().mockResolvedValue({ rows: [], watermark: 0n }),
   enqueueOutbox: vi.fn().mockResolvedValue(undefined),
   removeOutbox: vi.fn().mockResolvedValue(undefined),
+  setAccount: vi.fn(),
   clearCache: vi.fn().mockResolvedValue(undefined),
 }))
 
@@ -143,10 +149,10 @@ afterEach(() => {
 })
 
 describe("chats store", () => {
-  it("sorts upserts pinned-first and by lastSeq desc", () => {
-    chats.upsert(chatItem({ id: "a", isPinned: false, lastSeq: 5n }))
+  it("sorts upserts pinned-first and by activity time", () => {
+    chats.upsert(chatItem({ id: "a", isPinned: false, lastSeq: 500n, lastMessageAt: new Date(1000) }))
     chats.upsert(chatItem({ id: "b", isPinned: true, lastSeq: 3n }))
-    chats.upsert(chatItem({ id: "c", isPinned: false, lastSeq: 9n }))
+    chats.upsert(chatItem({ id: "c", isPinned: false, lastSeq: 1n, lastMessageAt: new Date(2000) }))
 
     expect(chatsStore.get().items.map((i) => i.id)).toEqual(["b", "c", "a"])
   })
@@ -803,4 +809,30 @@ describe("appearance store", () => {
     const mod = await import("../stores")
     expect(mod.appearanceStore.get()).toEqual({ theme: "system" })
   })
+})
+
+it("does not restore an old chat list when deletion fails after logout", async () => {
+  chats.upsert(chatItem({ id: "private-chat" }))
+  let reject!: (err: Error) => void
+  apiMocks.deleteChat.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+  const pending = chats.remove("private-chat")
+  session.logout()
+  reject(new Error("old request failed"))
+  await pending
+  expect(chatsStore.get().items).toEqual([])
+})
+
+it("does not restore cached history after logout during an offline page load", async () => {
+  resetMessages()
+  messagesStore.set({ ...messagesStore.get(), chatId: "private-chat", items: [{ msg: textMessage("old", 10n), order: 0 }] })
+  apiMocks.chatMessages.mockRejectedValueOnce(new Error("offline"))
+  let resolve!: (page: { rows: MessageShape[]; watermark: bigint }) => void
+  cacheMocks.getCachedBefore.mockImplementationOnce(() => new Promise((done) => { resolve = done }))
+  const pending = conversation.loadOlder()
+  await Promise.resolve()
+  session.logout()
+  resolve({ rows: [textMessage("private-history", 5n)], watermark: 5n })
+  await pending
+  expect(messagesStore.get().items).toEqual([])
+  expect(messagesStore.get().chatId).toBeUndefined()
 })

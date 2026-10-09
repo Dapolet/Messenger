@@ -515,7 +515,7 @@ func (c *Config) TrustsProxy(addr netip.Addr) bool {
 }
 
 // ClientIP resolves the effective client address: the socket peer, or the
-// leftmost X-Forwarded-For entry when the immediate peer is a configured
+// first untrusted X-Forwarded-For hop from the right when the peer is a configured
 // trusted proxy. It is the single definition of "who sent this request" shared
 // by the HTTP realIP middleware and the websocket handshake, so every per-IP
 // ceiling keys on the same identity and a spoofed header is never believed
@@ -527,12 +527,17 @@ func (c *Config) ClientIP(remoteAddr, forwardedFor string) string {
 	}
 	ip := host
 	if peer, perr := netip.ParseAddr(host); perr == nil && c.TrustsProxy(peer) {
-		if fwd := strings.TrimSpace(strings.Split(forwardedFor, ",")[0]); fwd != "" {
-			// The entry is a bare address; a proxy that rewrote it with a port
-			// or a non-address would otherwise become the rate-limit key, so
-			// keep the connection's address in that case.
-			if addr, aerr := netip.ParseAddr(fwd); aerr == nil {
-				ip = addr.String()
+		// Walk from the proxy towards the client. Entries before the first
+		// untrusted hop can be supplied by that client and must be ignored.
+		hops := strings.Split(forwardedFor, ",")
+		for i := len(hops) - 1; i >= 0; i-- {
+			addr, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+			if err != nil {
+				return ip
+			}
+			ip = addr.Unmap().String()
+			if !c.TrustsProxy(addr.Unmap()) {
+				break
 			}
 		}
 	}

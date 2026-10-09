@@ -216,25 +216,22 @@ describe("login item", () => {
 })
 
 describe("channel coverage", () => {
-  it("registers exactly the eight request channels the preload bridge can call", () => {
+  it("registers exactly the nine request channels the preload bridge can call", () => {
     // A guard on the two halves drifting apart: a bridge method with no handler
     // rejects at runtime, and a handler with no bridge method is dead weight
     // reachable from any renderer.
     //
-    // The bridge exposes eleven methods; these eight are the request/response
-    // ones registered here. The other three (onCommand, onDeepLink,
-    // onNotificationReply) are push-only and are served by webContents.send
-    // rather than an ipcMain handler, so they are covered by the preload bridge
-    // test and by notifications.test.ts / shortcuts.test.ts.
+    // Deep-link subscriptions also request the queued cold-start links.
     const registered = new Set([
       ...calls.ipcListeners.keys(),
       ...calls.ipcHandlers.keys(),
     ])
 
-    expect(registered.size).toBe(8)
+    expect(registered.size).toBe(9)
     expect([...registered].sort()).toEqual([
       "bloom:app-info",
       "bloom:clear-refresh-token",
+      "bloom:deep-link-ready",
       "bloom:get-login-item",
       "bloom:get-refresh-token",
       "bloom:notify",

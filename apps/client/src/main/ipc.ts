@@ -2,6 +2,7 @@ import { app, ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvoke
 import { clearRefreshToken, loadRefreshToken, saveRefreshToken } from "./auth"
 import { isAllowedPageUrl } from "./navigation"
 import { showNotification } from "./notifications"
+import { takePendingDeepLinks } from "./deep-link-queue"
 import { setUnreadCount } from "./tray"
 import type { BloomNotificationRequest } from "../preload/api"
 
@@ -57,6 +58,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     if (!isTrustedSender(e)) return
     clearRefreshToken()
     e.returnValue = true
+  })
+
+  ipcMain.handle("bloom:deep-link-ready", (e) => {
+    if (!isTrustedSender(e)) throw new Error("Untrusted deep-link subscriber")
+    return takePendingDeepLinks()
   })
 
   ipcMain.handle("bloom:app-info", (e) => {

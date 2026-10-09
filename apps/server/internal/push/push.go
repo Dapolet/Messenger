@@ -38,6 +38,7 @@ type Service struct {
 	privateKey string
 	subject    string
 	enabled    bool
+	httpc      *http.Client
 	// audit is optional and set after construction.
 	audit audit.Recorder
 }
@@ -53,6 +54,7 @@ func New(db *store.DB, presenceSvc *presence.Service, metrics *observability.Met
 		privateKey: cfg.VAPIDPrivateKey,
 		subject:    cfg.VAPIDSubject,
 		enabled:    enabled,
+		httpc:      newPushClient(),
 	}
 }
 
@@ -73,6 +75,9 @@ func (s *Service) PublicKey() string { return s.publicKey }
 // audit row adds no new exposure -- unlike the p256dh and auth secrets, which are
 // credentials for that endpoint and are deliberately not recorded.
 func (s *Service) Subscribe(ctx context.Context, userID, endpoint, p256dh, auth string) error {
+	if err := validateEndpoint(endpoint); err != nil {
+		return err
+	}
 	if err := s.db.UpsertPushSubscription(ctx, userID, endpoint, p256dh, auth); err != nil {
 		return err
 	}
@@ -146,6 +151,15 @@ func (s *Service) NotifyChatMessage(ctx context.Context, chatID, senderID string
 		return
 	}
 
+	sender, err := s.db.GetUserByID(ctx, senderID)
+	if err != nil {
+		s.logger.Warn("push: sender lookup failed", "error", err)
+		return
+	}
+	senderName := sender.DisplayName
+	if senderName == "" {
+		senderName = sender.Username
+	}
 	now := time.Now()
 	sem := make(chan struct{}, fanoutConcurrency)
 	var wg sync.WaitGroup
@@ -164,7 +178,7 @@ func (s *Service) NotifyChatMessage(ctx context.Context, chatID, senderID string
 		go func(t store.PushTarget) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			s.sendToTarget(ctx, t, chatID, msg.GetId())
+			s.sendToTarget(ctx, t, chatID, msg.GetId(), senderName)
 		}(t)
 	}
 	wg.Wait()
@@ -182,11 +196,11 @@ func (s *Service) NotifyChatMessage(ctx context.Context, chatID, senderID string
 //
 // A "show preview" user preference can reintroduce this behind an explicit
 // opt-in; until that exists the notification says only that a message arrived.
-func (s *Service) sendToTarget(ctx context.Context, t store.PushTarget, chatID, messageID string) {
+func (s *Service) sendToTarget(ctx context.Context, t store.PushTarget, chatID, messageID, senderName string) {
 	payload, err := json.Marshal(map[string]string{
 		"chatId":     chatID,
 		"messageId":  messageID,
-		"senderName": t.DisplayName,
+		"senderName": senderName,
 	})
 	if err != nil {
 		return
@@ -195,12 +209,18 @@ func (s *Service) sendToTarget(ctx context.Context, t store.PushTarget, chatID, 
 }
 
 func (s *Service) sendOne(ctx context.Context, t store.PushTarget, payload []byte) {
+	if validateEndpoint(t.Endpoint) != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	resp, err := webpush.SendNotificationWithContext(ctx, payload,
 		&webpush.Subscription{
 			Endpoint: t.Endpoint,
 			Keys:     webpush.Keys{P256dh: t.P256dh, Auth: t.Auth},
 		},
 		&webpush.Options{
+			HTTPClient:      s.httpc,
 			VAPIDPublicKey:  s.publicKey,
 			VAPIDPrivateKey: s.privateKey,
 			Subscriber:      s.subject,

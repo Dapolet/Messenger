@@ -1,7 +1,10 @@
 package httpserver
 
 import (
+	"errors"
 	"net/http"
+
+	"bloom/server/internal/push"
 )
 
 func (h *Handlers) pushKey(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +39,10 @@ func (h *Handlers) pushSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.deps.Push.Subscribe(r.Context(), h.userID(r), body.Endpoint, body.Keys.P256dh, body.Keys.Auth); err != nil {
+		if errors.Is(err, push.ErrEndpoint) {
+			writeError(w, http.StatusBadRequest, "unsupported or unsafe push endpoint")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to store subscription")
 		return
 	}

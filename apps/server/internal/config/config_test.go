@@ -855,3 +855,19 @@ func TestWithServerSideEncryptionSetsBothFieldsTogether(t *testing.T) {
 		t.Errorf("base.SSEMode() = %q, want it left at none", base.SSEMode())
 	}
 }
+
+func TestClientIPIgnoresSpoofedPrefix(t *testing.T) {
+	cfg := Config{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	for _, chain := range []string{
+		"203.0.113.99, 198.51.100.42",
+		"203.0.113.99, 198.51.100.42, 10.1.2.3",
+		"invalid-prefix, 198.51.100.42, 10.1.2.3",
+	} {
+		if got := cfg.ClientIP("10.0.0.1:443", chain); got != "198.51.100.42" {
+			t.Fatalf("chain=%q identity=%q", chain, got)
+		}
+	}
+	if got := cfg.ClientIP("198.51.100.42:443", "203.0.113.99"); got != "198.51.100.42" {
+		t.Fatal("untrusted peer supplied a forwarded identity")
+	}
+}

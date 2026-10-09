@@ -387,3 +387,22 @@ describe("main to renderer subscriptions", () => {
     ])
   })
 })
+
+it("delivers cold-start links to the current subscriber after a remount", async () => {
+  const { bridge, calls } = await loadBridge()
+  let resolve!: (links: DeepLinkPayload[]) => void
+  calls.invokeResults["bloom:deep-link-ready"] = new Promise<DeepLinkPayload[]>((done) => { resolve = done })
+  const previous = vi.fn()
+  const current = vi.fn()
+  const off = bridge.onDeepLink(previous)
+  off()
+  calls.invokeResults["bloom:deep-link-ready"] = []
+  bridge.onDeepLink(current)
+  const link = { url: "bloom://join/token", joinToken: "token" }
+  resolve([link])
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(previous).not.toHaveBeenCalled()
+  expect(current).toHaveBeenCalledTimes(1)
+  expect(current).toHaveBeenCalledWith(link)
+})

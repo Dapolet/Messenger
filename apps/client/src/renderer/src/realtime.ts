@@ -71,6 +71,7 @@ export function stopRealtime(): void {
   }
   socket?.close()
   socket = undefined
+  selfId = ""
   conn.set("offline")
 }
 
@@ -90,6 +91,7 @@ function connect(): void {
 
 function wire(s: BloomSocket): void {
   s.on("hello", ({ self }) => {
+    if (socket !== s || manualStop) return
     if (!self) return
     selfId = self.id
     conn.set("online")
@@ -109,10 +111,12 @@ function wire(s: BloomSocket): void {
   })
 
   s.on("pong", () => {
+    if (socket !== s || manualStop) return
     /* heartbeat permits the server presence lease */
   })
 
   s.on("messages", ({ messages }) => {
+    if (socket !== s || manualStop) return
     const active = messagesStore.get()
     for (const m of messages) {
       void cache.cacheMessages(m.conversationId, [m])
@@ -137,6 +141,7 @@ function wire(s: BloomSocket): void {
   })
 
   s.on("ack", ({ clientMessageId, messageId, conversationId, seq }) => {
+    if (socket !== s || manualStop) return
     void cache.removeOutbox(clientMessageId)
     if (messagesStore.get().chatId === conversationId) {
       conversation.ack(clientMessageId, messageId, seq)
@@ -146,6 +151,7 @@ function wire(s: BloomSocket): void {
   })
 
   s.on("messageUpdated", ({ message }) => {
+    if (socket !== s || manualStop) return
     conversation.update(message)
     void cache.cacheMessages(message.conversationId, [message])
     const cur = chatsStore.get()
@@ -156,6 +162,7 @@ function wire(s: BloomSocket): void {
   })
 
   s.on("messageDeleted", ({ conversationId, messageId }) => {
+    if (socket !== s || manualStop) return
     const cur = chatsStore.get()
     const item = cur.items.find((i) => i.id === conversationId)
     if (item?.lastMessage?.id === messageId) {
@@ -166,14 +173,17 @@ function wire(s: BloomSocket): void {
   })
 
   s.on("messageReacted", ({ conversationId, messageId, reactions }) => {
+    if (socket !== s || manualStop) return
     conversation.reacted(conversationId, messageId, reactions)
   })
 
   s.on("pollUpdated", ({ conversationId, messageId, poll }) => {
+    if (socket !== s || manualStop) return
     conversation.pollUpdated(conversationId, messageId, poll)
   })
 
   s.on("messagePinned", ({ conversationId, messageId, message }) => {
+    if (socket !== s || manualStop) return
     if (messagesStore.get().chatId !== conversationId) return
     if (messageId === "") {
       conversation.setPinned(undefined)
@@ -187,47 +197,56 @@ function wire(s: BloomSocket): void {
   })
 
   s.on("readReceipt", ({ conversationId, userId, seq }) => {
+    if (socket !== s || manualStop) return
     if (userId === selfId) return
     conversation.receipt("read", seq)
     chats.setReceipt(conversationId, seq, true)
   })
 
   s.on("deliveredReceipt", ({ conversationId, userId, seq }) => {
+    if (socket !== s || manualStop) return
     if (userId === selfId) return
     conversation.receipt("delivered", seq)
     chats.setReceipt(conversationId, seq, false)
   })
 
   s.on("typing", ({ userId, isTyping }) => {
+    if (socket !== s || manualStop) return
     if (userId === selfId) return
     typing.set(userId, isTyping)
   })
 
   s.on("presenceChanged", ({ userId, online, lastSeenAt }) => {
+    if (socket !== s || manualStop) return
     presence.set(userId, { online, lastSeenAt })
   })
 
   s.on("presenceSnapshot", ({ items }) => {
+    if (socket !== s || manualStop) return
     presence.snapshot(items)
   })
 
   s.on("foldersUpdated", () => {
+    if (socket !== s || manualStop) return
     // Folders carry no payload: refetch for the authoritative list so the tab
     // bar matches after a change on another device.
     void folders.load()
   })
 
   s.on("chatsUpdated", () => {
+    if (socket !== s || manualStop) return
     // Likewise for the chat list: a chat (e.g. Saved Messages) appeared or
     // vanished on another device, so refetch instead of guessing the delta.
     void chats.load()
   })
 
   s.on("syncGap", ({ conversationId, afterSeq }) => {
+    if (socket !== s || manualStop) return
     void fetchGap(conversationId, afterSeq)
   })
 
   s.on("error", ({ code }) => {
+    if (socket !== s || manualStop) return
     if (code === "UNAUTHORIZED" || code === "ERROR_CODE_UNAUTHORIZED") {
       // Access token invalid — force a refresh on next reconnect.
       void api.refreshTokens()
@@ -235,6 +254,7 @@ function wire(s: BloomSocket): void {
   })
 
   s.on("close", ({ code }) => {
+    if (socket !== s || manualStop) return
     // Persist any coalesced rows while we still can.
     cache.flush()
     conn.set("offline")
@@ -254,8 +274,9 @@ function scheduleReconnect(): void {
   reconnectTimer = window.setTimeout(() => {
     reconnectTimer = undefined
     // Rotate the access token on an auth-triggered drop; otherwise best-effort.
+    const source = socket
     void api.refreshTokens().then(() => {
-      if (!manualStop) connect()
+      if (!manualStop && socket === source) connect()
     })
   }, backoffMs)
   backoffMs = Math.min(backoffMs * 2, 15_000)
@@ -316,7 +337,9 @@ export function subscribePeerPresence(): void {
 }
 
 async function fetchGap(conversationId: string, afterSeq: bigint): Promise<void> {
+  const source = socket
   const page = await api.chatDifference(conversationId, afterSeq)
+  if (manualStop || socket !== source) return
   const active = messagesStore.get()
   if (active.chatId === conversationId) {
     conversation.applyServer(page.messages)
@@ -342,7 +365,10 @@ async function fetchGap(conversationId: string, afterSeq: bigint): Promise<void>
 // yet-removed row is safe.
 export async function flushOutbox(): Promise<void> {
   if (!socket?.isOpen() || !selfId) return
+  const source = socket
+  const account = selfId
   const rows = await cache.listOutbox()
+  if (manualStop || socket !== source || selfId !== account) return
   for (const row of rows) {
     try {
       if (row.kind === "text") {

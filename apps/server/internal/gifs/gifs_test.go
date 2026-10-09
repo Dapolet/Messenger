@@ -64,13 +64,14 @@ func giphyWithResponse(t *testing.T, body string) Provider {
 	}}}
 }
 
+// Canned media use public IP literals: normalization must not depend on DNS.
 func TestTenorNormalisesToResult(t *testing.T) {
 	body := `{"results":[
       {"id":"abc123","media_formats":{
-        "gif":{"url":"https://media.tenor.com/abc/gif","width":480,"height":270},
-        "tinygif":{"url":"https://media.tenor.com/abc/tiny","width":100,"height":56}}},
+        "gif":{"url":"https://8.8.8.8/abc/gif","width":480,"height":270},
+        "tinygif":{"url":"https://8.8.8.8/abc/tiny","width":100,"height":56}}},
       {"id":"only-tiny","media_formats":{
-        "tinygif":{"url":"https://media.tenor.com/t/tiny","width":100,"height":56}}}
+        "tinygif":{"url":"https://8.8.8.8/t/tiny","width":100,"height":56}}}
     ]}`
 	p := tenorWithResponse(t, body)
 	got, err := p.Search(context.Background(), "cat")
@@ -84,8 +85,8 @@ func TestTenorNormalisesToResult(t *testing.T) {
 		t.Fatalf("results = %d, want 2: %+v", len(got), got)
 	}
 	first := got[0]
-	if first.ID != "abc123" || first.MediaURL != "https://media.tenor.com/abc/gif" ||
-		first.PreviewURL != "https://media.tenor.com/abc/tiny" {
+	if first.ID != "abc123" || first.MediaURL != "https://8.8.8.8/abc/gif" ||
+		first.PreviewURL != "https://8.8.8.8/abc/tiny" {
 		t.Errorf("first result = %+v, want the id and both renditions", first)
 	}
 	if first.Width != 480 || first.Height != 270 {
@@ -99,8 +100,8 @@ func TestTenorNormalisesToResult(t *testing.T) {
 func TestGiphyNormalisesToResult(t *testing.T) {
 	body := `{"data":[
       {"id":"xyz789","images":{
-        "downsized_medium":{"url":"https://media.giphy.com/xyz/m.gif","width":480,"height":270},
-        "fixed_height_small":{"url":"https://media.giphy.com/xyz/s.gif","width":100,"height":56}}}
+        "downsized_medium":{"url":"https://8.8.4.4/xyz/m.gif","width":480,"height":270},
+        "fixed_height_small":{"url":"https://8.8.4.4/xyz/s.gif","width":100,"height":56}}}
     ]}`
 	p := giphyWithResponse(t, body)
 	got, err := p.Search(context.Background(), "dog")
@@ -111,10 +112,10 @@ func TestGiphyNormalisesToResult(t *testing.T) {
 		t.Fatalf("results = %d, want 1", len(got))
 	}
 	r := got[0]
-	if r.ID != "xyz789" || r.MediaURL != "https://media.giphy.com/xyz/m.gif" {
+	if r.ID != "xyz789" || r.MediaURL != "https://8.8.4.4/xyz/m.gif" {
 		t.Errorf("result = %+v, want the downsized rendition", r)
 	}
-	if r.PreviewURL != "https://media.giphy.com/xyz/s.gif" {
+	if r.PreviewURL != "https://8.8.4.4/xyz/s.gif" {
 		t.Errorf("preview = %q, want the small rendition", r.PreviewURL)
 	}
 }
@@ -127,15 +128,15 @@ func TestGiphyNormalisesToResult(t *testing.T) {
 func TestGiphyAcceptsQuotedAndBareDimensions(t *testing.T) {
 	for name, body := range map[string]string{
 		"all quoted": `{"data":[{"id":"q1","images":{
-          "downsized_medium":{"url":"https://media.giphy.com/q/m.gif","width":"480","height":"270"},
-          "fixed_height_small":{"url":"https://media.giphy.com/q/s.gif","width":"100","height":"56"}}}]}`,
+          "downsized_medium":{"url":"https://8.8.4.4/q/m.gif","width":"480","height":"270"},
+          "fixed_height_small":{"url":"https://8.8.4.4/q/s.gif","width":"100","height":"56"}}}]}`,
 		"mixed": `{"data":[{"id":"m1","images":{
-          "original":{"url":"https://media.giphy.com/m/o.gif","width":"480","height":"480"},
-          "downsized_medium":{"url":"https://media.giphy.com/m/m.gif","width":480,"height":270},
-          "fixed_height_small":{"url":"https://media.giphy.com/m/s.gif","width":"100","height":"56"}}}]}`,
+          "original":{"url":"https://8.8.4.4/m/o.gif","width":"480","height":"480"},
+          "downsized_medium":{"url":"https://8.8.4.4/m/m.gif","width":480,"height":270},
+          "fixed_height_small":{"url":"https://8.8.4.4/m/s.gif","width":"100","height":"56"}}}]}`,
 		"quoted floats rejected as unparseable rather than silently zeroed": `{"data":[{"id":"f1","images":{
-          "downsized_medium":{"url":"https://media.giphy.com/f/m.gif","width":"480.5","height":"270"},
-          "fixed_height_small":{"url":"https://media.giphy.com/f/s.gif","width":"100","height":"56"}}}]}`,
+          "downsized_medium":{"url":"https://8.8.4.4/f/m.gif","width":"480.5","height":"270"},
+          "fixed_height_small":{"url":"https://8.8.4.4/f/s.gif","width":"100","height":"56"}}}]}`,
 	} {
 		p := giphyWithResponse(t, body)
 		got, err := p.Search(context.Background(), "dog")
@@ -165,11 +166,11 @@ func TestGiphyAcceptsQuotedAndBareDimensions(t *testing.T) {
 func TestProvidersDropResultsWithNonPublicURLs(t *testing.T) {
 	for name, body := range map[string]string{
 		"tenor http media": `{"results":[{"id":"a","media_formats":{
-          "gif":{"url":"http://media.tenor.com/a.gif","width":1,"height":1},
-          "tinygif":{"url":"http://media.tenor.com/a.gif","width":1,"height":1}}}]}`,
+          "gif":{"url":"http://8.8.8.8/a.gif","width":1,"height":1},
+          "tinygif":{"url":"http://8.8.8.8/a.gif","width":1,"height":1}}}]}`,
 		"tenor metadata": `{"results":[{"id":"a","media_formats":{
           "gif":{"url":"https://169.254.169.254/latest/meta-data/","width":1,"height":1},
-          "tinygif":{"url":"https://media.tenor.com/a.gif","width":1,"height":1}}}]}`,
+          "tinygif":{"url":"https://8.8.8.8/a.gif","width":1,"height":1}}}]}`,
 		"giphy loopback": `{"data":[{"id":"a","images":{
           "downsized_medium":{"url":"https://127.0.0.1/x.gif","width":1,"height":1},
           "fixed_height_small":{"url":"https://127.0.0.1/x.gif","width":1,"height":1}}}]}`,
@@ -221,7 +222,7 @@ func TestResultsAreCapped(t *testing.T) {
 	// Many results each cost a fetch in the client, so the cap is real.
 	var items []string
 	for i := 0; i < maxResults+10; i++ {
-		items = append(items, `{"id":"a","media_formats":{"gif":{"url":"https://media.tenor.com/a.gif","width":1,"height":1}}}`)
+		items = append(items, `{"id":"a","media_formats":{"gif":{"url":"https://8.8.8.8/a.gif","width":1,"height":1}}}`)
 	}
 	body := `{"results":[` + strings.Join(items, ",") + `]}`
 	got, err := tenorWithResponse(t, body).Search(context.Background(), "cat")

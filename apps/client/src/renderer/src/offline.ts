@@ -113,13 +113,32 @@ function toJsonSafe<T>(value: T): T {
 
 let db: Dexie | undefined
 let initialized = false
+let account = "legacy"
+
+function discardPendingWrites(): void {
+  if (msgTimer !== undefined) clearTimeout(msgTimer)
+  if (chatTimer !== undefined) clearTimeout(chatTimer)
+  msgTimer = undefined
+  chatTimer = undefined
+  msgRows = []
+  pendingChats = undefined
+}
+
+/** Switch accounts before allowing their stores to read or write caches. */
+export function setAccount(id: string | undefined): void {
+  discardPendingWrites()
+  db?.close()
+  db = undefined
+  initialized = false
+  account = id === undefined ? "signed-out" : encodeURIComponent(id)
+}
 
 function init(): Dexie | undefined {
   if (initialized) return db
   initialized = true
   if (typeof indexedDB === "undefined") return undefined
   try {
-    db = new Dexie(DB_NAME)
+    db = new Dexie(`${DB_NAME}:${account}`)
     db.version(1).stores({
       chats: "id",
       messages: "[chatId+seqKey], messageId",
@@ -400,6 +419,7 @@ export async function flush(): Promise<void> {
 }
 
 export async function clearCache(): Promise<void> {
+  discardPendingWrites()
   const d = init()
   if (!d) return
   try {

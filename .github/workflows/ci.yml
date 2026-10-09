@@ -7,12 +7,13 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   # A superseded PR commit has no value; a main/tag run does, so it is allowed to
   # finish (and its infra lane to keep its containers).
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

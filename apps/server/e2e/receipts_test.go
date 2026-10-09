@@ -114,11 +114,11 @@ func TestChatDifferenceOmitsPeerWatermarks(t *testing.T) {
 
 	a := s.dial(t, alice.AccessToken)
 	b := s.dial(t, bob.AccessToken)
-	sendText(a, "diff-1", chatID, "one")
-	sendText(a, "diff-2", chatID, "two")
+	sendTextSeq(a, "diff-1", chatID, "one")
+	last := sendTextSeq(a, "diff-2", chatID, "two")
 
 	b.send(&rpc.ClientEnvelope{RequestId: "diff-read", Msg: &rpc.ClientEnvelope_ReadUpTo{
-		ReadUpTo: &rpc.ReadUpTo{ConversationId: chatID, Seq: 2},
+		ReadUpTo: &rpc.ReadUpTo{ConversationId: chatID, Seq: last},
 	}})
 	if b.receive(func(env *rpc.ServerEnvelope) bool { return env.GetReadReceipt() != nil }, envelopeTimeout) == nil {
 		t.Fatal("timed out waiting for bob's read receipt")
