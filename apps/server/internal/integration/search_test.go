@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"bloom/server/internal/messages"
+	"github.com/google/uuid"
 )
 
 // TestSearchMessagesFullText exercises the per-chat full-text endpoint end to

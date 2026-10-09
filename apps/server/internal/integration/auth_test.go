@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"bloom/server/internal/auth"
+	"bloom/server/internal/config"
 )
 
 // device returns a stable DeviceInfo for a test identity.
@@ -230,11 +231,94 @@ func TestVerifyCodeLifecycleAndSessions(t *testing.T) {
 	if refreshed.RefreshToken == res2.RefreshToken {
 		t.Fatal("refresh did not rotate token")
 	}
-	if _, err := env.auth.Refresh(ctx, res2.RefreshToken, ip2, device("secondary", ip2)); !errors.Is(err, auth.ErrInvalidToken) {
-		t.Fatalf("reused refresh token: err = %v, want ErrInvalidToken", err)
+	// The token Refresh just displaced is still within its reuse window, so a
+	// second holder of the old token -- a racing tab, a reconnecting client --
+	// refreshes forward on the SAME row instead of being signed out.
+	reuse, err := env.auth.Refresh(ctx, res2.RefreshToken, ip2, device("secondary", ip2))
+	if err != nil {
+		t.Fatalf("refresh with displaced token: %v", err)
+	}
+	if reuse.RefreshToken == res2.RefreshToken || reuse.RefreshToken == refreshed.RefreshToken {
+		t.Fatal("reuse refresh did not rotate forward to a new token")
 	}
 	if claims3, err := env.auth.ParseAccessToken(refreshed.AccessToken); err != nil || claims3.SessionID != claims2.SessionID {
 		t.Fatalf("rotated access token: sid %q err %v, want sid %q", claims3.SessionID, err, claims2.SessionID)
+	}
+	if claims4, err := env.auth.ParseAccessToken(reuse.AccessToken); err != nil || claims4.SessionID != claims2.SessionID {
+		t.Fatalf("reuse access token: sid %q err %v, want sid %q", claims4.SessionID, err, claims2.SessionID)
+	}
+}
+
+// TestConcurrentRefreshReuseWindow is the multi-tab rotation guard: two clients
+// of one device share a single session row and both hold the same refresh
+// token. The first rotation displaces the shared token; the second holder's
+// refresh must land inside the reuse window and rotate forward on the same row,
+// not get signed out. Once the window passes, the displaced token is rejected
+// so a stolen one stops working.
+func TestConcurrentRefreshReuseWindow(t *testing.T) {
+	ctx := t.Context()
+	env := infra(t)
+
+	dest := "reuse-" + uuid.NewString()[:8] + "@bloom.test"
+	env.issueCode(t, dest)
+	ip := "203.0.113.61"
+
+	first, err := env.auth.VerifyCode(ctx, dest, "email", testCode, ip, deviceID("tab-duo", "tab1", ip))
+	if err != nil {
+		t.Fatalf("VerifyCode: %v", err)
+	}
+	shared := first.RefreshToken
+	sid := env.sessionOf(t, first)
+
+	// Tab A refreshes first; the shared token becomes the displaced verifier.
+	a, err := env.auth.Refresh(ctx, shared, ip, device("tab-a", ip))
+	if err != nil {
+		t.Fatalf("tab A refresh: %v", err)
+	}
+	if a.RefreshToken == shared {
+		t.Fatal("tab A refresh did not rotate")
+	}
+
+	// Tab B still holds the shared token: benign concurrent refresh, same row.
+	b, err := env.auth.Refresh(ctx, shared, ip, device("tab-b", ip))
+	if err != nil {
+		t.Fatalf("tab B refresh sharing the displaced token: %v", err)
+	}
+	ca, err := env.auth.ParseAccessToken(a.AccessToken)
+	if err != nil {
+		t.Fatalf("parse tab A token: %v", err)
+	}
+	cb, err := env.auth.ParseAccessToken(b.AccessToken)
+	if err != nil {
+		t.Fatalf("parse tab B token: %v", err)
+	}
+	if ca.SessionID != sid || cb.SessionID != sid {
+		t.Fatalf("session drifted: A=%q B=%q want %q", ca.SessionID, cb.SessionID, sid)
+	}
+
+	// Window expiry: a purpose-built service with a sub-second window proves the
+	// displaced token is rejected once the window passes, without the 30s default
+	// sleeping the suite. A fresh device id keeps this second login on its own row.
+	tiny := auth.New(env.db, env.rdb, &config.Config{
+		AppEnv:             "test",
+		JWTSecret:          []byte(testJWTSecret),
+		OTPHMACSecret:      []byte(testOTPSecret),
+		AccessTokenTTL:     15 * time.Minute,
+		RefreshTokenTTL:    24 * time.Hour,
+		RefreshReuseWindow: 200 * time.Millisecond,
+	}, env.metrics, env.users)
+
+	env.issueCode(t, dest)
+	fresh, err := tiny.VerifyCode(ctx, dest, "email", testCode, ip, deviceID("expiry-tab", "primary", ip))
+	if err != nil {
+		t.Fatalf("tiny-env VerifyCode: %v", err)
+	}
+	if _, err := tiny.Refresh(ctx, fresh.RefreshToken, ip, device("expiry-a", ip)); err != nil {
+		t.Fatalf("expiry-a refresh: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if _, err := tiny.Refresh(ctx, fresh.RefreshToken, ip, device("expiry-b", ip)); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Fatalf("displaced token after the reuse window: err = %v, want ErrInvalidToken", err)
 	}
 }
 

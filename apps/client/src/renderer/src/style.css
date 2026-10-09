@@ -1,14 +1,66 @@
 @import "tailwindcss";
 
+/* ============================================================================
+   Design tokens.
+
+   Tailwind v4 is CSS-first and this repo has no tailwind.config.js, so every
+   token below becomes a utility. Naming is deliberate:
+
+   - Namespaced scales (--text-*, --radius-*, --ease-*, --duration-*) are the
+     only scales in use. The old Tailwind-default steps were value-equal to
+     this ramp (text-sm == text-body, text-xs == text-meta, text-lg ==
+     text-title-sm, text-xl == text-title, text-2xl == text-title-lg) and were
+     collapsed onto it in one mechanical pass, so a class like `text-sm` no
+     longer appears anywhere in the app.
+   - Colour roles are semantic, never raw hex in a component. A component that
+     hardcodes a value is a component that will break in one of the two themes.
+
+   Contrast is not decorative here. Every text role below clears 4.5:1 against
+   every surface it is used on, in BOTH themes, and `--color-border-strong`
+   clears the 3:1 that WCAG 1.4.11 requires of a control boundary. The
+   low-contrast numbers in use today all come from opacity modifiers in the
+   markup (`text-muted/60`, `text-muted/70`, `text-accent-ink/70`) rather than
+   from the palette -- the palette itself passes on its own.
+   ========================================================================= */
+
 @theme {
+  /* -- surfaces: the elevation ladder, bg < panel < elevated ------------- */
   --color-bg: #0d1014;
   --color-panel: #15181e;
   --color-elevated: #20252d;
+
+  /* -- lines --------------------------------------------------------------
+     `border` draws separators, which are exempt from 1.4.11. `border-strong`
+     draws the edge of something you can interact with, which is not -- the
+     inputs currently fail both ways, since their border is 1.49:1 on panel and
+     their fill is 1.59:1 against it. */
   --color-border: #303744;
+  --color-border-strong: #616f89;
+
+  /* -- text ---------------------------------------------------------------
+     `text` for primary, `muted` for secondary. Both clear 4.5:1 on all three
+     surfaces. `placeholder` is a separate role rather than `muted/60` because
+     60% alpha composites down to 3.77:1 in dark and 2.40:1 in light. */
   --color-text: #f5f3f6;
   --color-muted: #a6afbd;
+  --color-placeholder: #a6afbd;
+
+  /* -- brand --------------------------------------------------------------
+     Sakura pink on a blue secondary. `*-ink` is the colour that reads as text
+     ON the matching fill, in each theme. `*-ink-muted` is the secondary text
+     on a bubble -- the timestamp, the read receipt, the reply preview.
+
+     These were all `accent-ink/70`, which is a different problem in each theme.
+     Dark composites to 4.32:1, just under the 4.5:1 floor, so the role is a
+     solid 5.48:1. Light cannot be dimmed at all: `accent-ink` is already only
+     4.73:1 against the fill, and /99 drops under 4.5. So the light value is
+     the full ink and the bubble's hierarchy comes from size and position, not
+     from a paler colour. Darkening the light-theme fill to ~#9b3458 would buy
+     back the dimming, but that is a visible change to the brand pink and was
+     not worth it for a timestamp. */
   --color-accent: #f09ab8;
   --color-accent-ink: #2a1420;
+  --color-accent-ink-muted: #522f3e;
   --color-accent-strong: #ffb8ce;
   --color-accent-soft: #3a2430;
   --color-secondary: #8cccf2;
@@ -16,9 +68,92 @@
   --color-secondary-strong: #55a9d0;
   --color-secondary-soft: #1c3443;
   --color-success: #65d6b5;
+  --color-success-soft: #14332c;
   --color-warning: #f0bd7a;
+  --color-warning-soft: #33291a;
   --color-danger: #ff8296;
+  --color-danger-ink: #35101a;
+  --color-danger-soft: #3a1b24;
   --color-teal: #8cccf2;
+
+  /* -- status softs -----------------------------------------------------
+     Solid soft fills for status chips, alerts and notices. The five muted
+     pastes that used `--color-{status}/10`-style alphas (danger, success and
+     the accent/secondary tints) composite thin on near-black and look loud on
+     white; a solid soft role is a fill that reads soft in BOTH themes and a
+     place a theme author keeps in sync. Text on a soft fill uses the full
+     status role (e.g. text-danger on bg-danger-soft) and still clears 4.5:1. */
+
+  /* `danger-ink` is the text that goes ON a full `bg-danger` fill, and is a
+     separate role for the same reason accent-ink is: no one ink clears 4.5:1
+     on the role's `danger` fill in both themes. The role is a bright pink in
+     dark (#ff8296, needs a deep ink) and a deep red in light (#c83d5d, wants
+     white), so the ink is themed the same way the accent inks are. */
+
+  /* -- focus --------------------------------------------------------------
+     A visible ring on every focusable thing. The app strips focus with
+     `outline-none` in 9 places and replaced it on only 9 more, which left
+     buttons with no focus treatment at all -- a WCAG 2.4.7 failure. */
+  --color-ring: #f09ab8;
+
+  /* Shadow tint, themed below. Tailwind's default shadows assume a light page
+     and all but vanish on a near-black surface; the scale above is built from
+     this hue with color-mix. */
+  --color-shadow: #000000;
+
+  /* -- shadow ------------------------------------------------------------
+     A themed scale, drawn from the `shadow` tint token so a drop shadow never
+     hardcodes a light-page colour. `xs` is the tight lift of a hovered or
+     floating control, `sm` a small popover, `md` a surface that has pulled
+     out of the page (menus), and `lg` the biggest float (dialogs, toasts).
+     Tailwind v4 maps --shadow-* to shadow-xs/sm/md/lg utilities directly. */
+  --shadow-xs: 0 1px 2px color-mix(in srgb, var(--color-shadow) 25%, transparent);
+  --shadow-sm:
+    0 1px 3px color-mix(in srgb, var(--color-shadow) 40%, transparent),
+    0 1px 2px color-mix(in srgb, var(--color-shadow) 35%, transparent);
+  --shadow-md:
+    0 6px 16px color-mix(in srgb, var(--color-shadow) 45%, transparent),
+    0 2px 6px color-mix(in srgb, var(--color-shadow) 35%, transparent);
+  --shadow-lg:
+    0 16px 40px color-mix(in srgb, var(--color-shadow) 55%, transparent),
+    0 4px 12px color-mix(in srgb, var(--color-shadow) 40%, transparent);
+
+  /* -- type scale ---------------------------------------------------------
+     11 / 12 / 14 / 18 / 20 / 24. The app had no scale at all: it mixed
+     text-[10px] with text-sm and shipped no 16px step, so the composer and the
+     chat list rendered at the same size. Line heights are paired so a step is
+     never used without its leading. `text-[10px]` is deliberately absent: the
+     three eyebrow labels that used it read fine at micro, so the ramp has no
+     10px edge case. (16px existed briefly as text-body-lg but nothing ever
+     landed there, so it was retired rather than kept lying about coverage.) */
+  --text-micro: 11px;
+  --text-micro--line-height: 16px;
+  --text-meta: 12px;
+  --text-meta--line-height: 16px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-title-sm: 18px;
+  --text-title-sm--line-height: 26px;
+  --text-title: 20px;
+  --text-title--line-height: 28px;
+  --text-title-lg: 24px;
+  --text-title-lg--line-height: 32px;
+
+  /* -- radius -------------------------------------------------------------
+     One shape language instead of five ad-hoc values. `control` is the
+     default interactive size, `bubble` matches the message corner. */
+  --radius-control: 0.5rem;
+  --radius-card: 0.75rem;
+  --radius-dialog: 1rem;
+  --radius-bubble: 1rem;
+
+  /* -- motion -------------------------------------------------------------
+     The 123 bare `transition`s in the app all ran at Tailwind's 150ms default
+     with no easing decision anywhere. Easings live here because `--ease-*` is
+     a real theme namespace; durations do not (see below). */
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out-soft: cubic-bezier(0.65, 0, 0.35, 1);
+
   --font-sans:
     -apple-system, "SF Pro Text", "Segoe UI", system-ui, "Helvetica Neue",
     sans-serif;
@@ -30,15 +165,38 @@ body,
   height: 100%;
 }
 
+/* Durations are plain custom properties, not @theme entries: Tailwind v4 has
+   no `--duration-*` namespace, so `duration-150` and friends are hardcoded
+   rather than theme-driven. These are reached with the CSS-variable shorthand,
+   e.g. `duration-(--duration-fast)`.
+
+   Values are distance-appropriate: `instant` for press feedback, `fast` for
+   hover and focus, `base` for anything that enters or leaves. */
+:root {
+  --duration-instant: 80ms;
+  --duration-fast: 150ms;
+  --duration-base: 220ms;
+}
+
 :root[data-theme="light"] {
   --color-bg: #f7fafe;
   --color-panel: #ffffff;
   --color-elevated: #edf5fc;
+
+  /* Slightly darker than the dark theme's equivalent: a pale border on a pale
+     page has far less headroom than a cool grey on near-black. */
   --color-border: #d6e3f0;
+  --color-border-strong: #5f91c4;
+
   --color-text: #202333;
   --color-muted: #5f6b80;
+  --color-placeholder: #5f6b80;
+
   --color-accent: #b94f76;
   --color-accent-ink: #ffffff;
+  /* See the dark-theme note: no dimming is possible here without darkening the
+     fill. Solid, and at the 4.73:1 ceiling this role has. */
+  --color-accent-ink-muted: #ffffff;
   --color-accent-strong: #9f3f63;
   --color-accent-soft: #f9e5ed;
   --color-secondary: #2a78a8;
@@ -46,9 +204,16 @@ body,
   --color-secondary-strong: #1f6691;
   --color-secondary-soft: #e5f3fb;
   --color-success: #21866f;
+  --color-success-soft: #dff6ef;
   --color-warning: #9a641e;
+  --color-warning-soft: #fdf0da;
   --color-danger: #c83d5d;
+  --color-danger-ink: #ffffff;
+  --color-danger-soft: #fbe3e9;
   --color-teal: #2a78a8;
+
+  --color-ring: #b94f76;
+  --color-shadow: #4a5a72;
 }
 
 body {
@@ -61,11 +226,35 @@ body {
     var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
   -webkit-font-smoothing: antialiased;
 }
 
 :root[data-theme="light"] body {
   color-scheme: light;
+}
+
+/* ---- focus ---------------------------------------------------------------
+   One ring, everywhere, on keyboard focus only -- `:focus-visible` so a mouse
+   press does not leave a halo on every button it touches.
+
+   This is written as element selectors rather than `:where()` on purpose. At
+   zero specificity it would lose to the `outline-none` utility that nine
+   components still carry, and the point of this rule is to win against it. */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[role="button"]:focus-visible,
+[role="switch"]:focus-visible,
+[role="tab"]:focus-visible,
+[role="option"]:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 2px;
 }
 
 ::selection {
@@ -89,6 +278,142 @@ body {
 
 *::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* ---- enter motion ------------------------------------------------------------
+   Mount-only entrance animations, shared by panes, menus, dialogs and toasts.
+   Everything is a single transform+opacity pair on --duration-base with the
+   decelerating curve, and every site lists them so the reduced-motion block at
+   the bottom collapses them to an instant state change -- this is polish, never
+   a load-bearing behaviour. Distances are small because the surfaces sliding in
+   (a chat pane, a menu, a notice) sit beside static chrome that did not move. */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes fall-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Slides in from the right edge, for the info pane that joins the conversation
+   as a third column. The travel distance is a little larger than the others
+   because this surface arrives against a conversation that keeps its position:
+   the pane has to read as entering the frame rather than fading up inside it. */
+@keyframes slide-in-right {
+  from {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-rise-in {
+  animation: rise-in var(--duration-base) var(--ease-out-soft) both;
+}
+
+.animate-fall-in {
+  animation: fall-in var(--duration-base) var(--ease-out-soft) both;
+}
+
+.animate-pop-in {
+  animation: pop-in var(--duration-base) var(--ease-out-soft) both;
+}
+
+.animate-fade-in {
+  animation: fade-in var(--duration-base) var(--ease-out-soft) both;
+}
+
+.animate-slide-in-right {
+  animation: slide-in-right var(--duration-base) var(--ease-out-soft) both;
+}
+
+/* ---- touch ----------------------------------------------------------------
+   Foundations for using the renderer on a phone. Every rule here is additive
+   below the md breakpoint or is inert on a pointer device, so the desktop build
+   is unaffected. */
+
+/* The blue flash iOS paints over a tapped element. Only it is suppressed —
+   the highlight is a press affordance everywhere else. */
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Drops the 300ms double-tap-to-zoom delay on controls without disabling
+   pinch-zoom, which `touch-action: none` would do. */
+button,
+[role="button"],
+a,
+label,
+summary {
+  touch-action: manipulation;
+}
+
+/* iOS Safari zooms the viewport on focus for any form control under 16px, and
+   does not zoom back out when focus moves to another 16px control. The only
+   fix is to make the text that size. */
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/* Pull-to-refresh fights the app shell: the panes scroll, the page must not. */
+body {
+  overscroll-behavior: none;
+}
+
+/* Safe-area insets. These resolve to 0px on a device with no notch, so no
+   conditional logic or feature query is needed. `viewport-fit=cover` in
+   index.html is what makes env() non-zero at all.
+
+   These set the padding outright, so apply them only to an element that has no
+   padding utility of its own. Where one does, compose the inset into a calc
+   instead — see the conversation header and composer footer. */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* ---- chat wallpaper effects --------------------------------------------- */
@@ -163,5 +488,17 @@ body {
   .fx-particle,
   .fx-sway {
     animation: none;
+  }
+
+  /* The particle layer was the only thing in the app that honoured this.
+     Motion is an enhancement, not a load-bearing behaviour, so everything
+     that animates collapses to an instant state change. */
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

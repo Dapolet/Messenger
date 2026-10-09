@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { existsSync, mkdirSync, rmSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { safeStorage, calls, invokeIpcHandler, invokeIpcListener, resetElectron } from "../../test/electron"
+import {
+  safeStorage,
+  calls,
+  invokeIpcHandler,
+  invokeIpcListener,
+  resetElectron,
+} from "../../test/electron"
 import { registerIpc } from "../ipc"
 
 // ipc.ts is the whole main/renderer trust boundary: every channel the preload
@@ -249,5 +255,84 @@ describe("channel coverage", () => {
       "bloom:set-refresh-token",
       "bloom:set-unread-count",
     ])
+  })
+})
+
+describe("sender gate", () => {
+  // ipc.ts answers only the app's own top-level frame. The fake's invokers hand
+  // every channel a trusted event by default, so these cases drive the
+  // listeners with a spoofed frame — a navigated window or a foreign origin —
+  // and assert that the privileged work never happens.
+  type FakeIpcEvent = { senderFrame: { parent: unknown; url: string }; returnValue?: unknown }
+
+  function foreignEvent(): FakeIpcEvent {
+    return { senderFrame: { parent: null, url: "https://evil.example/index.html" } }
+  }
+
+  function subFrameEvent(): FakeIpcEvent {
+    return { senderFrame: { parent: {}, url: "app://renderer/popup.html" } }
+  }
+
+  function rawListener(channel: string, event: FakeIpcEvent, ...args: unknown[]): void {
+    const listeners = calls.ipcListeners.get(channel)
+    expect(listeners?.length).toBe(1)
+    listeners?.[0]?.(event, ...args)
+  }
+
+  function rawHandler(channel: string, event: FakeIpcEvent, ...args: unknown[]): unknown {
+    const handler = calls.ipcHandlers.get(channel)
+    expect(handler).toBeDefined()
+    return handler?.(event, ...args)
+  }
+
+  it("refuses the refresh token to a foreign main frame", () => {
+    const stored = invokeIpcListener("bloom:set-refresh-token", ["t0k3n"])
+    expect(stored?.returnValue).toBe(true)
+
+    const read = foreignEvent()
+    rawListener("bloom:get-refresh-token", read)
+    expect(read.returnValue).toBeUndefined()
+  })
+
+  it("reports set-refresh-token failure to a foreign main frame without writing", () => {
+    // The keychain must not be touched by a page that is not ours.
+    const denied = foreignEvent()
+    rawListener("bloom:set-refresh-token", denied, "injected")
+    expect(denied.returnValue).toBe(false)
+    expect(existsSync(TOKEN_FILE)).toBe(false)
+    expect(invokeIpcListener("bloom:get-refresh-token")?.returnValue).toBeNull()
+  })
+
+  it("refuses the token to a non-main frame even on the app origin", () => {
+    const read = subFrameEvent()
+    rawListener("bloom:get-refresh-token", read)
+    expect(read.returnValue).toBeUndefined()
+  })
+
+  it("rejects every handle channel from a foreign frame", () => {
+    for (const channel of [
+      "bloom:app-info",
+      "bloom:notify",
+      "bloom:get-login-item",
+      "bloom:set-login-item",
+    ]) {
+      expect(() => rawHandler(channel, foreignEvent(), ["title"])).toThrow(/untrusted sender/)
+    }
+  })
+
+  it("records no notification when the sender is untrusted", () => {
+    expect(() => rawHandler("bloom:notify", foreignEvent(), [{ title: "spam" }])).toThrow()
+    expect(calls.notifications).toHaveLength(0)
+  })
+
+  it("does not touch the dock badge from a foreign frame", () => {
+    if (process.platform !== "darwin") return
+    rawListener("bloom:set-unread-count", foreignEvent(), 7)
+    expect(calls.dockBadges).toEqual([])
+  })
+
+  it("accepts a trusted request after a foreign one", () => {
+    rawListener("bloom:set-refresh-token", foreignEvent(), "injected")
+    expect(invokeIpcListener("bloom:set-refresh-token", ["t0k3n"])?.returnValue).toBe(true)
   })
 })

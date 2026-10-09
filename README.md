@@ -27,6 +27,20 @@ client (`apps/client`) and the shared generated protobuf code
   shown). Filter lives as JSONB on the folder; membership is derived. Tab order
   via `position`; cross-device sync via the `FoldersUpdated` WS envelope
   (clients refetch `GET /v1/folders`). REST CRUD + reorder.
+- **Bots**: a bot is a `users` row with an `is_bot` marker and its own token,
+  so it needs no separate identity type and every permission, push and sync path
+  works unchanged. Slash commands dispatch to bots in the chat, delivered by
+  outbound webhook or Redis-backed long-poll; dispatch runs on a bounded worker
+  pool, never on the sender's request. Bots answer with inline keyboards, and a
+  button tap is an authenticated `POST` back to the bot rather than a socket
+  frame, because the server resolves which bot owns the button from the message.
+  See **`BOTS_README.md`**.
+- **Audit log**: every security-relevant mutation — membership, role changes,
+  permission grants, invites, moderation, profile edits, push endpoints — writes
+  one row through a closed set of typed actions, with a Prometheus counter per
+  action. Writes never fail the mutation they describe. Readable via
+  `GET /v1/admin/audit`, gated on an operator-supplied `BLOOM_AUDIT_ADMINS` list
+  because the system has no instance-admin concept.
 - Attachments: multipart upload → object storage (images + audio/WebM), sha256 + image
   dimensions, authed on-demand download gated to owner / conversation
   participants.
@@ -45,7 +59,11 @@ client (`apps/client`) and the shared generated protobuf code
   bubble with an amplitude waveform, tap-to-play, seek, and duration. The
   waveform is decoded once per clip and cached, and the bar's length tracks the
   clip's duration, so a long recording visibly reads as longer.
-- Sticker pack (bundled PNGs) + Unicode emoji picker with cursor insertion.
+- Sticker pack (bundled PNGs) + Unicode emoji picker with cursor insertion,
+  and a **GIF tab** beside them when the server has a provider configured: type
+  a term, results animate in a grid, tap to send. Preview fetches are deferred
+  until a tile scrolls into view, so a search does not pull every thumbnail
+  before you have chosen anything.
 - Interactive poll bubbles with live results, per-observer highlights, and
   creator "close poll".
 - Folder tab bar over the chat list: filter by a saved folder, manage folders
@@ -61,9 +79,11 @@ apps/server      Go gateway — REST + WebSocket + Redis pub/sub + object storag
 apps/server/e2e  end-to-end WS tests (run against the live compose stack)
 apps/client      Electron/Vite desktop client (React 19 + Tailwind v4)
 packages/shared  bloom.v1 protobuf — Go (buf) + TS (protobuf-es v2) via @bloom/shared
-docker-compose.yml  PostgreSQL + Redis + object storage + Mailpit dev stack
+infra/           PostgreSQL + Redis + object storage + Mailpit dev stack
+docker-compose.yml  stub that includes infra/ so `docker compose` finds .env
+apps/server/Dockerfile.dev  dev image for the API container (`dev` profile)
+scripts/         launchd installer for the `dev:web` auto-start job
 .github/workflows/  CI on every push, installers on a v* tag
-docs/            plan / progress session notes (gitignored)
 ```
 
 ## Prerequisites
@@ -86,14 +106,21 @@ pnpm install    # approve electron/esbuild build scripts when prompted
 ## Launching the infrastructure
 
 All development dependencies (database, cache, object storage, mail sink) run
-as a single Docker Compose stack. **Start it first — the server, tests, and
-every workflow below assume it is up.**
+as a single Docker Compose stack, defined in
+[`infra/docker-compose.yml`](infra/docker-compose.yml). **Start it first — the
+server, tests, and every workflow below assume it is up.**
 
 ```sh
 docker compose up -d
 ```
 
-This starts five services (+ one init job):
+The `docker-compose.yml` at the repo root is a one-line stub that `include:`s
+the real file. It exists so this command works unchanged: Compose reads `.env`
+relative to the directory holding the compose file, so invoking
+`-f infra/docker-compose.yml` from the root would stop finding `.env` and would
+quietly fall back to the built-in default credentials.
+
+This starts four services:
 
 | Service     | Port(s)               | Purpose                                | Healthcheck          |
 | ----------- | --------------------- | -------------------------------------- | -------------------- |
@@ -101,6 +128,14 @@ This starts five services (+ one init job):
 | `redis`     | `6379`                | Pub/sub fan-out, presence, sessions    | `redis-cli ping`     |
 | `objectstore` | `9000` API / `9001` UI| Object storage for attachments (rustfs, S3-compatible) | `/minio/health/live` |
 | `mailpit`   | `1025` SMTP / `8025` UI | Dev SMTP sink for auth emails         | —                    |
+
+A fifth service, `server`, is defined here but sits behind `profiles: ["dev"]` and
+is therefore **not** started by any command above — see
+[Running the dev stack on Docker launch](#running-the-dev-stack-on-docker-launch).
+
+There is no init job. Object storage used to have one (`minio-init`) that set a
+public-read policy on the bucket; it was removed when the bucket was made
+private, and the server now creates the bucket itself at boot.
 
 ### What happens on first startup
 
@@ -128,15 +163,33 @@ The Mailpit inbox lives at **http://localhost:8025** — every auth email (OTP
 
 ### Compose configuration
 
-All service credentials are variable-overridable — see the defaults in
-`docker-compose.yml` (e.g. `POSTGRES_USER`, `S3_ROOT_PASSWORD`,
-`BLOOM_S3_BUCKET` etc. come from `$VAR` with a local default — the file is
-fully commented). To override, export the variable before `docker compose`:
+Service credentials come from `.env` at the repo root, which Compose reads
+because of the stub described above. Each one falls back to a local default when
+unset (`bloom`/`bloom`, `minioadmin`/`minioadmin`). To override, edit `.env` — or
+export the variable for a single run:
 
 ```sh
-export S3_ROOT_PASSWORD='a-strong-password'
+export MINIO_ROOT_PASSWORD='a-strong-password'
 docker compose up -d
 ```
+
+The names in `.env` are `POSTGRES_*` and `MINIO_ROOT_*`; the stack reads them
+from there and the server reads its own copy as `BLOOM_DATABASE_URL` and
+`BLOOM_S3_ACCESS_KEY`/`BLOOM_S3_SECRET_KEY`. **If you change one, change both** —
+a mismatch shows up as a server that cannot authenticate to a database that is
+running perfectly well.
+
+> **Do not put `$` in a `.env` password.** Compose expands `$VAR` in values it
+> reads, so `ab$cdEFgh12ij` is delivered to the container as `ab` — silently
+> truncated. Compose does warn (`The "cdEFgh12ij" variable is not set`) and the
+> stack still comes up, so the symptom is a container that rejects the real
+> password: `Access Denied` from the media integration tests and the e2e suite.
+>
+> Measured on Compose v2, unquoted and double-quoted values are *both* mangled.
+> Single quotes suppress interpolation but deliver a literal `$` as `$$`, so
+> `MINIO_ROOT_PASSWORD` and `BLOOM_S3_SECRET_KEY` would then have to carry the
+> same doubled form to match. Generate passwords from letters, digits and
+> `!._-` and the problem cannot arise.
 
 ### Stopping and resetting
 
@@ -154,7 +207,6 @@ docker compose down -v     # ALSO delete all named volumes (fresh slate)
 > (`GET /v1/files/{id}`), so the bucket needs no public-read policy — an earlier
 > `minio-init` job set one and was removed. The object storage console (below) is
 > the way to inspect objects when debugging.
-
 ## Server configuration
 
 The server reads **`BLOOM_*` environment variables**; every key defaults to the
@@ -178,15 +230,123 @@ address is used — a caller cannot choose its own rate-limit identity, and a
 shared bucket is the safe direction to fail in. Behind a load balancer without
 this set, every client shares one bucket, so the OTP ceilings become global.
 
+The same list gates `X-Forwarded-Proto`, which decides the `Secure` cookie flag
+and whether HSTS is armed. So this variable is not only about rate limits: an
+empty list in a TLS-terminating deployment means the refresh cookie is issued
+without `Secure` and HSTS is never sent.
+
+**TLS is the proxy's job, and in production it is not optional.** The server
+listens plain HTTP and assumes the hop in front terminates TLS. Both the access
+token (an `Authorization` header) and the refresh token (a cookie) cross that
+hop on every request, so a single https→http downgrade exposes them.
+
+The server sends `Strict-Transport-Security: max-age=31536000` automatically, but
+only when it believes the response was secure — either a direct TLS connection,
+or `X-Forwarded-Proto: https` **from a peer in `BLOOM_TRUSTED_PROXIES`**. It is
+deliberately withheld on a plaintext response: a browser cannot bypass HSTS once
+it has seen it, so emitting it in development would make the local origin
+unreachable rather than merely unprotected. `preload` is not sent, because it is
+not undoable.
+
+Because the header arms itself, the ordering matters — put the proxy in front
+before pointing any real client at the server, or the first plaintext request
+will not be pinned. That includes listing the proxy above: trusting no peers is
+the fail-closed default and reads a genuine TLS-terminating deployment as
+plaintext, which costs the `Secure` flag and this header.
+
+### Ceilings, and what they do not cover
+
+Two per-user ceilings are on by default, and both are enforced in Redis, so a
+horizontally scaled deployment shares one budget:
+
+```sh
+BLOOM_SEND_LIMIT=60     # messages per user per window
+BLOOM_SEND_WINDOW=1m
+BLOOM_UPLOAD_LIMIT=20   # upload starts per user per window
+BLOOM_UPLOAD_WINDOW=1m
+```
+
+Setting a limit to `0` disables that ceiling, and nothing else does. Exceeding one
+answers `429` with a `Retry-After` header; over the websocket the same condition
+is `ERROR_CODE_RATE_LIMITED`. Both count against the user rather than the IP, so
+a shared NAT is not a shared budget.
+
+**Both limiters fail open.** If Redis is unreachable the request proceeds rather
+than failing, and the reason is logged. The alternative is worse: a Redis blip
+would then read as "this user is sending too fast" and lock real people out of
+the app until Redis came back. An unavailable limiter is a degradation, not a
+verdict. The cost is that a Redis outage also removes the ceiling, which is why
+the auth limiters on the login and OTP paths stay closed.
+
+The send ceiling charges the *attempt*, before the permission check and before
+the transaction, and counts every send in a burst whether or not those sends
+would have been accepted. An authorized user and an unauthorized one are capped
+identically — the ceiling is on throughput, not on outcome. Two consequences
+worth knowing:
+
+- A retry of an already-delivered `client_message_id` does not create a second
+  message, but once the budget is spent that retry is refused like any other
+  send. Idempotency is preserved; availability is not, and the trade is
+  deliberate — checking the store on every throttled request would put a database
+  query back on the path the limiter exists to keep clear.
+- The message is not the only thing counted: forwarding is charged too, since it
+  creates a row and a realtime fan-out.
+
+Upload throttling covers the *start* of an upload, not each part of a chunked one.
+A single chunked upload is one request against the ceiling no matter how many
+parts it has; limiting per part would meter the network rather than the intent.
+The charge lands before any multipart upload is created at the store, so a
+refused session cannot leave a dangling upload behind.
+
+Refusals are counted in `bloom_throttled_total`, labelled by operation —
+`rl:send:user` and `rl:upload:user`, the limiters' own key namespaces rather
+than anything user- or route-supplied, so the label set cannot grow without
+bound. Both paths increment it, so a non-zero counter means the ceiling is
+actually firing on sends and on uploads alike.
+
+### At-rest encryption for attachments
+
+Attachment bytes live in object storage, not in Postgres. `BLOOM_S3_SSE` asks
+the object store to encrypt them with a key it holds:
+
+```sh
+BLOOM_S3_SSE=s3    # SSE-S3, AES-256, store-managed key
+BLOOM_S3_SSE=kms   # SSE-KMS with a customer-managed key
+BLOOM_S3_SSE_KMS_KEY_ID=arn:aws:kms:eu-west-1:111122223333:key/00000000-...
+```
+
+An unrecognised mode fails the boot, because an encryption setting that silently
+does nothing is worse than one that is absent — it looks configured. `kms` with
+no key id is rejected when storage opens rather than at startup, since an absent
+key id is not on its own a malformed value.
+
+The default is unset, which is deliberate: encryption is a per-deployment choice,
+not something a fresh checkout should turn on by accident.
+
+For SSE-S3 the *store* needs a master key of its own, or it refuses every
+encrypted write. `infra/docker-compose.yml` sets `RUSTFS_SSE_S3_MASTER_KEY` so
+`s3` works locally; against a real deployment the store's own KMS configuration
+supplies the equivalent. The key there is a fixed literal on purpose — a changing
+one makes every object written under the old key unreadable, including across a
+recreate. Nothing encrypted with it is secret.
+
+Two limits are worth being clear about. Both supported modes are *server-managed*,
+so no key material ever enters the server process — nothing to provision, rotate
+or accidentally log, but also no client-held key to verify against. And neither
+mode covers message bodies, which are stored as plaintext JSON in Postgres. This
+protects a stolen disk or a copied bucket; it does nothing for a database dump,
+which is the more likely way attachments are exposed. SSE-C is deliberately not
+supported: it would put the key in the same backups as the metadata it protects.
+
 | Env var                    | Default                                          | Purpose                        |
 | -------------------------- | ------------------------------------------------ | ------------------------------ |
-| `BLOOM_HTTP_ADDR`          | `:8080`                                          | listen address                 |
+| `BLOOM_HTTP_ADDR`          | `0.0.0.0:8080`                                   | listen address                 |
 | `BLOOM_PUBLIC_URL`         | `http://localhost:8080`                          | public base URL                |
 | `BLOOM_APP_ENV`            | `development`                                    | environment label              |
 | `BLOOM_LOG_LEVEL`          | `info`                                           | `debug`/`info`/`warn`/`error`  |
 | `BLOOM_DATABASE_URL`       | `postgres://bloom:bloom@localhost:5432/bloom?...`| Postgres DSN                    |
 | `BLOOM_REDIS_URL`          | `redis://localhost:6379/0`                       | Redis URL                      |
-| `BLOOM_TRUSTED_PROXIES`    | *(empty)*                                        | comma-separated IPs/CIDRs whose `X-Forwarded-For` is believed; empty ignores the header |
+| `BLOOM_TRUSTED_PROXIES`    | *(empty)*                                        | comma-separated IPs/CIDRs whose `X-Forwarded-For`/`-Proto` are believed; empty ignores both |
 | `BLOOM_JWT_SECRET`         | dev secret (min 16 bytes)                        | signs access/refresh JWTs      |
 | `BLOOM_OTP_HMAC_SECRET`    | dev secret (min 16 bytes)                        | fingerprints OTP codes         |
 | `BLOOM_ACCESS_TOKEN_TTL`   | `15m`                                            | access-token lifetime          |
@@ -199,10 +359,51 @@ this set, every client shares one bucket, so the OTP ceilings become global.
 | `BLOOM_S3_BUCKET`          | `bloom-media`                                    | attachments bucket             |
 | `BLOOM_S3_REGION`          | `us-east-1`                                      | S3 region                      |
 | `BLOOM_S3_USE_SSL`         | `false`                                          | TLS for S3 endpoint            |
+| `BLOOM_S3_SSE`             | *(empty)*                                        | at-rest encryption for attachments: `s3`, `kms`, or empty for none |
+| `BLOOM_S3_SSE_KMS_KEY_ID`  | *(empty)*                                        | customer-managed key id; required when the mode is `kms` |
+| `BLOOM_SEND_LIMIT`         | `60`                                             | messages per user per window; `0` disables |
+| `BLOOM_SEND_WINDOW`        | `1m`                                             | send-ceiling window             |
+| `BLOOM_UPLOAD_LIMIT`       | `20`                                             | uploads per user per window; `0` disables |
+| `BLOOM_UPLOAD_WINDOW`      | `1m`                                             | upload-ceiling window           |
 | `BLOOM_SMTP_HOST`          | `localhost` (`:1025`)                            | SMTP for auth emails           |
 | `BLOOM_SMTP_PORT`          | `1025`                                           | SMTP port (Mailpit)            |
 | `BLOOM_SMTP_FROM`          | `Bloom <noreply@bloom.local>`                    | sender address                 |
 | `BLOOM_SMTP_ENABLE`        | `true`                                           | send mail (else dev print)     |
+| `BLOOM_AUDIT_ADMINS`       | *(empty)*                                        | comma-separated user ids allowed to read the audit log; empty means nobody |
+| `BLOOM_GIF_PROVIDER`      | *(empty)*                                        | `tenor`, `giphy`, or empty to disable the GIF tab entirely |
+| `BLOOM_GIF_API_KEY`       | *(empty)*                                        | provider API key; required when a provider is set |
+
+### Reading the security log
+
+Moderation-relevant events — group creation, membership and role changes,
+ownership transfers, message deletion, profile and username edits, push
+endpoint changes, logins, refresh-token reuse and code-verification failures —
+are recorded in `audit_log` with a `target_kind` / `target_id` subject, so a
+question like "everything that has happened to this chat" is an indexed query
+rather than a scan of untyped JSON.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" \
+  'http://localhost:8080/v1/admin/audit?target_kind=chat&action=chat.members.perms&limit=50'
+```
+
+Filters: `actor_id`, `action`, `target_kind`, `target_id`, `since`
+(RFC3339), and `limit` (capped server-side). Page with the `next_before_ts` /
+`next_before_id` from the previous response, sent back together as
+`before_ts` / `before_id`; a cursor missing either half is a 400 rather than an
+empty page.
+
+Access is the `BLOOM_AUDIT_ADMINS` allowlist and nothing else — the log
+describes every account's history, so there is no chat permission to hang it
+off. **An empty allowlist authorizes nobody**, which is the default; that is the
+direction to fail in, since a misconfigured reader costs a phone call and a
+misconfigured *writer* costs the evidence. A malformed entry in the list fails
+the boot and names itself, so a typo cannot quietly leave the log unreadable.
+
+An audit write never fails the mutation it describes — a full disk takes chat
+down otherwise. Dropped writes are counted in
+`bloom_audit_write_failures_total` and logged at `warn`, so the gap is visible
+without being fatal.
 
 ## Run the server
 
@@ -219,6 +420,10 @@ curl -fsS http://localhost:8080/readyz           # → HTTP 200 when PG+Redis re
 
 Migrations apply automatically at startup (see `apps/server/internal/store/migrations/`).
 
+There is also a container for this, which restarts itself when Docker starts — see
+[Running the dev stack on Docker launch](#running-the-dev-stack-on-docker-launch).
+Either way the API is on `http://localhost:8080`.
+
 ## Run the client
 
 In a second terminal (server must be up):
@@ -227,6 +432,9 @@ In a second terminal (server must be up):
 pnpm dev:web        # browser client → http://localhost:5173
 pnpm dev:desktop    # Electron desktop app (electron-vite)
 ```
+
+`dev:web` stays a host process and can be started for you at login, also covered
+in [Running the dev stack on Docker launch](#running-the-dev-stack-on-docker-launch).
 
 Sign up with any email address (e.g. `you@example.com`): the code appears in
 the **server log** (`auth: otp code code=…`) or the **Mailpit inbox** at
@@ -242,6 +450,99 @@ dependencies out of pnpm's isolated `node_modules` layout and fails with an
 4.0.0, whose Go runtime panics on arm64 macOS, and the usual 4.2.x override for
 that ships its binaries without the executable bit. v26 dropped the package
 entirely, so `pnpm-workspace.yaml` no longer needs the override.)
+
+## Running the dev stack on Docker launch
+
+Both dev servers can come up by themselves when Docker Desktop starts: the API as
+a container the Docker daemon owns, the web dev server as a launchd job. Neither
+is required — the manual commands above always work — so this is purely about not
+having to open two terminals every morning.
+
+| Piece              | How it runs                          | Recovers from       |
+| ------------------ | ------------------------------------ | ------------------- |
+| API (`dev:server`) | container `bloom-server-1`, `restart: unless-stopped` | crash, Docker restart |
+| Web (`dev:web`)    | LaunchAgent `com.bloom.devweb`        | login only (see below) |
+
+### The API as a container
+
+```sh
+docker compose up -d                       # infrastructure, unchanged
+docker compose --profile dev up -d --build # …and the API
+```
+
+The API lives in `infra/docker-compose.yml` behind `profiles: ["dev"]`, so plain
+`docker compose up -d` still means the four infrastructure services and nothing
+else. `restart: unless-stopped` is what makes it come back on its own: the Docker
+daemon starts every container carrying that policy when it boots, and Docker
+Desktop starting at login (Settings → General) is the trigger.
+
+Watch and restart it like any other service:
+
+```sh
+docker compose logs -f server              # includes `auth: otp code code=…`
+docker compose --profile dev restart server # after editing Go code
+docker compose --profile dev stop server   # stays down across Docker restarts
+```
+
+Notes worth knowing before you rely on it:
+
+- **It crash-loops until the infrastructure is up.** On a Docker restart the API
+  comes back before Postgres and Redis, because `depends_on` only orders a
+  `compose up` and the daemon knows nothing about it. It retries on its own
+  (`unless-stopped` backs off up to a minute) and settles as soon as you run
+  `docker compose up -d`. If you would rather it never look broken, add
+  `restart: unless-stopped` to the four infrastructure services too.
+- **The image runs `go run`, not a compiled binary**, so it is a development
+  image, not a deployment one. Editing Go code needs a `restart`; there is no
+  file watcher.
+- **Paths in this file are written `../`-relative.** Compose resolves a relative
+  path in an `include:`d file against *that file's* directory, not the project
+  directory the root stub pins, so `env_file: .env` here would look for
+  `infra/.env` and silently fall back to built-in defaults.
+- The container reaches the infrastructure by service name
+  (`postgres`/`redis`/`objectstore`/`mailpit`), so it must share the compose
+  project — which is why it is in this file rather than a second one. It publishes
+  `8080` on **loopback only**, and does not rewrite `BLOOM_PUBLIC_URL`: that value
+  is what the browser and outbound mail see, and the port is published.
+
+### The web dev server as a launchd job
+
+`dev:web` stays on the host. It has to: Vite is what serves the browser tab, and
+its config deliberately binds `127.0.0.1` so the renderer is never advertised on
+the LAN. A host process gets no restart policy, hence launchd.
+
+```sh
+scripts/install-dev-autostart.sh              # install, or reinstall after edits
+scripts/install-dev-autostart.sh --uninstall  # remove
+```
+
+The job starts at login and polls until `docker info` succeeds, then until
+`/readyz` answers, then runs `pnpm dev:web`. Docker Desktop exposes no post-start
+hook, which is why it polls; waiting is better than starting blind, because
+otherwise the first page load hits a WebSocket the API has not opened yet.
+
+```sh
+tail -f /tmp/bloom-dev-web.log               # stdout; .err.log for stderr
+launchctl print gui/$(id -u)/com.bloom.devweb   # status
+launchctl kickstart -k gui/$(id -u)/com.bloom.devweb   # restart it by hand
+launchctl bootout gui/$(id -u)/com.bloom.devweb        # stop it until next login
+```
+
+Three things that are deliberate and will otherwise look like bugs:
+
+- **No `KeepAlive`.** If launchd respawned a Vite you stopped, the replacement
+  would fail on the occupied port and respawn again. A dev server you stopped
+  stays stopped; use `kickstart` to bring it back.
+- **`PATH` is baked into the plist** at install time, because launchd jobs start
+  with `/usr/bin:/bin:/usr/sbin:/sbin` — no Homebrew `docker`, no nvm `pnpm`.
+  After switching node versions or changing `PATH`, re-run the installer.
+- **The job clears port 5173 before starting**, but only for a Vite whose command
+  line names this checkout. `pnpm` does not forward the signal launchd sends on
+  bootout to Vite, so a stopped job can leave an orphan holding the port; Vite's
+  answer to that is not an error but `Port 5173 is in use, trying another one...`,
+  which serves on 5174 and leaves the browser talking to a stale server. A
+  listener that is *not* this checkout's is never killed — you get a warning and
+  Vite's own port fallback.
 
 ## Testing
 
@@ -277,6 +578,22 @@ The e2e suite covers the rich kinds end to end: poll vote/move/withdraw with
 live `PollUpdated` broadcasts and close guards, and voice/sticker send-ack plus
 auth-gated file downloads (`apps/server/e2e/rich_test.go`).
 
+The integration suite also carries the checks that cannot be made against a
+fake, because the thing being tested *is* the real dependency:
+
+- **SSE** (`sse_probe_test.go`) writes through `internal/storage` and reads the
+  metadata back with an independent client, asserting the store recorded
+  `AES256` for `s3` and nothing for the default. The unit tests can only assert
+  on the headers the SDK assembles, which proves nothing about the far end — and
+  this suite is what caught rustfs refusing every encrypted write without
+  `RUSTFS_SSE_S3_MASTER_KEY`. Multipart is covered too, in two parts, because a
+  one-part upload cannot distinguish the two ways of declaring SSE.
+- **Throttles** (`throttle_test.go`) cover per-user scoping, `Retry-After`,
+  idempotent retry, the `bloom_throttled_total` accounting, and that both
+  limiters **fail open** when Redis is unreachable. That last one is a
+  deliberate trade rather than an oversight, so it is pinned by a test: a
+  limiter outage must degrade the ceiling, not refuse to send.
+
 ## CI/CD
 
 Two workflows, no secrets required for either (release creation uses the
@@ -292,7 +609,7 @@ repository's own `GITHUB_TOKEN`).
 | `server-integration` | ubuntu       | `-tags integration` and `-tags e2e` against compose, `-race`        |
 
 `server-integration` is the only slow job: it starts `postgres`, `redis` and
-`objectstore` from the repo's own `docker-compose.yml` and is skipped on pull
+`objectstore` from `infra/docker-compose.yml` and is skipped on pull
 requests, where a superseded commit has no use for those minutes. It runs on
 `main`, on tags, and on demand via *Actions → CI → Run workflow*. Its
 infrastructure comes up with `docker compose up -d --wait` and comes down with
@@ -393,8 +710,70 @@ PUT   /v1/folders/order               {folder_ids}                   → reorder
 DELETE /v1/folders/{id}               → 204
 POST  /v1/files                      multipart (file + kind: file|photo|audio|video)
 GET   /v1/files/{id}                 authed download stream (owner/participant)
+PATCH /v1/files/{id}/thumbnail       links a thumbnail (GIF poster, video still) to a file
+POST  /v1/files/upload              {name, kind, content_type, size} → chunked: upload_id
+PUT   /v1/files/upload/{id}/parts/{n}     one part; 5 MiB+ except the last
+POST  /v1/files/upload/{id}/complete      {parts:[{part_number, etag}]} → file
+DELETE /v1/files/upload/{id}         abort; discards parts already stored
+GET   /v1/search/messages?q=…&kind=…&before_ts=&before_id=&limit=
+                                    global message search. kind is optional and
+                                    defaults to no filter; when given it is one of
+                                    text|media|file|voice|video|sticker|gif|
+                                    location|contact|poll, and anything else is 400
+GET   /v1/chats/{id}/search?q=…       the same, scoped to one chat
+GET   /v1/admin/audit?action=&actor=&target_kind=&target_id=&since=&limit=
+                                    paginated audit log; requires BLOOM_AUDIT_ADMINS
+POST  /v1/bots                       {username?, display_name?}       → 201, token returned once
+GET   /v1/bots                       → bots you own
+GET   /v1/bots/{id}                  bot detail (owner)
+DELETE /v1/bots/{id}                 → 204; also deletes the bot's user row
+POST  /v1/bots/{id}/token            → rotate; the new token is returned once
+PUT   /v1/bots/{id}/webhook          {url}                           → sets, or clears when ""
+POST  /v1/chats/{id}/bots            {bot_user_id}                   → needs can_manage_members
+DELETE /v1/chats/{id}/bots/{botId}
+POST  /v1/chats/{id}/messages/{messageId}/callback
+                                    {callback_data} → the button tap; a member's POST, not a frame
 GET   /healthz  /readyz  /metrics
 ```
+
+**Bot token routes** — a bearer token that is not a session, so they are a
+separate group and `requireAuth` would reject one as a malformed session. The
+token is the bot's own credential; `/me` is spelled as an `:me` route param
+rather than a literal path segment so the owner check still runs.
+
+```
+GET   /v1/bots/{id:me}               whoami, for a bot holding nothing but its token
+                                    (every /messages and /updates route below also
+                                    accepts {id:me})
+POST  /v1/bots/{id}/messages         bot token; {conversation_id, client_message_id,
+                                    content} → sends as the bot. The bot must
+                                    persist its own client_message_id: the key is
+                                    (sender_id, client_message_id), so at-least-once
+                                    webhook delivery without a stable key duplicates
+                                    the message.
+PATCH /v1/bots/{id}/messages/{messageId}
+                                    {conversation_id, content} → rewrites a
+                                    message the bot itself sent. Own-message only
+                                    and deliberately so: the session-authenticated
+                                    edit path uses CanEdit, which is CanDelete, so
+                                    sharing it would hand any bot holding
+                                    can_delete_others the ability to rewrite other
+                                    people's messages. This is what lets an inline
+                                    keyboard answer a tap in place instead of
+                                    appending a reply. No client_message_id —
+                                    an edit is idempotent because it names one
+                                    message and sets its content. Fans out as
+                                    message_updated.
+GET   /v1/bots/{id}/updates?timeout= long-poll, Redis-backed; bot token
+POST  /v1/bots/{id}/webhook/{secret} public, gated on the path secret; drains the body
+```
+
+A bot is a `users` row with an `is_bot` marker, not a separate identity, so
+every existing `sender_id` path, permission and push fan-out works unchanged.
+Tokens are stored as a sha256 lookup key plus an argon2id verifier, the same
+scheme as `auth_sessions`; the plaintext is returned once and never stored.
+Full shape, the five constraints and the open webhook-ingress question are in
+**`BOTS_README.md`**.
 
 **WebSocket**: connect to `ws://localhost:8080/v1/ws?token=<accessToken>`.
 Frames are binary `bloom.v1.ClientEnvelope` / `ServerEnvelope` protobuf
@@ -412,7 +791,49 @@ duration), `sticker` (image file + emoji), `location` (coords + label),
 Polls are counted server-side in a `poll_votes` table; `pollUpdated`
 broadcasts always carry correct per-observer `mine` in `poll` payloads.
 
+`gif` (arm 9) is a `File` with no poster
+field — the still frame rides on `File.thumbnail_file_id` via the same
+`LinkThumbnail` call video posters use, because `files.Resolve` refuses to
+resolve a thumbnail as message media. `inlineKeyboard` (arm 10) carries its own
+`TextContent` *plus* `repeated KeyboardRow`, so a bot reply renders as its words
+with a grid underneath rather than replacing the text; it is stored as kind
+`text`, so it needs no `MessageKind` and breaks no existing client. Both are
+validated server-side (10 rows, 4 buttons per row, 64-char labels and callback
+data) so a modified client cannot bypass the limits, and migration `0021` teaches
+the `file_accessible` function both JSON shapes.
+
+`GET /v1/gifs?q=<term>` searches the configured provider (Tenor or Giphy) and
+normalizes both into `{id, preview_url, media_url, width, height}`. The API key
+never leaves the server. Two properties are load-bearing:
+
+- **Unconfigured is 404, and "no matches" is 200 with an empty array.** The
+  picker decides whether to show its GIF tab from that status, so collapsing the
+  two would either hide a working tab or show one that cannot search. Only a 404
+  hides the tab — a provider outage surfaces as an error, because hiding the tab
+  for the rest of the session would misreport a temporary failure as a missing
+  configuration.
+- **Every provider URL is vetted before it is returned** (HTTPS only, no
+  credentials, and the resolved address re-checked against private ranges).
+  Provider responses are third-party input; `internal/safehttp` is the shared
+  guard, also used by bot webhooks.
+
+The client then fetches the chosen `media_url` into a blob and uploads it through
+the ordinary attachment path. That is not incidental: the renderer CSP is
+`img-src 'self' blob: data:`, so a provider URL cannot be hot-linked into an
+`<img>` at all. The bytes are uploaded untouched — `preparePhoto` skips
+recompression for anything outside JPEG/PNG/WebP, because a recompressed "GIF"
+uploads cleanly and then plays as a still frame.
+
 ## Docs
 
-- `docs/PLANV2.md` — architecture and phase plans (supersedes `PLAN.md`).
-- `docs/OTP.md` — the OTP flow, in depth.
+`BOTS_README.md` — the bot platform: shape, the five constraints, auth, and
+the inline-keyboard content type. It is tracked in git, so it is the one
+document to keep in step with the code.
+
+This used to defer to a `docs/` directory as well, but it is gitignored:
+those were scratch notes, absent from a fresh clone, and free to drift from the
+code without anyone noticing. Anything worth knowing at runtime belongs in this
+README, so it does. The OTP flow is currently the real gap — the two endpoints
+are listed under [API & realtime wire](#api-realtime-wire) and the dev-log
+shortcut is under [Testing](#testing), but the step-by-step flow and its failure
+modes are not written down anywhere tracked.

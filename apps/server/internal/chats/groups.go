@@ -25,6 +25,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
+
+	"bloom/server/internal/audit"
 	"bloom/server/internal/perms"
 	"bloom/server/internal/store"
 )
@@ -163,6 +166,17 @@ func (s *Service) CreateGroup(ctx context.Context, uid string, req CreateGroupRe
 	if err != nil {
 		return nil, err
 	}
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      uid,
+		Action:     audit.ActionChatCreate,
+		TargetKind: audit.TargetChat,
+		TargetID:   chat.ID,
+		Detail: map[string]any{
+			"kind":         kind,
+			"title":        title,
+			"member_count": len(members) + 1, // members plus the owner
+		},
+	})
 	return s.dtoByID(ctx, uid, chat.ID)
 }
 
@@ -227,6 +241,22 @@ func (s *Service) Info(ctx context.Context, uid, chatID string, limit, offset in
 	return out, nil
 }
 
+// requireUUIDs rejects a malformed id before it reaches a uuid cast in a query.
+//
+// Every id below is interpolated into a `$1::uuid` parameter, and Postgres
+// answers a non-uuid with a syntax error (SQLSTATE 22P02) that no error mapping
+// in the stack recognizes. Left alone that surfaces as a 500, so a client that
+// sent a bad id is told the server is broken. A well-formed id that names nobody
+// is a different case and stays a 404: this only catches what was never an id.
+func requireUUIDs(field string, ids ...string) error {
+	for _, id := range ids {
+		if _, err := uuid.Parse(id); err != nil {
+			return fmt.Errorf("%w: %s must be a uuid", ErrInvalid, field)
+		}
+	}
+	return nil
+}
+
 // AddMembers adds users as plain members. Requires CanManageMembers.
 //
 // The batch is all-or-nothing: if any id is not a real user the transaction
@@ -242,12 +272,37 @@ func (s *Service) AddMembers(ctx context.Context, uid, chatID string, ids []stri
 	if len(ids) > MaxGroupMemberBatch {
 		return 0, fmt.Errorf("%w: at most %d members per request", ErrInvalid, MaxGroupMemberBatch)
 	}
+	if err := requireUUIDs("user_ids", ids...); err != nil {
+		return 0, err
+	}
 	for _, id := range ids {
 		if id == uid {
 			ids = remove(ids, id)
 		}
 	}
-	return s.db.AddMembers(ctx, chatID, ids)
+	n, err := s.db.AddMembers(ctx, chatID, ids)
+	if errors.Is(err, store.ErrNotFound) {
+		// Translated rather than passed up: the store sentinel is a different
+		// error from this package's, and the handler maps only ours. Left as-is a
+		// perfectly ordinary "that user does not exist" matched nothing and came
+		// back as a 500.
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return n, err
+	}
+	// The full list of who was let in goes in the detail, not just the count: the
+	// question this row answers is "who else is in this group", and a count
+	// cannot answer it. It is bounded by MaxGroupMemberBatch, so the jsonb stays
+	// a few tens of kilobytes on the largest possible request.
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      uid,
+		Action:     audit.ActionMembersAdd,
+		TargetKind: audit.TargetChat,
+		TargetID:   chatID,
+		Detail:     map[string]any{"user_ids": ids, "count": n},
+	})
+	return n, nil
 }
 
 // RemoveMember removes one member. Requires CanManageMembers and a target
@@ -258,6 +313,9 @@ func (s *Service) AddMembers(ctx context.Context, uid, chatID string, ids []stri
 func (s *Service) RemoveMember(ctx context.Context, uid, chatID, targetID string) error {
 	_, actorRole, err := s.authorize(ctx, uid, chatID, perms.CanManageMembers)
 	if err != nil {
+		return err
+	}
+	if err := requireUUIDs("userId", targetID); err != nil {
 		return err
 	}
 	return s.withTarget(ctx, chatID, targetID, actorRole, func(targetRole perms.Role) error {
@@ -271,6 +329,13 @@ func (s *Service) RemoveMember(ctx context.Context, uid, chatID, targetID string
 		// sweep: until its snapshot is corrected it would keep receiving the
 		// group's traffic.
 		s.revoke(targetID, chatID)
+		audit.Record(ctx, s.audit, audit.Entry{
+			Actor:      uid,
+			Action:     audit.ActionMembersRemove,
+			TargetKind: audit.TargetChat,
+			TargetID:   chatID,
+			Detail:     map[string]any{"user_id": targetID},
+		})
 		return nil
 	})
 }
@@ -287,6 +352,9 @@ func (s *Service) SetRole(ctx context.Context, uid, chatID, targetID, role strin
 	if err != nil {
 		return err
 	}
+	if err := requireUUIDs("userId", targetID); err != nil {
+		return err
+	}
 	_ = set
 	newRole, err := assignable(actorRole, perms.Role(role))
 	if err != nil {
@@ -296,7 +364,23 @@ func (s *Service) SetRole(ctx context.Context, uid, chatID, targetID, role strin
 		if targetRole == perms.RoleOwner {
 			return fmt.Errorf("%w: the owner cannot be demoted; transfer ownership instead", ErrForbidden)
 		}
-		return s.db.SetMemberRole(ctx, chatID, targetID, string(newRole))
+		if err := s.db.SetMemberRole(ctx, chatID, targetID, string(newRole)); err != nil {
+			return err
+		}
+		audit.Record(ctx, s.audit, audit.Entry{
+			Actor:      uid,
+			Action:     audit.ActionMemberRole,
+			TargetKind: audit.TargetChat,
+			TargetID:   chatID,
+			// The old rank is the interesting half: an escalation from member to
+			// admin is the event worth finding later.
+			Detail: map[string]any{
+				"user_id":   targetID,
+				"role":      string(newRole),
+				"prev_role": string(targetRole),
+			},
+		})
+		return nil
 	})
 }
 
@@ -310,6 +394,9 @@ func (s *Service) SetRole(ctx context.Context, uid, chatID, targetID, role strin
 func (s *Service) SetMemberPerms(ctx context.Context, uid, chatID, targetID string, grant, revoke []string) error {
 	actorSet, actorRole, err := s.authorize(ctx, uid, chatID, perms.CanManageAdmins)
 	if err != nil {
+		return err
+	}
+	if err := requireUUIDs("userId", targetID); err != nil {
 		return err
 	}
 	grants, err := perms.ParseKeys(grant)
@@ -341,7 +428,25 @@ func (s *Service) SetMemberPerms(ctx context.Context, uid, chatID, targetID stri
 		return fmt.Errorf("%w: %q is both granted and revoked", ErrInvalid, dup)
 	}
 	return s.withTarget(ctx, chatID, targetID, actorRole, func(perms.Role) error {
-		return s.db.SetMemberPerms(ctx, chatID, targetID, grant, revoke)
+		if err := s.db.SetMemberPerms(ctx, chatID, targetID, grant, revoke); err != nil {
+			return err
+		}
+		// This is the authority grant/revoke vector, and the row carries the
+		// member's resulting overrides verbatim: a reviewer's question is "what
+		// can this person actually do now", which the role alone would not answer
+		// and the previous state is not recoverable from the row after the fact.
+		audit.Record(ctx, s.audit, audit.Entry{
+			Actor:      uid,
+			Action:     audit.ActionMemberPerms,
+			TargetKind: audit.TargetChat,
+			TargetID:   chatID,
+			Detail: map[string]any{
+				"user_id": targetID,
+				"grant":   grants,
+				"revoke":  revokes,
+			},
+		})
+		return nil
 	})
 }
 
@@ -405,6 +510,9 @@ func (s *Service) TransferOwnership(ctx context.Context, uid, chatID, newOwnerID
 	if err != nil {
 		return err
 	}
+	if err := requireUUIDs("userId", newOwnerID); err != nil {
+		return err
+	}
 	if role != perms.RoleOwner {
 		return fmt.Errorf("%w: only the owner can transfer ownership", ErrForbidden)
 	}
@@ -421,7 +529,17 @@ func (s *Service) TransferOwnership(ctx context.Context, uid, chatID, newOwnerID
 	if targetRole == string(perms.RoleOwner) {
 		return fmt.Errorf("%w: user is already the owner", ErrInvalid)
 	}
-	return s.db.TransferOwnership(ctx, chatID, uid, newOwnerID)
+	if err := s.db.TransferOwnership(ctx, chatID, uid, newOwnerID); err != nil {
+		return err
+	}
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      uid,
+		Action:     audit.ActionOwnershipTransfer,
+		TargetKind: audit.TargetChat,
+		TargetID:   chatID,
+		Detail:     map[string]any{"previous_owner_id": uid, "new_owner_id": newOwnerID},
+	})
+	return nil
 }
 
 // withTarget resolves the target's current rank and runs fn under the

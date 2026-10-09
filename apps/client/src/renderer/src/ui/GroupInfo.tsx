@@ -11,6 +11,8 @@ import {
   type MemberItem,
 } from "../stores"
 import { Avatar } from "./Avatar"
+import { Button, Dialog, IconButton, Segmented, Sheet, Switch, TextField } from "./primitives"
+import { useMediaQuery, WIDE_QUERY } from "../hooks"
 import * as I from "./icons"
 
 /**
@@ -30,7 +32,14 @@ type Tab = "members" | "invites" | "requests"
 /** Slow-mode choices are fixed steps rather than a free-form field. */
 const SLOW_MODES = [0, 10, 30, 60, 300, 900, 3600]
 
-export function GroupInfoDialog({ onClose }: { onClose: () => void }) {
+/**
+ * The admin panel, whichever container `Shell` picks for the current breakpoint.
+ *
+ * Named for the panel rather than for the dialog because it is no longer only a
+ * dialog: on desktop it is docked beside the conversation and the conversation
+ * stays usable behind it.
+ */
+export function GroupInfoPanel({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
   const { info, loading, error, saving } = useStore(chatInfoStore)
   const canReview = info?.myPermissions.includes("can_review_join_requests") ?? false
@@ -40,7 +49,7 @@ export function GroupInfoDialog({ onClose }: { onClose: () => void }) {
   if (!info) {
     return (
       <Shell onClose={onClose} title={t("group.loading")}>
-        <p className="text-sm text-muted">{error ?? t("group.loading")}</p>
+        <p className="text-body text-muted">{error ?? t("group.loading")}</p>
       </Shell>
     )
   }
@@ -55,23 +64,16 @@ export function GroupInfoDialog({ onClose }: { onClose: () => void }) {
         <Summary />
 
         {error && (
-          <p className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{error}</p>
+          <p className="rounded-lg bg-danger-soft px-3 py-2 text-body text-danger">{error}</p>
         )}
 
         {tabs.length > 1 && (
-          <div className="flex gap-1 rounded-xl bg-elevated p-1">
-            {tabs.map((x) => (
-              <button
-                key={x.id}
-                onClick={() => setTab(x.id)}
-                className={`flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
-                  tab === x.id ? "bg-panel text-text shadow-sm" : "text-muted hover:text-text"
-                }`}
-              >
-                {x.label}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            label={t("group.membersTab")}
+            value={tab}
+            onChange={setTab}
+            options={tabs.map((x) => ({ value: x.id, label: x.label }))}
+          />
         )}
 
         {tab === "members" && <MembersTab />}
@@ -80,12 +82,27 @@ export function GroupInfoDialog({ onClose }: { onClose: () => void }) {
 
         <Settings saving={saving} />
         <Leave />
-        {loading && <p className="text-xs text-muted">{t("common.loading")}</p>}
+        {loading && <p className="text-meta text-muted">{t("common.loading")}</p>}
       </div>
     </Shell>
   )
 }
 
+/**
+ * The admin panel's shell.
+ *
+ * This was already a reusable wrapper, so it maps one-to-one onto the primitive
+ * and the panel's own body needed no changes. It previously had no focus trap,
+ * no Escape handler and no focus restore, so Tab walked out into the chat behind
+ * and closing left focus on the body.
+ *
+ * It now picks its own container from the same breakpoint the shell reserves room
+ * with: docked beside the conversation on desktop, a modal on a phone. Deciding
+ * here rather than taking a prop is what keeps the container consistent with the
+ * layout that mounted it — the caller cannot ask for a modal in the desktop row
+ * and get one, which is exactly the failure mode that would put the panel
+ * awkwardly inside the conversation column.
+ */
 function Shell({
   onClose,
   title,
@@ -95,32 +112,21 @@ function Shell({
   title: string
   children: React.ReactNode
 }) {
-  const { t } = useTranslation()
+  const wide = useMediaQuery(WIDE_QUERY)
+
+  if (wide) {
+    return (
+      <Sheet onClose={onClose} label={title}>
+        <Sheet.Header title={title} onClose={onClose} />
+        <Sheet.Body>{children}</Sheet.Body>
+      </Sheet>
+    )
+  }
   return (
-    <div
-      className="absolute inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
-      <div
-        className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-border bg-panel shadow-2xl"
-        role="dialog"
-        aria-label={title}
-      >
-        <div className="flex items-center justify-between border-b border-border px-5 py-4">
-          <h2 className="truncate text-lg font-semibold text-text">{title}</h2>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
-            aria-label={t("common.close")}
-          >
-            <I.CloseIcon />
-          </button>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
-      </div>
-    </div>
+    <Dialog onClose={onClose} label={title}>
+      <Dialog.Header title={title} onClose={onClose} />
+      <Dialog.Body>{children}</Dialog.Body>
+    </Dialog>
   )
 }
 
@@ -134,12 +140,12 @@ function Summary() {
       <Avatar name={name} size="lg" />
       <div className="min-w-0">
         <div className="truncate font-semibold text-text">{name}</div>
-        <div className="text-xs text-muted">
+        <div className="text-meta text-muted">
           {t("group.memberCount", { count: info.memberCount })}
           {info.kind === "channel" && ` · ${t("group.channel")}`}
         </div>
         {info.description && (
-          <p className="mt-1 line-clamp-2 text-xs text-muted">{info.description}</p>
+          <p className="mt-1 line-clamp-2 text-meta text-muted">{info.description}</p>
         )}
       </div>
     </div>
@@ -158,12 +164,9 @@ function MembersTab() {
       ))}
 
       {info?.hasMoreMembers && (
-        <button
-          onClick={() => void chatInfo.loadMoreMembers()}
-          className="rounded-lg border border-border px-3 py-2 text-sm text-muted transition hover:border-accent hover:text-text"
-        >
+        <Button variant="secondary" size="sm" onClick={() => void chatInfo.loadMoreMembers()}>
           {t("group.loadMore")}
-        </button>
+        </Button>
       )}
 
       {info?.myPermissions.includes("can_manage_members") &&
@@ -172,7 +175,7 @@ function MembersTab() {
         ) : (
           <button
             onClick={() => setAdding(true)}
-            className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-border px-3 py-2.5 text-sm font-medium text-muted transition hover:border-accent hover:text-text"
+            className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-border px-3 py-2.5 text-body font-medium text-muted transition hover:border-accent active:border-accent hover:text-text active:text-text"
           >
             <I.PlusIcon className="h-4 w-4" /> {t("group.addMembers")}
           </button>
@@ -203,21 +206,20 @@ function MemberRow({ member }: { member: MemberItem }) {
       <div className="flex items-center gap-3 p-3">
         <Avatar name={name} size="sm" />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium text-text">{name}</div>
-          <div className="truncate text-xs text-muted">
+          <div className="truncate text-body font-medium text-text">{name}</div>
+          <div className="truncate text-meta text-muted">
             {t(`group.role.${member.role}`)}
             {member.username && ` · @${member.username}`}
           </div>
         </div>
         {actionable && (
-          <button
+          <IconButton
             onClick={() => setOpen((v) => !v)}
             disabled={saving}
-            className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text disabled:opacity-40"
-            aria-label={t("group.manageMember", { name })}
+            label={t("group.manageMember", { name })}
           >
             <I.DotsIcon />
-          </button>
+          </IconButton>
         )}
       </div>
 
@@ -229,21 +231,23 @@ function MemberRow({ member }: { member: MemberItem }) {
           <PermissionEditor member={member} />
           <div className="flex flex-wrap gap-2">
             {canPromote && (
-              <button
+              <Button
+                size="sm"
+                variant="secondary"
                 onClick={() => void chatInfo.transfer(member.userId)}
                 disabled={saving}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs text-text transition hover:border-accent disabled:opacity-40"
               >
                 {t("group.makeOwner")}
-              </button>
+              </Button>
             )}
-            <button
+            <Button
+              size="sm"
+              variant="danger"
               onClick={() => void chatInfo.removeMember(member.userId)}
               disabled={saving}
-              className="rounded-lg px-3 py-1.5 text-xs text-danger transition hover:bg-danger/10 disabled:opacity-40"
             >
               {t("group.removeMember")}
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -256,12 +260,12 @@ function RolePicker({ member }: { member: MemberItem }) {
   const { saving } = useStore(chatInfoStore)
   return (
     <label className="grid gap-1">
-      <span className="text-xs font-medium text-muted">{t("group.roleLabel")}</span>
+      <span className="text-meta font-medium text-muted">{t("group.roleLabel")}</span>
       <select
         value={member.role}
         disabled={saving}
         onChange={(e) => void chatInfo.setRole(member.userId, e.target.value)}
-        className="rounded-lg border border-border bg-elevated px-2 py-1.5 text-sm text-text"
+        className="rounded-control border border-border-strong bg-elevated px-2 py-1.5 text-body text-text"
       >
         <option value="member">{t("group.role.member")}</option>
         <option value="admin">{t("group.role.admin")}</option>
@@ -284,14 +288,14 @@ function PermissionEditor({ member }: { member: MemberItem }) {
 
   return (
     <div className="grid gap-1.5">
-      <span className="text-xs font-medium text-muted">{t("group.permissions")}</span>
+      <span className="text-meta font-medium text-muted">{t("group.permissions")}</span>
       <div className="grid gap-1">
         {permissions.map((p) => {
           const on = member.permissions.includes(p)
           return (
             <label
               key={p}
-              className="flex cursor-pointer items-center gap-2 text-xs text-text"
+              className="flex cursor-pointer items-center gap-2 text-meta text-text"
             >
               <input
                 type="checkbox"
@@ -343,16 +347,16 @@ function AddMembersForm({ onDone }: { onDone: () => void }) {
 
   return (
     <div className="grid gap-2 rounded-xl border border-border p-3">
-      <span className="text-xs font-medium text-muted">{t("group.addMembers")}</span>
-      {loading && <p className="text-xs text-muted">{t("common.loading")}</p>}
+      <span className="text-meta font-medium text-muted">{t("group.addMembers")}</span>
+      {loading && <p className="text-meta text-muted">{t("common.loading")}</p>}
       {!loading && candidates.length === 0 && (
-        <p className="text-xs text-muted">{t("group.noContacts")}</p>
+        <p className="text-meta text-muted">{t("group.noContacts")}</p>
       )}
       <div className="grid max-h-40 gap-1 overflow-y-auto">
         {candidates.map((c) => {
           const on = picked.includes(c.id)
           return (
-            <label key={c.id} className="flex cursor-pointer items-center gap-2 text-sm text-text">
+            <label key={c.id} className="flex cursor-pointer items-center gap-2 text-body text-text">
               <input
                 type="checkbox"
                 checked={on}
@@ -366,21 +370,20 @@ function AddMembersForm({ onDone }: { onDone: () => void }) {
         })}
       </div>
       <div className="flex gap-2">
-        <button
+        <Button
+          size="sm"
+          variant="primary"
+          className="flex-1"
           onClick={async () => {
             if (await chatInfo.addMembers(picked)) onDone()
           }}
           disabled={saving || picked.length === 0}
-          className="flex-1 rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-white transition disabled:opacity-40"
         >
           {t("group.add")}
-        </button>
-        <button
-          onClick={onDone}
-          className="rounded-lg px-3 py-1.5 text-sm text-muted transition hover:text-text"
-        >
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onDone}>
           {t("chats.cancel")}
-        </button>
+        </Button>
       </div>
     </div>
   )
@@ -396,30 +399,16 @@ function Settings({ saving }: { saving: boolean }) {
 
   return (
     <div className="grid gap-3 rounded-xl border border-border p-3">
-      <span className="text-xs font-medium text-muted">{t("group.settings")}</span>
+      <span className="text-meta font-medium text-muted">{t("group.settings")}</span>
+      <TextField label={t("group.titleLabel")} value={title} onChange={setTitle} />
+      <TextField label={t("group.descriptionLabel")} value={description} onChange={setDescription} />
       <label className="grid gap-1">
-        <span className="text-xs text-muted">{t("group.titleLabel")}</span>
-        <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          className="rounded-lg border border-border bg-elevated px-2 py-1.5 text-sm text-text"
-        />
-      </label>
-      <label className="grid gap-1">
-        <span className="text-xs text-muted">{t("group.descriptionLabel")}</span>
-        <input
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          className="rounded-lg border border-border bg-elevated px-2 py-1.5 text-sm text-text"
-        />
-      </label>
-      <label className="grid gap-1">
-        <span className="text-xs text-muted">{t("group.slowMode")}</span>
+        <span className="text-meta text-muted">{t("group.slowMode")}</span>
         <select
           value={info.slowModeSeconds}
           disabled={saving}
           onChange={(e) => void chatInfo.updateMeta({ slow_mode_seconds: Number(e.target.value) })}
-          className="rounded-lg border border-border bg-elevated px-2 py-1.5 text-sm text-text"
+          className="rounded-control border border-border-strong bg-elevated px-2 py-1.5 text-body text-text"
         >
           {SLOW_MODES.map((s) => (
             <option key={s} value={s}>
@@ -428,13 +417,14 @@ function Settings({ saving }: { saving: boolean }) {
           ))}
         </select>
       </label>
-      <button
+      <Button
+        size="sm"
+        variant="primary"
         onClick={() => void chatInfo.updateMeta({ title, description })}
         disabled={saving}
-        className="rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-white transition disabled:opacity-40"
       >
         {t("group.save")}
-      </button>
+      </Button>
       <DiscussionsToggle saving={saving} />
     </div>
   )
@@ -456,23 +446,13 @@ function DiscussionsToggle({ saving }: { saving: boolean }) {
 
   return (
     <label className="mt-1 flex items-center justify-between gap-3 border-t border-border pt-3">
-      <span className="text-xs text-muted">{t("group.discussions")}</span>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={info.discussionsEnabled}
+      <span className="text-meta text-muted">{t("group.discussions")}</span>
+      <Switch
+        checked={info.discussionsEnabled}
+        onChecked={() => void chatInfo.setDiscussions(!info.discussionsEnabled)}
         disabled={saving}
-        onClick={() => void chatInfo.setDiscussions(!info.discussionsEnabled)}
-        className={`relative h-6 w-11 shrink-0 rounded-full transition disabled:opacity-50 ${
-          info.discussionsEnabled ? "bg-accent" : "bg-elevated"
-        }`}
-      >
-        <span
-          className={`absolute top-0.5 h-5 w-5 rounded-full bg-text shadow transition ${
-            info.discussionsEnabled ? "left-[22px]" : "left-0.5"
-          }`}
-        />
-      </button>
+        ariaLabel={t("group.discussions")}
+      />
     </label>
   )
 }
@@ -487,29 +467,25 @@ function Leave() {
     <div className="grid gap-2">
       {confirming ? (
         <>
-          <p className="text-sm text-muted">{t("group.leaveConfirm")}</p>
+          <p className="text-body text-muted">{t("group.leaveConfirm")}</p>
           <div className="flex gap-2">
-            <button
-              onClick={() => void chatInfo.leave()}
-              className="flex-1 rounded-lg bg-danger px-3 py-1.5 text-sm font-medium text-white"
-            >
+            <Button size="sm" variant="dangerSolid" className="flex-1" onClick={() => void chatInfo.leave()}>
               {t("group.leave")}
-            </button>
-            <button
-              onClick={() => setConfirming(false)}
-              className="rounded-lg px-3 py-1.5 text-sm text-muted transition hover:text-text"
-            >
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
               {t("chats.cancel")}
-            </button>
+            </Button>
           </div>
         </>
       ) : (
-        <button
+        <Button
+          size="sm"
+          variant="danger"
+          className="border border-border"
           onClick={() => setConfirming(true)}
-          className="rounded-lg border border-border px-3 py-2 text-sm text-danger transition hover:bg-danger/10"
         >
           {t("group.leave")}
-        </button>
+        </Button>
       )}
     </div>
   )
@@ -527,16 +503,13 @@ function InvitesTab() {
       {freshToken && <FreshToken token={freshToken} />}
 
       <div className="grid gap-2 rounded-xl border border-border p-3">
-        <label className="grid gap-1">
-          <span className="text-xs font-medium text-muted">{t("group.newLink")}</span>
-          <input
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            placeholder={t("group.linkLabel")}
-            className="rounded-lg border border-border bg-elevated px-2 py-1.5 text-sm text-text"
-          />
-        </label>
-        <label className="flex cursor-pointer items-center gap-2 text-sm text-text">
+        <TextField
+          label={t("group.newLink")}
+          value={label}
+          onChange={setLabel}
+          placeholder={t("group.linkLabel")}
+        />
+        <label className="flex cursor-pointer items-center gap-2 text-body text-text">
           <input
             type="checkbox"
             checked={approval}
@@ -544,17 +517,16 @@ function InvitesTab() {
           />
           {t("group.requireApproval")}
         </label>
-        <label className="grid gap-1">
-          <span className="text-xs text-muted">{t("group.maxUses")}</span>
-          <input
-            value={maxUses}
-            onChange={(e) => setMaxUses(e.target.value.replace(/\D/g, ""))}
-            inputMode="numeric"
-            placeholder={t("group.unlimited")}
-            className="rounded-lg border border-border bg-elevated px-2 py-1.5 text-sm text-text"
-          />
-        </label>
-        <button
+        <TextField
+          label={t("group.maxUses")}
+          value={maxUses}
+          onChange={(v) => setMaxUses(v.replace(/\D/g, ""))}
+          inputMode="numeric"
+          placeholder={t("group.unlimited")}
+        />
+        <Button
+          size="sm"
+          variant="primary"
           onClick={() =>
             void chatInfo.createLink({
               label: label.trim(),
@@ -563,15 +535,14 @@ function InvitesTab() {
             })
           }
           disabled={saving}
-          className="rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-white transition disabled:opacity-40"
         >
           {t("group.createLink")}
-        </button>
+        </Button>
       </div>
 
-      {linksLoading && <p className="text-xs text-muted">{t("common.loading")}</p>}
+      {linksLoading && <p className="text-meta text-muted">{t("common.loading")}</p>}
       {links.length === 0 && !linksLoading && (
-        <p className="text-sm text-muted">{t("group.noLinks")}</p>
+        <p className="text-body text-muted">{t("group.noLinks")}</p>
       )}
       {links.map((l) => (
         <InviteRow key={l.id} link={l} />
@@ -585,22 +556,21 @@ function FreshToken({ token }: { token: string }) {
   const url = `bloom://join/${token}`
   return (
     <div className="grid gap-2 rounded-xl border border-accent p-3">
-      <span className="text-xs font-medium text-text">{t("group.linkCreated")}</span>
-      <p className="text-xs text-muted">{t("group.linkOnceOnly")}</p>
-      <code className="break-all rounded-lg bg-elevated p-2 text-xs text-text">{url}</code>
+      <span className="text-meta font-medium text-text">{t("group.linkCreated")}</span>
+      <p className="text-meta text-muted">{t("group.linkOnceOnly")}</p>
+      <code className="break-all rounded-lg bg-elevated p-2 text-meta text-text">{url}</code>
       <div className="flex gap-2">
-        <button
+        <Button
+          size="sm"
+          variant="secondary"
+          className="flex-1"
           onClick={() => void navigator.clipboard?.writeText(url)}
-          className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-border px-3 py-1.5 text-xs text-text transition hover:border-accent"
         >
           <I.CopyIcon className="h-3.5 w-3.5" /> {t("group.copyLink")}
-        </button>
-        <button
-          onClick={() => chatInfo.clearFreshToken()}
-          className="rounded-lg px-3 py-1.5 text-xs text-muted transition hover:text-text"
-        >
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => chatInfo.clearFreshToken()}>
           {t("group.dismiss")}
-        </button>
+        </Button>
       </div>
     </div>
   )
@@ -613,8 +583,8 @@ function InviteRow({ link }: { link: InviteItem }) {
   return (
     <div className="flex items-center gap-3 rounded-xl border border-border p-3">
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm text-text">{link.label || t("group.unnamedLink")}</div>
-        <div className="truncate text-xs text-muted">
+        <div className="truncate text-body text-text">{link.label || t("group.unnamedLink")}</div>
+        <div className="truncate text-meta text-muted">
           {link.requiresApproval ? t("group.approvalRequired") : t("group.openLink")}
           {" · "}
           {link.maxUses === undefined
@@ -622,18 +592,14 @@ function InviteRow({ link }: { link: InviteItem }) {
             : t("group.usesOf", { used: link.useCount, max: link.maxUses })}
         </div>
         {(expired || spent) && (
-          <div className="text-xs text-danger">
+          <div className="text-meta text-danger">
             {expired ? t("group.expired") : t("group.exhausted")}
           </div>
         )}
       </div>
-      <button
-        onClick={() => void chatInfo.revokeLink(link.id)}
-        className="rounded-lg p-1.5 text-danger transition hover:bg-danger/10"
-        aria-label={t("group.revoke")}
-      >
+      <IconButton onClick={() => void chatInfo.revokeLink(link.id)} label={t("group.revoke")} variant="danger">
         <I.TrashIcon />
-      </button>
+      </IconButton>
     </div>
   )
 }
@@ -644,9 +610,9 @@ function RequestsTab() {
   const [busy, setBusy] = useState<string>()
 
   if (requestsLoading && requests.length === 0) {
-    return <p className="text-sm text-muted">{t("common.loading")}</p>
+    return <p className="text-body text-muted">{t("common.loading")}</p>
   }
-  if (requests.length === 0) return <p className="text-sm text-muted">{t("group.noRequests")}</p>
+  if (requests.length === 0) return <p className="text-body text-muted">{t("group.noRequests")}</p>
 
   return (
     <div className="grid gap-2">
@@ -682,27 +648,30 @@ function RequestRow({
     <div className="flex items-center gap-3 rounded-xl border border-border p-3">
       <Avatar name={name} size="sm" />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium text-text">{name}</div>
-        <div className="truncate text-xs text-muted">
+        <div className="truncate text-body font-medium text-text">{name}</div>
+        <div className="truncate text-meta text-muted">
           {request.username && `@${request.username} · `}
           {request.note || t("group.noNote")}
         </div>
       </div>
       <div className="flex gap-1.5">
-        <button
+        <Button
+          size="sm"
+          variant="primary"
           onClick={() => void decide(true)}
           disabled={busy}
-          className="rounded-lg bg-accent px-2.5 py-1.5 text-xs font-medium text-white transition disabled:opacity-40"
         >
           {t("group.approve")}
-        </button>
-        <button
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="text-muted hover:text-danger active:text-danger"
           onClick={() => void decide(false)}
           disabled={busy}
-          className="rounded-lg px-2.5 py-1.5 text-xs text-muted transition hover:text-danger disabled:opacity-40"
         >
           {t("group.reject")}
-        </button>
+        </Button>
       </div>
     </div>
   )

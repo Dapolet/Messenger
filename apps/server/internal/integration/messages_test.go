@@ -4,6 +4,7 @@ package integration
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -289,5 +290,67 @@ func TestPeerWatermarksServiceRejectsNonMembers(t *testing.T) {
 	}
 	if delivered != 0 || read != 6 {
 		t.Fatalf("PeerWatermarks = (%d, %d), want (0, 6)", delivered, read)
+	}
+}
+
+// TestSendLocationEndToEnd walks a location all the way to a stored row.
+//
+// resolveContent had no Location case, so the send was refused as "empty
+// content" while marshalContent, kindFromRow and the LocationBubble all handled
+// the kind correctly. Every layer around the break was ready, which is why the
+// gap was invisible until the send path itself was read. This asserts the row
+// lands with kind "location" and the coordinates survive the round trip.
+func TestSendLocationEndToEnd(t *testing.T) {
+	env := infra(t)
+	a := env.newUser(t)
+	b := env.newUser(t)
+	chatID := env.newDirect(t, a, b)
+
+	sent, created, err := env.messages.Send(ctx, a.ID, &rpc.SendMessage{
+		ConversationId:  chatID,
+		ClientMessageId: uuid.NewString(),
+		Content: &rpc.MessageContent{
+			Type: &rpc.MessageContent_Location{
+				Location: &rpc.LocationContent{Latitude: 51.5074, Longitude: -0.1278, Name: "London"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Send location: %v", err)
+	}
+	if !created {
+		t.Fatalf("Send reported not created; idempotency should not apply to a fresh client_message_id")
+	}
+	if got := sent.GetKind(); got != rpc.MessageKind_MESSAGE_KIND_LOCATION {
+		t.Fatalf("wire kind = %v, want LOCATION", got)
+	}
+	loc := sent.GetContent().GetLocation()
+	if loc == nil {
+		t.Fatalf("message has no location content: %+v", sent.GetContent())
+	}
+	if loc.GetLatitude() != 51.5074 || loc.GetLongitude() != -0.1278 || loc.GetName() != "London" {
+		t.Fatalf("coordinates mangled in flight: %+v", loc)
+	}
+
+	// The peer must see the same row, and the stored kind is what the bubble
+	// dispatch keys off, so assert the column rather than only the projection.
+	rows, err := env.db.ListMessagesBefore(ctx, chatID, 999, 100)
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	var found bool
+	for _, r := range rows {
+		if r.ID == sent.GetId() {
+			found = true
+			if r.Kind != "location" {
+				t.Fatalf("stored kind = %q, want location", r.Kind)
+			}
+			if !strings.Contains(string(r.Content), "London") {
+				t.Fatalf("stored content lost the name: %s", r.Content)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no stored row for %s", sent.GetId())
 	}
 }

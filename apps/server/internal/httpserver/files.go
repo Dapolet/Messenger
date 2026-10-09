@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -56,12 +57,35 @@ func (h *Handlers) fileUpload(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, files.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid upload")
 		return
+	case isUploadThrottled(err):
+		writeUploadThrottled(w, err)
+		return
 	case err != nil:
 		slog.Warn("file upload failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "upload failed")
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"file": pbJSON(out)})
+}
+
+// isUploadThrottled reports whether err is the per-user upload-session refusal.
+func isUploadThrottled(err error) bool { return errors.Is(err, files.ErrUploadRateLimited) }
+
+// writeUploadThrottled answers a refused upload with 429 and a Retry-After.
+//
+// The duration rides in the typed error rather than being recomputed here,
+// because the limiter knows when the next slot actually frees and a handler
+// guessing would have the client retry into another refusal. The +1 second is
+// deliberate: Retry-After is an integer, and truncating a 0.4s wait to 0 would
+// invite an immediate retry that is certain to fail.
+func writeUploadThrottled(w http.ResponseWriter, err error) {
+	wait := time.Minute
+	var throttle *files.UploadThrottleError
+	if errors.As(err, &throttle) && throttle.RetryAfter > 0 {
+		wait = throttle.RetryAfter
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+	writeError(w, http.StatusTooManyRequests, "too many uploads")
 }
 
 func (h *Handlers) fileGet(w http.ResponseWriter, r *http.Request) {

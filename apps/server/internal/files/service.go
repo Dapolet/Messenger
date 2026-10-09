@@ -16,13 +16,17 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	_ "golang.org/x/image/webp"
 
+	"bloom/server/internal/observability"
+	"bloom/server/internal/ratelimit"
 	"bloom/server/internal/rpc"
 	"bloom/server/internal/storage"
 	"bloom/server/internal/store"
@@ -49,11 +53,95 @@ type Service struct {
 	objs     storage.Objects
 	maxBytes int64
 	sessions *sessionRegistry
+
+	// metrics is optional (nil is tolerated) so the package can be built in
+	// tests without the observability registry.
+	metrics *observability.Metrics
+
+	// uploadLimiter bounds how many upload sessions one user may open per
+	// window. It is optional and installed after construction, because the
+	// limiter needs the Redis client this package deliberately does not own.
+	//
+	// Why sessions are the thing to bound: the size caps already cap any one
+	// upload, so the unbounded cost is concurrency rather than volume. Each open
+	// session holds an S3 multipart upload, and each in-flight part is a 16 MiB
+	// buffered body. A client opening sessions in a loop therefore holds
+	// connections, memory and object-store parts at the same time, which is far
+	// cheaper for an attacker to do than sending oversized single requests that
+	// the existing limits already refuse.
+	uploadLimiter *ratelimit.Limiter
 }
 
-func New(db *store.DB, objs storage.Objects, maxBytes int64) *Service {
+// SetUploadLimiter installs the per-user upload-session throttle. A nil limiter
+// disables it, which is only appropriate for tests and for a process built
+// without Redis.
+func (s *Service) SetUploadLimiter(l *ratelimit.Limiter) { s.uploadLimiter = l }
+
+// ErrUploadRateLimited is returned when a user opens more upload sessions than
+// their budget allows.
+var ErrUploadRateLimited = errors.New("files: too many uploads")
+
+// UploadThrottleError reports that the upload budget is exhausted and carries
+// the wait until the next slot frees, so a client can tell the user to retry
+// rather than silently failing the attachment.
+type UploadThrottleError struct {
+	RetryAfter time.Duration
+}
+
+func (e *UploadThrottleError) Error() string {
+	return fmt.Sprintf("files: rate limited, retry in %s", e.RetryAfter.Round(time.Second))
+}
+
+// Is lets errors.Is(err, ErrUploadRateLimited) match.
+func (e *UploadThrottleError) Is(target error) bool { return target == ErrUploadRateLimited }
+
+// allowUploadSession charges one upload session against the owner's budget.
+//
+// It runs at the start of InitUpload, before the S3 multipart upload is created,
+// so a refused caller never leaves a dangling multipart upload behind.
+//
+// Its scope is object-store writes, not inbound bytes. The single-request path is
+// charged here too, but by then the handler has already read the multipart body
+// to a temp file, so the ceiling bounds storage consumption rather than the
+// server's request handling. Closing that gap means deciding on the header alone,
+// before the body exists, which is why the two paths are metered where the
+// object-store write actually begins.
+//
+// An error from Redis fails open, for the same reason the send throttle does:
+// a limiter outage must not become an inability to send attachments at all. The
+// failure is logged so a degraded Redis is visible.
+func (s *Service) allowUploadSession(ctx context.Context, ownerID string) error {
+	if s.uploadLimiter == nil {
+		return nil
+	}
+	ok, _, err := s.uploadLimiter.Allow(ctx, ownerID)
+	if err != nil {
+		slog.Warn("upload throttle unavailable, allowing", "err", err)
+		return nil
+	}
+	if ok {
+		return nil
+	}
+	// Counted here rather than in the handler, so both the single-request and
+	// chunked paths are included and neither handler can forget. Without this the
+	// upload ceiling was invisible in bloom_throttled_total, which made the
+	// counter read as "nothing is being throttled" while uploads were being
+	// refused.
+	if s.metrics != nil {
+		s.metrics.Throttled.WithLabelValues(s.uploadLimiter.Name()).Inc()
+	}
+	wait, err := s.uploadLimiter.RetryAfter(ctx, ownerID)
+	if err != nil {
+		slog.Warn("upload throttle could not compute retry-after", "err", err)
+		wait = time.Minute
+	}
+	return &UploadThrottleError{RetryAfter: wait}
+}
+
+func New(db *store.DB, metrics *observability.Metrics, objs storage.Objects, maxBytes int64) *Service {
 	return &Service{
 		db:       db,
+		metrics:  metrics,
 		objs:     objs,
 		maxBytes: maxBytes,
 		sessions: newSessionRegistry(func(ctx context.Context, sess *UploadSession) error {
@@ -90,6 +178,12 @@ func (s *Service) Upload(ctx context.Context, ownerID string, in UploadInput) (*
 	}
 	if in.Size <= 0 || in.Size > s.maxBytes {
 		return nil, ErrTooLarge
+	}
+	// The single-request path is metered too, not just the chunked one. A client
+	// that can avoid InitUpload must not thereby escape the budget: every upload
+	// costs the same object-store write whether it arrives whole or in parts.
+	if err := s.allowUploadSession(ctx, ownerID); err != nil {
+		return nil, err
 	}
 
 	head := make([]byte, sniffHead)

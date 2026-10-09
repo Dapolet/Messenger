@@ -5,6 +5,7 @@ import {
   ClientEnvelopeSchema,
   EntityType,
   ErrorCode,
+  FileSchema,
   ForwardMessageSchema,
   FoldersUpdatedSchema,
   HelloSchema,
@@ -367,6 +368,66 @@ describe("BloomSocket envelope routing", () => {
     expect(fwd.clientMessageId).toBe("cm-50")
     expect(fwd.sourceConversationId).toBe("c-1")
     expect(fwd.sourceMessageId).toBe("m-7")
+  })
+
+  it("encodes an inline keyboard into the content oneof, rows intact", () => {
+    const { socket, ws } = wireSocket()
+    socket.sendInlineKeyboard("c-9", "cm-50", "Pick a lane", [
+      [{ text: "Left", callbackData: "go:left" }, { text: "Right", callbackData: "go:right" }],
+      [{ text: "Neither", callbackData: "go:none" }],
+    ])
+
+    const env = fromBinary(ClientEnvelopeSchema, new Uint8Array(ws.sent.at(-1)!))
+    if (env.msg?.case !== "sendMessage") throw new Error(`got ${env.msg?.case}`)
+    const content = env.msg.value.content
+    // The arm, not a text message with a sidecar: if this decoded as `text` the
+    // bot's buttons would be silently dropped and the recipient would see a plain
+    // message with no way to tell.
+    if (content?.type?.case !== "inlineKeyboard") {
+      throw new Error(`expected inlineKeyboard, got ${content?.type?.case}`)
+    }
+    expect(content.type.value.text?.text).toBe("Pick a lane")
+    // Row grouping survives the round trip. Flattening here would discard the
+    // bot's own layout and render one column of three buttons.
+    expect(
+      content.type.value.inlineKeyboard.map((r) => r.buttons.map((b) => [b.text, b.callbackData])),
+    ).toEqual([
+      [["Left", "go:left"], ["Right", "go:right"]],
+      [["Neither", "go:none"]],
+    ])
+    expect(env.msg.value.conversationId).toBe("c-9")
+    expect(env.msg.value.clientMessageId).toBe("cm-50")
+  })
+
+  it("encodes a gif into its own content arm, not a media one", () => {
+    const { socket, ws } = wireSocket()
+    socket.sendGif("c-9", "cm-51", create(FileSchema, { id: "f-1", kind: 3 }))
+
+    const env = fromBinary(ClientEnvelopeSchema, new Uint8Array(ws.sent.at(-1)!))
+    if (env.msg?.case !== "sendMessage") throw new Error(`got ${env.msg?.case}`)
+    const content = env.msg.value.content
+    // The gif arm specifically. Sending the same bytes as `media` would upload
+    // and store fine and then render as a still frame, so this is the assertion
+    // that catches the whole class of "it works but it is not a gif" bugs.
+    if (content?.type?.case !== "gif") throw new Error(`expected gif, got ${content?.type?.case}`)
+    expect(content.type.value.file?.id).toBe("f-1")
+    expect(env.msg.value.conversationId).toBe("c-9")
+    expect(env.msg.value.clientMessageId).toBe("cm-51")
+  })
+
+  it("encodes an empty callback data rather than dropping the button", () => {
+    // A button with no payload is invalid server-side, and the server says so.
+    // What must not happen is the client quietly omitting the button, which
+    // would turn a rejected message into a differently-shaped sent one.
+    const { socket, ws } = wireSocket()
+    socket.sendInlineKeyboard("c-9", "cm-50", "t", [[{ text: "Label", callbackData: "" }]])
+
+    const env = fromBinary(ClientEnvelopeSchema, new Uint8Array(ws.sent.at(-1)!))
+    if (env.msg?.case !== "sendMessage") throw new Error(`got ${env.msg?.case}`)
+    const content = env.msg.value.content
+    if (content?.type?.case !== "inlineKeyboard") throw new Error(`got ${content?.type?.case}`)
+    expect(content.type.value.inlineKeyboard[0]?.buttons).toHaveLength(1)
+    expect(content.type.value.inlineKeyboard[0]?.buttons[0]?.callbackData).toBe("")
   })
 
   it("routes messagePinned broadcasts with and without a stamped message", () => {

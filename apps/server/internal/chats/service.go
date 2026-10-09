@@ -12,7 +12,9 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/messages"
+	"bloom/server/internal/perms"
 	"bloom/server/internal/presence"
 	"bloom/server/internal/rpc"
 	"bloom/server/internal/store"
@@ -53,11 +55,22 @@ type Service struct {
 	// optional: a nil revoker degrades revocation to the gateway's membership
 	// reaper, which is slower but still correct.
 	revoker Revoker
+
+	// audit is the same kind of optional collaborator, and is set the same way.
+	// The events it carries are the ones an operator reads after something has
+	// already gone wrong, so a service constructed without one (a data-layer
+	// test, the integration harness) simply writes no log rather than failing.
+	audit audit.Recorder
 }
 
 func New(db *store.DB, users *users.Service, presence *presence.Service) *Service {
 	return &Service{db: db, users: users, presence: presence}
 }
+
+// SetAuditor wires the audit recorder in after construction, on the same terms as
+// SetRevoker: the dependency points one way, and a nil recorder is a working
+// service that records nothing.
+func (s *Service) SetAuditor(a audit.Recorder) { s.audit = a }
 
 // SetRevoker wires the websocket gateway in after construction. Separating it
 // from New keeps the dependency one-directional at wiring time and leaves tests
@@ -324,20 +337,54 @@ func (s *Service) Mute(ctx context.Context, uid, chatID string, until *time.Time
 }
 
 // Delete removes the conversation for every member ("delete for everyone").
-// Access is gated on the caller being a current member.
+//
+// Which rule applies depends on whether the conversation has an owner.
+// CanDeleteChat is owner-only by design -- admins deliberately do not hold it,
+// so a compromised admin cannot destroy a group -- and a direct chat has no
+// owner at all, since both of its members are plain members.
+//
+// A group or channel therefore requires CanDeleteChat, which in practice means
+// only the owner may delete it. That is the fix: access used to be gated on bare
+// membership, so any member could destroy a group for everybody. The permission
+// existed, perms_test asserted the owner was its ceiling, and nothing consulted
+// it here.
+//
+// A direct chat instead treats membership as the whole rule. Requiring
+// CanDeleteChat there would be requiring a permission nobody holds, which would
+// make "delete this conversation for both of us" impossible and leave the
+// endpoint dead.
 func (s *Service) Delete(ctx context.Context, uid, chatID string) error {
-	return s.withAccess(ctx, uid, chatID, func() error {
-		_, err := s.db.DeleteConversation(ctx, chatID)
-		if err != nil {
+	if _, err := s.Access(ctx, uid, chatID); err != nil {
+		return err
+	}
+	chat, err := s.db.GetChat(ctx, chatID)
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if chat.OwnerID != "" {
+		if _, _, err := s.authorize(ctx, uid, chatID, perms.CanDeleteChat); err != nil {
 			return err
 		}
-		// The conversation no longer exists for anybody, so every socket
-		// reading it loses access at once. The rows are gone, so there is no
-		// user left to enumerate -- a blank user id is how the gateway is told
-		// "all local sockets for this chat".
-		s.revokeChat(chatID)
-		return nil
+	}
+	if _, err := s.db.DeleteConversation(ctx, chatID); err != nil {
+		return err
+	}
+	// The conversation no longer exists for anybody, so every socket
+	// reading it loses access at once. The rows are gone, so there is no
+	// user left to enumerate -- a blank user id is how the gateway is told
+	// "all local sockets for this chat".
+	s.revokeChat(chatID)
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      uid,
+		Action:     audit.ActionChatDelete,
+		TargetKind: audit.TargetChat,
+		TargetID:   chatID,
+		Detail:     map[string]any{"kind": chat.Kind},
 	})
+	return nil
 }
 
 // SaveDraft persists the caller's draft for a conversation; empty clears it.

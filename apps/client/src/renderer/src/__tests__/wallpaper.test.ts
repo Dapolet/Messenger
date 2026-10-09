@@ -157,9 +157,14 @@ describe("wallpaper i18n", () => {
     "chats.filterAll",
     "chats.filterUnread",
     "chats.filterPinned",
+    "chats.filterPrivate",
     "chats.filterGroups",
     "chats.filterChannels",
     "chats.filterEmpty",
+  ]
+  const FOLDER_KEYS = [
+    "folders.sidebarChips",
+    "folders.sidebarChipsHint",
   ]
 
   const lookup = (locale: string, path: string): string | undefined =>
@@ -169,7 +174,7 @@ describe("wallpaper i18n", () => {
 
   it("translates every wallpaper and quick-filter key in every locale", () => {
     for (const { code } of LOCALES) {
-      for (const key of [...WALLET_KEYS, ...CHAT_KEYS]) {
+      for (const key of [...WALLET_KEYS, ...CHAT_KEYS, ...FOLDER_KEYS]) {
         expect(lookup(code, key), `${key} missing in ${code}`).toBeTruthy()
       }
     }

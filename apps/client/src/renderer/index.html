@@ -4,10 +4,20 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src ws: wss: http: https:"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src ws: wss: http: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; frame-src 'none'; worker-src 'self'; child-src 'self'"
     />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/svg+xml" href="/sakura-bonsai.svg" />
+    <!-- viewport-fit=cover lets the layout run edge to edge and makes
+         env(safe-area-inset-*) non-zero on a notched device, which the .pt-safe
+         and .pb-safe classes consume. No maximum-scale and no user-scalable=no:
+         those disable pinch-zoom, which is an accessibility failure. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <!-- Matches --color-bg in the dark theme, so the browser chrome does not
+         flash a different colour behind the app while it boots. -->
+    <meta name="theme-color" content="#0d1014" />
+    <link rel="icon" type="image/svg+xml" href="/sakura-tree.svg" />
     <title>Bloom</title>
   </head>
   <body>

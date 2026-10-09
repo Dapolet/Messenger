@@ -28,42 +28,54 @@ export class ApiError extends Error {
 
 // ---- token lifecycle ------------------------------------------------------
 
+// Web mode (no preload bridge) keeps the long-lived refresh token only in the
+// server's HttpOnly cookie: it is never visible to JS, so the JS-visible
+// localStorage is not used for it. The desktop build keeps it in the OS
+// keychain through the preload bridge and therefore never sends the cookie.
+const cookieMode = bridge === undefined
+
 let accessToken: string | null = null
 
 function readStoredRefresh(): string | null {
-  // Both branches are guarded for the same reason: this runs at module scope, so
-  // a throw happens during `import("./api")` and the renderer fails to load
-  // rather than falling back to "no session". The localStorage read was already
-  // in a try/catch; the bridge read was not, which left the safer-looking
-  // desktop path as the one that takes the whole window down.
+  // Runs at module scope, so a throw here must not take the renderer down (the
+  // keychain can be unavailable). Web mode has no JS-visible refresh token.
   try {
-    if (bridge) return bridge.getRefreshToken()
-    return localStorage.getItem("bloom.refresh")
+    return bridge?.getRefreshToken() ?? null
   } catch {
     return null
   }
 }
 
-let refreshToken: string | null = readStoredRefresh()
+let refreshToken: string | null = bridge ? readStoredRefresh() : null
 
-function persistRefresh(token: string | null): void {
-  if (bridge) {
-    if (token) bridge.setRefreshToken(token)
-    else bridge.clearRefreshToken()
-    return
-  }
+// A pre-cookie-rotation install may have left the refresh token in localStorage
+// for an XSS to read. This is the one chance to clear it without a session.
+if (!bridge) {
   try {
-    if (token) localStorage.setItem("bloom.refresh", token)
-    else localStorage.removeItem("bloom.refresh")
+    if (localStorage.getItem("bloom.refresh")) localStorage.removeItem("bloom.refresh")
   } catch {
     /* storage unavailable */
   }
 }
 
+function persistRefresh(token: string | null): void {
+  if (bridge) {
+    if (token) bridge.setRefreshToken(token)
+    else bridge.clearRefreshToken()
+  }
+  // Web mode persists nothing: the cookie the server set on this response is the
+  // whole story, and there is no durable JS-visible state to update.
+}
+
 function setTokens(res: AuthResponse): void {
   accessToken = res.access_token
-  refreshToken = res.refresh_token
-  persistRefresh(res.refresh_token)
+  // Web mode keeps refreshToken at null on purpose: "is there a session?" is a
+  // server question in cookie mode, answered by trying the refresh rather than
+  // by checking local state. Only the keychain path stores the value.
+  if (bridge) {
+    refreshToken = res.refresh_token
+    persistRefresh(res.refresh_token)
+  }
 }
 
 export function hasRefreshToken(): boolean {
@@ -129,6 +141,10 @@ async function request<T>(
     headers,
     body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
     signal,
+    // Web mode sends and stores the refresh cookie, so cross-origin requests
+    // must carry credentials; the desktop build keeps the token in the keychain
+    // and has no cookie to attach.
+    credentials: cookieMode ? "include" : "same-origin",
   })
   if (res.status === 401 && init?.auth && !retried) {
     const ok = await tryRefresh()
@@ -151,11 +167,17 @@ async function request<T>(
 }
 
 async function tryRefresh(): Promise<boolean> {
-  if (!refreshToken) return false
+  // Web mode has no local refresh token to guard on: the credential is the
+  // cookie, so the request either returns a fresh pair or 401s. Only the
+  // keychain path can short-circuit a run without a token.
+  if (bridge && !refreshToken) return false
   try {
     const res = await request<AuthResponse>("/v1/auth/refresh", {
       method: "POST",
-      body: { refresh_token: refreshToken, device: deviceInfo() },
+      body: bridge
+        ? { refresh_token: refreshToken, device: deviceInfo() }
+        : // Cookie mode: the refresh token goes in the cookie, not the body.
+          { device: deviceInfo() },
     })
     setTokens(res)
     return true
@@ -191,7 +213,9 @@ export async function verifyCode(
 
 /** Attempts a session restore from the persisted refresh token. */
 export async function restoreSession(): Promise<User | null> {
-  if (!refreshToken) return null
+  // Web mode cannot see whether the cookie exists, so a signed-out boot costs
+  // one 401 round-trip; the keychain path knows locally and skips the call.
+  if (bridge && !refreshToken) return null
   const ok = await tryRefresh()
   if (!ok) {
     clearTokens()
@@ -230,6 +254,9 @@ export function logoutSession(): void {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
       signal,
+      // Web mode: the response's Set-Cookie clearing bloom_refresh must be
+      // accepted even though the access token was already dropped.
+      credentials: cookieMode ? "include" : "same-origin",
     })
 
   const timeout = (): AbortSignal | undefined =>
@@ -653,7 +680,7 @@ export type PushSubscriptionJson = {
 
 /** The VAPID application server key; `enabled:false` when push is not configured. */
 export async function pushKey(): Promise<PushKeyResponse> {
-  return request<PushKeyResponse>("/v1/push/key")
+  return request<PushKeyResponse>("/v1/push/key", { auth: true })
 }
 
 export async function pushSubscribe(sub: PushSubscriptionJson): Promise<void> {
@@ -1434,4 +1461,152 @@ export function isDiscussionsDisabled(err: unknown): boolean {
 export async function listPermissions(): Promise<string[]> {
   const res = await request<{ permissions?: string[] }>("/v1/permissions", { auth: true })
   return res.permissions ?? []
+}
+
+// ---- bots ------------------------------------------------------------------
+
+export interface BotDTO {
+  user_id: string
+  owner_id: string
+  username: string
+  display_name: string
+  webhook_url?: string
+  created_at: string
+}
+
+/**
+ * The registration response, which carries the token.
+ *
+ * Kept as its own type rather than folded into BotDTO because the token appears
+ * here and nowhere else, ever: not in the list, not in the get, and not on the
+ * server to be shown again. A caller that wants to keep it must take it now; a
+ * caller that loses it rotates. The type existing separately is the reminder.
+ */
+export interface BotWithToken {
+  bot: BotDTO
+  token: string
+}
+
+/** The path secret from setting a webhook. Also returned exactly once. */
+export interface BotWebhookSecret {
+  url: string
+  secret: string
+  webhook_path: string
+}
+
+export async function listBots(): Promise<BotDTO[]> {
+  const res = await request<{ bots?: BotDTO[] }>("/v1/bots", { auth: true })
+  return res.bots ?? []
+}
+
+export async function getBot(id: string): Promise<BotDTO> {
+  return request<BotDTO>(`/v1/bots/${encodeURIComponent(id)}`, { auth: true })
+}
+
+export async function createBot(username: string, displayName: string): Promise<BotWithToken> {
+  return request<BotWithToken>("/v1/bots", {
+    method: "POST",
+    body: { username, display_name: displayName },
+    auth: true,
+  })
+}
+
+export async function deleteBot(id: string): Promise<void> {
+  await request(`/v1/bots/${encodeURIComponent(id)}`, { method: "DELETE", auth: true })
+}
+
+/**
+ * Mint a new token for a bot, invalidating the old one.
+ *
+ * The response carries the token and nothing else: there is no "show token"
+ * endpoint on the server, by design, so this is the only way back in after a
+ * leak or a loss.
+ */
+export async function rotateBotToken(id: string): Promise<string> {
+  const res = await request<{ token: string }>(`/v1/bots/${encodeURIComponent(id)}/token`, {
+    method: "POST",
+    auth: true,
+  })
+  return res.token
+}
+
+/** Point the bot at a webhook URL, or pass "" to clear it and stop delivery. */
+export async function setBotWebhook(
+  id: string,
+  url: string,
+): Promise<BotWebhookSecret | { cleared: true }> {
+  return request<BotWebhookSecret | { cleared: true }>(
+    `/v1/bots/${encodeURIComponent(id)}/webhook`,
+    { method: "PUT", body: { url }, auth: true },
+  )
+}
+
+export async function addBotToChat(chatId: string, botUserId: string): Promise<void> {
+  await request(`/v1/chats/${encodeURIComponent(chatId)}/bots`, {
+    method: "POST",
+    body: { bot_user_id: botUserId },
+    auth: true,
+  })
+}
+
+export async function removeBotFromChat(chatId: string, botId: string): Promise<void> {
+  await request(
+    `/v1/chats/${encodeURIComponent(chatId)}/bots/${encodeURIComponent(botId)}`,
+    { method: "DELETE", auth: true },
+  )
+}
+
+/**
+ * Report a button tap. Resolves once the server has *accepted* the tap for
+ * delivery, which is not the same as the bot having seen it: the reply is
+ * queued onto a bounded pool and the endpoint deliberately answers 202. So this
+ * is enough to clear a spinner, and not enough to show a delivered receipt.
+ *
+ * The bot is not named here. It is resolved from the message that carries the
+ * button, so a tap cannot be steered at a bot that did not post it.
+ */
+export async function sendMessageCallback(
+  chatId: string,
+  messageId: string,
+  callbackData: string,
+): Promise<{ accepted: boolean; update_id: string }> {
+  return request<{ accepted: boolean; update_id: string }>(
+    `/v1/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/callback`,
+    { method: "POST", body: { callback_data: callbackData }, auth: true },
+  )
+}
+
+// ---- GIF picker -----------------------------------------------------------
+
+/**
+ * One search result from the configured provider.
+ *
+ * A plain interface rather than a protobuf schema, because this is not a message
+ * content type: nothing here is ever stored. The urls are fetched by the client,
+ * uploaded through the ordinary attachment path, and only then does the result
+ * become a message with a file behind it. The provider being a third party is
+ * why the server vets these urls before they arrive.
+ */
+export interface GifResult {
+  id: string
+  preview_url: string
+  media_url: string
+  width: number
+  height: number
+}
+
+/**
+ * Search the GIF provider.
+ *
+ * Rejects with an ApiError carrying 404 when the deployment has no provider
+ * configured, which is the signal to hide the tab rather than to show an empty
+ * picker. That distinction is the reason this does not resolve to an empty list
+ * on failure: "not configured" and "nothing matched" look identical to a caller
+ * that only sees results.
+ */
+export async function searchGifs(q: string): Promise<GifResult[]> {
+  const res = await request<{ results?: GifResult[] }>(`/v1/gifs?q=${encodeURIComponent(q)}`, {
+    auth: true,
+  })
+  return res.results ?? []
 }

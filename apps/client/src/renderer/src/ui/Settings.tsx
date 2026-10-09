@@ -26,6 +26,8 @@ import i18n, { LOCALES, changeLocale } from "../i18n"
 import { displayName } from "./helpers"
 import { Avatar } from "./Avatar"
 import { FoldersManager } from "./FoldersManager"
+import { BotsManager } from "./BotsManager"
+import { Button, IconButton, Segmented, Switch, TextArea, TextField } from "./primitives"
 import * as I from "./icons"
 
 function fmtAgo(iso: string): string {
@@ -99,13 +101,27 @@ function wallpaperBg(state: { custom?: string }): string | undefined {
   return state.custom ? `url("${state.custom}") center / cover no-repeat` : undefined
 }
 
+type SettingCategory = "profile" | "appearance" | "privacy" | "folders" | "devices" | "notifications" | "bots"
+
+/** The settings rail. Notifications is appended separately, since it only exists where push is supported. */
+const CATEGORIES: { id: SettingCategory; labelKey: string; Icon: (p: { className?: string }) => React.ReactElement }[] = [
+  { id: "profile", labelKey: "settings.profile", Icon: I.PersonIcon },
+  { id: "appearance", labelKey: "settings.appearance", Icon: I.MonitorIcon },
+  { id: "privacy", labelKey: "settings.privacy", Icon: I.LockIcon },
+  { id: "folders", labelKey: "folders.section", Icon: I.FileIcon },
+  { id: "bots", labelKey: "bots.section", Icon: I.RobotIcon },
+  { id: "devices", labelKey: "settings.devices", Icon: I.LaptopIcon },
+]
+
 export function SettingsView({
   user,
   onBack,
   onLogout,
 }: {
   user: User
-  onBack: () => void
+  /** Supplied only on narrow; undefined on desktop, where the list stays
+   * visible and the arrow would have nowhere to go. */
+  onBack?: () => void
   onLogout: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -139,6 +155,16 @@ export function SettingsView({
 
   const [launchAtLogin, setLaunchAtLogin] = useState(false)
   const [foldersOpen, setFoldersOpen] = useState(false)
+  const [botsOpen, setBotsOpen] = useState(false)
+  const [cat, setCat] = useState<SettingCategory>("profile")
+  // Notifications joins the categories only where push is supported; it is a
+  // plain array so both the phone chip row and the desktop rail render it once.
+  const cats: { id: SettingCategory; labelKey: string; Icon: (p: { className?: string }) => React.ReactElement }[] = [
+    ...CATEGORIES,
+    ...(push.pushSupported()
+      ? [{ id: "notifications" as const, labelKey: "settings.notifications", Icon: I.BellIcon }]
+      : []),
+  ]
 
   const [pushOn, setPushOn] = useState(false)
   const [pushAvailable, setPushAvailable] = useState(false)
@@ -331,366 +357,378 @@ export function SettingsView({
   }
 
   return (
-    <section className="flex h-full min-w-0 flex-1 flex-col bg-bg">
-      <header className="flex items-center gap-3 border-b border-border px-4 py-3">
-        <button
-          onClick={onBack}
-          className="-ml-1 rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
-          aria-label={t("common.backToChats")}
-        >
-          <I.BackIcon />
-        </button>
+    <section className="animate-rise-in flex h-full min-w-0 flex-1 flex-col bg-bg">
+      {/* calc for the same reason as the conversation header: on a phone this
+          pane is the whole screen, so the header has to clear the notch, and
+          `py-3` would compete with a `pt-safe` class for padding-top. */}
+      <header className="flex items-center gap-3 border-b border-border px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top,0px))]">
+        {onBack && (
+          <IconButton onClick={onBack} label={t("common.backToChats")} className="-ml-1">
+            <I.BackIcon />
+          </IconButton>
+        )}
         <div>
-          <h2 className="text-lg font-semibold text-text">{t("settings.title")}</h2>
-          <p className="text-sm text-muted">{t("settings.signedInAs", { name: displayName(user) })}</p>
+          <h2 className="text-title-sm font-semibold text-text">{t("settings.title")}</h2>
+          <p className="text-body text-muted">{t("settings.signedInAs", { name: displayName(user) })}</p>
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        <form onSubmit={save} className="mx-auto grid max-w-md gap-5">
-          <section className="grid gap-4">
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.profile")}</h3>
-            <div className="flex items-center gap-3">
-              <Avatar name={displayName(user)} src={avatarUrl} online={false} size="lg" />
-              <div className="grid gap-1.5">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => avatarInput.current?.click()}
-                    disabled={avatarBusy}
-                    className="rounded-lg bg-elevated px-3 py-1.5 text-sm font-medium text-text transition hover:brightness-110 disabled:opacity-50"
-                  >
-                    {avatarBusy
-                      ? t("settings.uploading")
-                      : user.avatarFileId
-                        ? t("settings.changePhoto")
-                        : t("settings.uploadPhoto")}
-                  </button>
-                  {user.avatarFileId && (
-                    <button
-                      type="button"
-                      onClick={() => void removeAvatar()}
-                      disabled={avatarBusy}
-                      className="rounded-lg px-3 py-1.5 text-sm font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50"
-                    >
-                      {t("settings.remove")}
-                    </button>
-                  )}
-                </div>
-                {avatarError && <p className="text-sm text-danger">{avatarError}</p>}
-                <input
-                  ref={avatarInput}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => void pickAvatar(e)}
-                />
-              </div>
-            </div>
-            <label className="grid gap-1.5 text-sm text-muted">
-              {t("settings.displayName")}
-              <input
-                value={displayNameVal}
-                onChange={(e) => setDisplayName(e.target.value)}
-                className="rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-              />
-            </label>
-            <label className="grid gap-1.5 text-sm text-muted">
-              {t("settings.username")}
-              <input
-                value={username}
-                onChange={(e) => setUsername(e.target.value.replace(/\s/g, ""))}
-                className="rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-              />
-            </label>
-            <label className="grid gap-1.5 text-sm text-muted">
-              {t("settings.bio")}
-              <textarea
-                rows={3}
-                value={bio}
-                onChange={(e) => setBio(e.target.value.slice(0, 160))}
-                className="resize-none rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-              />
-            </label>
-            {saved && <p className="text-sm text-teal">{t("settings.saved")}</p>}
-            {error && (
-              <p className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
-                {error}
-              </p>
-            )}
-          </section>
+      {/* Phones: categories as a horizontal chip scroll so the pane below keeps
+          the whole width. Desktop: the vertical rail, kept at sm+. */}
+      <nav aria-label={t("settings.navLabel")} className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-3 py-2 sm:hidden">
+        {cats.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            onClick={() => setCat(c.id)}
+            aria-current={cat === c.id ? "page" : undefined}
+            className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-body font-medium transition ${
+              cat === c.id
+                ? "bg-accent text-accent-ink"
+                : "bg-elevated text-muted hover:text-text active:text-text"
+            }`}
+          >
+            <c.Icon className="h-4 w-4" />
+            {t(c.labelKey)}
+          </button>
+        ))}
+      </nav>
 
-          <section className="grid gap-3 border-t border-border pt-4">
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.privacy")}</h3>
-            <label className="grid gap-1.5 text-sm text-muted">
-              {t("settings.lastSeenWho")}
-              <select
-                value={privacy.last_seen}
-                disabled={privSaving}
-                onChange={(e) => void savePrivacy(e.target.value as Privacy["last_seen"])}
-                className="rounded-lg border border-border bg-bg px-3 py-2 text-text outline-none focus:border-accent"
-              >
-                {LAST_SEEN_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {t(o.labelKey)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {privSaved && <p className="text-sm text-teal">{t("settings.privacySaved")}</p>}
-            {privError && (
-              <p className="text-sm text-danger">{privError}</p>
-            )}
-          </section>
-
-          <section className="grid gap-4 border-t border-border pt-4">
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.appearance")}</h3>
-            <div className="flex items-center gap-1 rounded-xl border border-border bg-bg p-1">
-              {(["system", "light", "dark"] as Theme[]).map((x) => (
-                <button
-                  key={x}
-                  type="button"
-                  onClick={() => appearance.setTheme(x)}
-                  className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
-                    appearanceState.theme === x ? "bg-accent text-accent-ink" : "text-muted hover:text-text"
-                  }`}
-                >
-                  {x === "system" ? (
-                    <I.MonitorIcon className="h-4 w-4" />
-                  ) : x === "dark" ? (
-                    <I.MoonIcon className="h-4 w-4" />
-                  ) : (
-                    <I.SunIcon className="h-4 w-4" />
-                  )}
-                  {x === "system" ? t("settings.system") : x === "dark" ? t("settings.dark") : t("settings.light")}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="grid gap-3 border-t border-border pt-4">
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.wallpaper")}</h3>
-            <div className="flex flex-wrap items-center gap-2">
-              {WALLPAPER_KINDS.map((k) => (
-                <button
-                  key={k.kind}
-                  type="button"
-                  aria-pressed={wallpaperState.kind === k.kind}
-                  onClick={() => wallpaper.setKind(k.kind)}
-                  className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
-                    wallpaperState.kind === k.kind
-                      ? "bg-accent text-accent-ink"
-                      : "bg-elevated text-muted hover:text-text"
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-4 w-4 rounded border border-border ${k.swatch}`}
-                    style={k.kind === "custom" ? { backgroundImage: wallpaperBg(wallpaperState) } : undefined}
-                  />
-                  {t(k.labelKey)}
-                </button>
-              ))}
+      <div className="flex min-h-0 flex-1">
+        <nav
+          aria-label={t("settings.navLabel")}
+          className="hidden w-52 shrink-0 flex-col border-r border-border bg-panel sm:flex"
+        >
+          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+            {cats.map((c) => (
               <button
+                key={c.id}
                 type="button"
-                onClick={() => wallpaperInput.current?.click()}
-                className="flex items-center gap-2 rounded-lg bg-elevated px-3 py-1.5 text-sm font-medium text-muted transition hover:text-text"
+                onClick={() => setCat(c.id)}
+                aria-current={cat === c.id ? "page" : undefined}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-body font-medium transition ${
+                  cat === c.id
+                    ? "bg-accent text-accent-ink"
+                    : "text-muted hover:bg-elevated/60 hover:text-text active:text-text"
+                }`}
               >
-                <I.PaperclipIcon className="h-4 w-4" />
-                {t("settings.wallpaperUpload")}
+                <c.Icon className="h-4.5 w-4.5" />
+                {t(c.labelKey)}
               </button>
-              <input
-                ref={wallpaperInput}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={onWallpaperPicked}
-                aria-label={t("settings.wallpaperUpload")}
-              />
-            </div>
-            {wallpaperState.kind === "custom" && (
-              <button
-                type="button"
-                onClick={() => wallpaper.clearCustom()}
-                className="justify-self-start text-xs text-muted underline transition hover:text-text"
-              >
-                {t("settings.wallpaperDefault")}
-              </button>
-            )}
-            {wallpaperError && <p className="text-sm text-danger">{wallpaperError}</p>}
-          </section>
+            ))}
+          </div>
+        </nav>
 
-          <section className="grid gap-3 border-t border-border pt-4">
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.language")}</h3>
-            <div className="flex flex-wrap items-center gap-2">
-              {LOCALES.map((l) => (
-                <button
-                  key={l.code}
-                  type="button"
-                  aria-pressed={curLang === l.code}
-                  onClick={() => changeLocale(l.code)}
-                  className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
-                    curLang === l.code
-                      ? "bg-accent text-accent-ink"
-                      : "bg-elevated text-muted hover:text-text"
-                  }`}
-                >
-                  {l.label}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="grid gap-3 border-t border-border pt-4">
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("folders.section")}</h3>
-            <p className="text-sm text-muted">{t("folders.sectionHint")}</p>
-            <div>
-              <button
-                type="button"
-                onClick={() => setFoldersOpen(true)}
-                className="rounded-lg border border-border px-3 py-2 text-sm font-medium text-text transition hover:bg-elevated"
-              >
-                {t("folders.manage")}
-              </button>
-            </div>
-          </section>
-
-          {push.pushSupported() && (
-            <section className="grid gap-3 border-t border-border pt-4">
-              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">
-                {t("settings.notifications")}
-              </h3>
-              <label className="flex items-center justify-between gap-3">
-                <span className="text-sm text-text">{t("settings.pushNotifications")}</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={pushOn}
-                  disabled={pushBusy || !pushAvailable}
-                  onClick={() => void togglePush()}
-                  className={`relative h-6 w-11 rounded-full transition disabled:opacity-50 ${
-                    pushOn ? "bg-accent" : "bg-elevated"
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-text shadow transition ${
-                      pushOn ? "left-[22px]" : "left-0.5"
-                    }`}
-                  />
-                </button>
-              </label>
-              {!pushAvailable && <p className="text-xs text-muted">{t("settings.pushUnavailable")}</p>}
-              {pushError && <p className="text-sm text-danger">{pushError}</p>}
-            </section>
-          )}
-
-          {desktop.isDesktop() && (
-            <section className="grid gap-3 border-t border-border pt-4">
-              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.desktop")}</h3>
-              <label className="flex items-center justify-between gap-3">
-                <span className="text-sm text-text">{t("settings.launchAtLogin")}</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={launchAtLogin}
-                  onClick={toggleLaunchAtLogin}
-                  className={`relative h-6 w-11 rounded-full transition ${
-                    launchAtLogin ? "bg-accent" : "bg-elevated"
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-text shadow transition ${
-                      launchAtLogin ? "left-[22px]" : "left-0.5"
-                    }`}
-                  />
-                </button>
-              </label>
-            </section>
-          )}
-
-          <section className="grid gap-3 border-t border-border pt-4">
-            <div className="flex items-baseline justify-between">
-              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted">{t("settings.devices")}</h3>
-              <button
-                type="button"
-                onClick={() =>
-                  loadSessions().catch(() =>
-                    setSessError(t("settings.errors.loadSessions")),
-                  )
-                }
-                className="text-xs font-medium text-accent transition hover:brightness-110"
-              >
-                {t("settings.refresh")}
-              </button>
-            </div>
-            {sessions.length === 0 && !sessError && (
-              <p className="text-sm text-muted">{t("settings.loadingSessions")}</p>
-            )}
-            {sessError && <p className="text-sm text-danger">{sessError}</p>}
-            <ul className="grid gap-2">
-              {sessions.map((s) => (
-                <li
-                  key={s.id}
-                  className="flex items-center gap-3 rounded-lg border border-border bg-bg px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm text-text">
-                      {s.device_name}
-                      {s.is_current && (
-                        <span className="ml-2 rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent">
-                          {t("settings.thisDevice")}
-                        </span>
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+          {cat === "profile" ? (
+            <form onSubmit={save} className="mx-auto grid max-w-md gap-5">
+              <section className="grid gap-4">
+                <div className="flex items-center gap-3">
+                  <Avatar name={displayName(user)} src={avatarUrl} online={false} size="lg" />
+                  <div className="grid gap-1.5">
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => avatarInput.current?.click()}
+                        disabled={avatarBusy}
+                      >
+                        {avatarBusy
+                          ? t("settings.uploading")
+                          : user.avatarFileId
+                            ? t("settings.changePhoto")
+                            : t("settings.uploadPhoto")}
+                      </Button>
+                      {user.avatarFileId && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="danger"
+                          onClick={() => void removeAvatar()}
+                          disabled={avatarBusy}
+                        >
+                          {t("settings.remove")}
+                        </Button>
                       )}
-                    </p>
-                    <p className="truncate text-xs text-muted">
-                      {`${s.platform} · ${t("settings.lastActive", { time: fmtAgo(s.last_seen_at) })}`}
-                    </p>
+                    </div>
+                    {avatarError && <p className="text-body text-danger">{avatarError}</p>}
+                    <input
+                      ref={avatarInput}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => void pickAvatar(e)}
+                    />
                   </div>
+                </div>
+                <TextField label={t("settings.displayName")} value={displayNameVal} onChange={setDisplayName} />
+                <TextField label={t("settings.username")} value={username} onChange={(v) => setUsername(v.replace(/\s/g, ""))} />
+                <TextArea label={t("settings.bio")} rows={3} maxLength={160} value={bio} onChange={setBio} />
+                {saved && <p className="text-body text-teal">{t("settings.saved")}</p>}
+                {error && (
+                  <p className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-body text-danger">
+                    {error}
+                  </p>
+                )}
+              </section>
+              <div className="flex justify-end border-t border-border pt-4">
+                <Button type="submit" variant="primary" disabled={saving} className="ml-auto">
+                  {saving ? t("settings.saving") : t("settings.saveProfile")}
+                </Button>
+              </div>
+            </form>
+          ) : cat === "appearance" ? (
+            <div className="mx-auto grid max-w-md gap-5">
+              <section className="grid gap-4">
+                <h3 className="text-body font-semibold uppercase tracking-wide text-muted">{t("settings.appearance")}</h3>
+                <Segmented
+                  label={t("settings.appearance")}
+                  value={appearanceState.theme}
+                  onChange={(x) => appearance.setTheme(x)}
+                  options={[
+                    {
+                      value: "system",
+                      label: t("settings.system"),
+                      icon: <I.MonitorIcon className="h-4 w-4" />,
+                    },
+                    {
+                      value: "light",
+                      label: t("settings.light"),
+                      icon: <I.SunIcon className="h-4 w-4" />,
+                    },
+                    {
+                      value: "dark",
+                      label: t("settings.dark"),
+                      icon: <I.MoonIcon className="h-4 w-4" />,
+                    },
+                  ]}
+                />
+              </section>
+
+              <section className="grid gap-3 border-t border-border pt-4">
+                <h3 className="text-body font-semibold uppercase tracking-wide text-muted">{t("settings.wallpaper")}</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  {WALLPAPER_KINDS.map((k) => (
+                    <button
+                      key={k.kind}
+                      type="button"
+                      aria-pressed={wallpaperState.kind === k.kind}
+                      onClick={() => wallpaper.setKind(k.kind)}
+                      className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-body font-medium transition ${
+                        wallpaperState.kind === k.kind
+                          ? "bg-accent text-accent-ink"
+                          : "bg-elevated text-muted hover:text-text active:text-text"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`h-4 w-4 rounded border border-border ${k.swatch}`}
+                        style={k.kind === "custom" ? { backgroundImage: wallpaperBg(wallpaperState) } : undefined}
+                      />
+                      {t(k.labelKey)}
+                    </button>
+                  ))}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="bg-elevated"
+                    onClick={() => wallpaperInput.current?.click()}
+                  >
+                    <I.PaperclipIcon className="h-4 w-4" />
+                    {t("settings.wallpaperUpload")}
+                  </Button>
+                  <input
+                    ref={wallpaperInput}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={onWallpaperPicked}
+                    aria-label={t("settings.wallpaperUpload")}
+                  />
+                </div>
+                {wallpaperState.kind === "custom" && (
                   <button
                     type="button"
-                    disabled={revoking === s.id}
-                    onClick={() => void revoke(s)}
-                    className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-danger transition hover:bg-danger/10 disabled:opacity-50"
+                    onClick={() => wallpaper.clearCustom()}
+                    className="justify-self-start text-meta text-muted underline transition hover:text-text active:text-text"
                   >
-                    {t("common.signOut")}
+                    {t("settings.wallpaperDefault")}
                   </button>
-                </li>
-              ))}
-            </ul>
-          </section>
+                )}
+                {wallpaperError && <p className="text-body text-danger">{wallpaperError}</p>}
+              </section>
 
-          <div className="flex items-center gap-2 text-sm text-muted">
-            <span
-              className={`inline-block h-2 w-2 rounded-full ${
-                conn.phase === "online"
-                  ? "bg-success"
-                  : conn.phase === "connecting"
-                    ? "bg-warning animate-pulse"
-                    : "bg-danger"
-              }`}
-            />
-            {t("settings.connection", { phase: conn.phase })}
-          </div>
+              <section className="grid gap-3 border-t border-border pt-4">
+                <h3 className="text-body font-semibold uppercase tracking-wide text-muted">{t("settings.language")}</h3>
+                <Segmented
+                  label={t("settings.language")}
+                  value={curLang}
+                  onChange={(code) => changeLocale(code)}
+                  options={LOCALES.map((l) => ({ value: l.code, label: l.label }))}
+                />
+              </section>
+            </div>
+          ) : cat === "privacy" ? (
+            <div className="mx-auto grid max-w-md gap-5">
+              <section className="grid gap-3">
+                <h3 className="text-body font-semibold uppercase tracking-wide text-muted">{t("settings.privacy")}</h3>
+                <label className="grid gap-1.5 text-body text-muted">
+                  {t("settings.lastSeenWho")}
+                  <select
+                    value={privacy.last_seen}
+                    disabled={privSaving}
+                    onChange={(e) => void savePrivacy(e.target.value as Privacy["last_seen"])}
+                    className="rounded-control border border-border-strong bg-bg px-3 py-2 text-body text-text"
+                  >
+                    {LAST_SEEN_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {t(o.labelKey)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {privSaved && <p className="text-body text-teal">{t("settings.privacySaved")}</p>}
+                {privError && (
+                  <p className="text-body text-danger">{privError}</p>
+                )}
+              </section>
+            </div>
+          ) : cat === "folders" ? (
+            <div className="mx-auto grid max-w-md gap-5">
+              <section className="grid gap-3">
+                <h3 className="text-body font-semibold uppercase tracking-wide text-muted">{t("folders.section")}</h3>
+                <p className="text-body text-muted">{t("folders.sectionHint")}</p>
+                <div>
+                  <Button type="button" variant="secondary" onClick={() => setFoldersOpen(true)}>
+                    {t("folders.manage")}
+                  </Button>
+                </div>
+              </section>
+            </div>
+          ) : cat === "bots" ? (
+            <div className="mx-auto grid max-w-md gap-5">
+              <section className="grid gap-3">
+                <h3 className="text-body font-semibold uppercase tracking-wide text-muted">{t("bots.section")}</h3>
+                <p className="text-body text-muted">{t("bots.hint")}</p>
+                <div>
+                  <Button type="button" variant="secondary" onClick={() => setBotsOpen(true)}>
+                    {t("bots.manage")}
+                  </Button>
+                </div>
+              </section>
+            </div>
+          ) : cat === "notifications" ? (
+            <div className="mx-auto grid max-w-md gap-5">
+              <section className="grid gap-3">
+                <h3 className="text-body font-semibold uppercase tracking-wide text-muted">
+                  {t("settings.notifications")}
+                </h3>
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-body text-text">{t("settings.pushNotifications")}</span>
+                  <Switch
+                    checked={pushOn}
+                    onChecked={() => void togglePush()}
+                    disabled={pushBusy || !pushAvailable}
+                    ariaLabel={t("settings.pushNotifications")}
+                  />
+                </label>
+                {!pushAvailable && <p className="text-meta text-muted">{t("settings.pushUnavailable")}</p>}
+                {pushError && <p className="text-body text-danger">{pushError}</p>}
+              </section>
+            </div>
+          ) : (
+            <div className="mx-auto grid max-w-md gap-5">
+              {desktop.isDesktop() && (
+                <section className="grid gap-3">
+                  <h3 className="text-body font-semibold uppercase tracking-wide text-muted">{t("settings.desktop")}</h3>
+                  <label className="flex items-center justify-between gap-3">
+                    <span className="text-body text-text">{t("settings.launchAtLogin")}</span>
+                    <Switch
+                      checked={launchAtLogin}
+                      onChecked={toggleLaunchAtLogin}
+                      ariaLabel={t("settings.launchAtLogin")}
+                    />
+                  </label>
+                </section>
+              )}
 
-          <div className="flex items-center gap-3 border-t border-border pt-4">
-            <button
-              type="button"
-              onClick={logout}
-              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-danger transition hover:bg-danger/10"
-            >
-              <I.LogoutIcon className="h-4 w-4" /> {t("common.signOut")}
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="ml-auto rounded-lg bg-accent px-4 py-2 font-semibold text-accent-ink transition hover:brightness-110 disabled:opacity-50"
-            >
-              {saving ? t("settings.saving") : t("settings.saveProfile")}
-            </button>
-          </div>
-        </form>
+              <section className="grid gap-3 border-t border-border pt-4">
+                <div className="flex items-baseline justify-between">
+                  <h3 className="text-body font-semibold uppercase tracking-wide text-muted">{t("settings.devices")}</h3>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      loadSessions().catch(() =>
+                        setSessError(t("settings.errors.loadSessions")),
+                      )
+                    }
+                    className="text-meta font-medium text-accent transition hover:brightness-110 active:brightness-95"
+                  >
+                    {t("settings.refresh")}
+                  </button>
+                </div>
+                {sessions.length === 0 && !sessError && (
+                  <p className="text-body text-muted">{t("settings.loadingSessions")}</p>
+                )}
+                {sessError && <p className="text-body text-danger">{sessError}</p>}
+                <ul className="grid gap-2">
+                  {sessions.map((s) => (
+                    <li
+                      key={s.id}
+                      className="flex items-center gap-3 rounded-lg border border-border bg-bg px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-body text-text">
+                          {s.device_name}
+                          {s.is_current && (
+                            <span className="ml-2 rounded bg-accent/15 px-1.5 py-0.5 text-meta font-medium text-accent">
+                              {t("settings.thisDevice")}
+                            </span>
+                          )}
+                        </p>
+                        <p className="truncate text-meta text-muted">
+                          {`${s.platform} · ${t("settings.lastActive", { time: fmtAgo(s.last_seen_at) })}`}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="danger"
+                        disabled={revoking === s.id}
+                        onClick={() => void revoke(s)}
+                        className="shrink-0"
+                      >
+                        {t("common.signOut")}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </div>
+          )}
+        </div>
       </div>
+
+      <footer className="flex shrink-0 items-center gap-3 border-t border-border bg-panel px-4 py-2.5 sm:px-6">
+        <span className="flex items-center gap-2 text-meta text-muted">
+          <span
+            className={`inline-block h-2 w-2 rounded-full ${
+              conn.phase === "online"
+                ? "bg-success"
+                : conn.phase === "connecting"
+                  ? "bg-warning animate-pulse"
+                  : "bg-danger"
+            }`}
+          />
+          <span className="hidden min-[400px]:inline">{t("settings.connection", { phase: conn.phase })}</span>
+        </span>
+        <Button variant="danger" onClick={logout} className="ml-auto">
+          <I.LogoutIcon className="h-4 w-4" /> {t("common.signOut")}
+        </Button>
+      </footer>
       {foldersOpen && <FoldersManager onClose={() => setFoldersOpen(false)} />}
+      {botsOpen && <BotsManager onClose={() => setBotsOpen(false)} />}
     </section>
   )
 }

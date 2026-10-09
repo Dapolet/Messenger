@@ -379,13 +379,16 @@ enum MessageKind {
   MESSAGE_KIND_FILE = 2;
   MESSAGE_KIND_VOICE = 3;
   MESSAGE_KIND_STICKER = 4;
+  // Reserved from the first draft and now implemented by the GIF picker, so no
+  // message was ever sent as 5 and the gap costs nothing to fill.
   MESSAGE_KIND_GIF = 5;
   MESSAGE_KIND_LOCATION = 6;
   MESSAGE_KIND_CONTACT = 7;
   MESSAGE_KIND_POLL = 8;
   MESSAGE_KIND_SERVICE = 9;
-  // Appended rather than slotted into the gap at 5 (GIF, never implemented):
-  // wire values are already sent, so a new kind takes the next free number.
+  // Appended rather than slotted in, because VIDEO did go out on the wire before
+  // the 5 gap was filled: renumbering it would have meant every existing client
+  // and server disagreed about what 10 was.
   MESSAGE_KIND_VIDEO = 10;
 }
 
@@ -428,7 +431,46 @@ message MessageContent {
     ContactContent contact = 6;
     PollContent poll = 7;
     VideoContent video = 8;
+    GifContent gif = 9;
+    InlineKeyboardContent inline_keyboard = 10;
   }
+}
+
+// An animated GIF sent from the picker. Structurally identical to VideoContent
+// minus the duration, but deliberately its own arm: the picker resolves an
+// animated file server-side, the client must not be able to post a GIF by
+// relabelling a video, and a separate arm is what lets the two be validated and
+// rendered differently later without a wire change.
+// The still frame and the pixel dimensions both ride on File, as
+// thumbnail_file_id and width/height, exactly as they do for video. Carrying
+// them here as well would give one GIF two sources of truth for the same value.
+message GifContent {
+  File file = 1;
+}
+
+// One button row in an inline keyboard.
+message KeyboardRow {
+  repeated KeyboardButton buttons = 1;
+}
+
+message KeyboardButton {
+  // Rendered label. Bounded server-side (maxButtonLabelLen).
+  string text = 1;
+  // Opaque payload returned to the bot when the button is pressed. Bounded
+  // server-side (maxCallbackDataLen) and never interpreted by Bloom itself.
+  string callback_data = 2;
+}
+
+// A text bubble with buttons underneath, for bot replies.
+//
+// The text and the keyboard share one arm instead of being two arms, or the text
+// being a plain text message with a keyboard attached, because a bot reply is one
+// thing: splitting it would make the client reconcile two messages the sender
+// had to be trusted to keep in order, and would force a new MESSAGE_KIND for
+// something that is visually a text message. It stays MESSAGE_KIND_TEXT.
+message InlineKeyboardContent {
+  TextContent text = 1;
+  repeated KeyboardRow inline_keyboard = 2;
 }
 
 // A voice message: an audio recording sent via the composer's mic. Rendered

@@ -57,9 +57,10 @@ jobs:
             os: ubuntu-latest
             args: ""
     env:
-      # Every leg pulls a ~100 MB Electron build, and the defaults live in
-      # per-OS directories that are awkward to cache. Pointing them at one
-      # workspace path makes a single cache entry work on all three runners.
+      # Every leg pulls a ~100 MB Electron build. Pointing the downloads at one
+      # workspace path rather than the per-OS defaults keeps them inside the job
+      # and off the runner's home directory, which is what matters now that
+      # nothing here is cached.
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
       ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
     steps:
@@ -69,17 +70,19 @@ jobs:
       # pin (pnpm@12.5.1) out of the root package.json, so the two cannot drift.
       - uses: pnpm/action-setup@v6
 
+      # No `cache: pnpm`, and no actions/cache for the Electron downloads either.
+      # An Actions cache is scoped to the ref that created it, and a tag ref
+      # cannot read another tag's or even main's cache - so caching here does not
+      # avoid a download, it only guarantees this tag saves its own copy. Across
+      # eight tags that had become 34 node-cache entries and 41 electron entries
+      # holding only three distinct states, which is 9.1 GB of cache for about
+      # 1.3 GB of actual content. Since this workflow only ever runs on tags,
+      # there is no scope a release could share with; re-downloading is the
+      # cheaper trade. ci.yml still caches, because main and its PRs do share a
+      # scope and do reuse what the previous run saved.
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-
-      - uses: actions/cache@v6
-        with:
-          path: |
-            .cache/electron
-            .cache/electron-builder
-          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -87,6 +90,31 @@ jobs:
       # electron-builder takes the target list from build.mac/win/linux in
       # apps/client/package.json, the architecture from the host, and the extra
       # args from the matrix row, so nothing needs restating per leg.
+      #
+      # Version convention: plain MAJOR.MINOR.PATCH, as in v0.0.1. The first
+      # number is for a major change, the second for a minor one, the third for
+      # small fixes, and apps/client/package.json is bumped to match so the
+      # notice below stays quiet. The tag still wins.
+      #
+      # The earlier 0.0.0-ci.N tags were not merely a different style. Because a
+      # tag with a prerelease identifier makes electron-builder name its
+      # metadata after that channel, a v0.0.0-ci.9 build published ci.yml,
+      # ci-mac.yml and ci-linux.yml. The shipped app does not ask for those: both
+      # the publish URL and initUpdater point at releases/latest/download, which
+      # serves latest*.yml. So every one of those releases was invisible to the
+      # updater, and a client on 0.0.0-ci.9 would 404 looking for latest.yml on
+      # the release it had been pointed at. A plain v0.0.1 writes latest*.yml and
+      # is the first tag that installed builds can actually see.
+      #
+      # So a tag that any installed build is meant to discover must be a plain
+      # release: no prerelease identifier on it. Prerelease identifiers are still
+      # fine for a pre-1.0 historical line, where nothing is expected to update
+      # into it. The 0.0.0-alpha.1 to .5 tags are that line, re-cut from the same
+      # commits as the 0.0.0-ci.N tags they replace, and they are marked
+      # prerelease on the GitHub release so they can never contend for Latest.
+      # If a pre-release feed is ever genuinely wanted by users, it needs a
+      # distinct publish URL and an explicit channel, not a tag the main feed
+      # cannot read.
       - name: Set version from tag
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -125,6 +153,13 @@ jobs:
       # release asset, so a *.yml glob would have all three legs collide on it.
       # The remaining *.yml is whatever updater metadata electron-builder wrote,
       # which is named after the tag's release channel and so is not known here.
+      #
+      # retention-days is 1, GitHub's floor, because these artifacts are a
+      # hand-off to the release job in this same run and nothing else: once the
+      # assets are on the Release page they are byte-for-byte duplicates of
+      # files already stored, and at 7 days thirteen release runs had piled up
+      # 7.1 GB of copies. One day is the safety net for a failed publish; the
+      # release job deletes them explicitly the moment it has succeeded.
       - uses: actions/upload-artifact@v7
         with:
           name: bloom-${{ matrix.name }}
@@ -137,7 +172,7 @@ jobs:
             apps/client/out-dist/*.yml
             !apps/client/out-dist/builder-debug.yml
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   release:
     name: Publish GitHub Release
@@ -256,3 +291,32 @@ jobs:
             echo
             echo "Auto-update feed: https://github.com/${{ github.repository }}/releases/latest/download"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # The release exists and lists every asset, so the build artifacts have
+      # done their only job and are now a second full copy of the release
+      # (~550 MB for a three-leg run). Delete them now rather than waiting out
+      # the one-day retention.
+      #
+      # `if: success()` is the point: a failed publish is the one case where
+      # the artifacts are the only surviving copy, and the re-run needs them to
+      # diagnose and republish. The delete targets artifacts/workflow_run_id ==
+      # this run's id, never a blanket purge.
+      - name: Drop the build artifacts
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.workflow_run.id == $RUN_ID) | .id" > /tmp/ids.txt
+          found=$(wc -l < /tmp/ids.txt | tr -d ' ')
+          deleted=0
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            if gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" >/dev/null 2>&1; then
+              deleted=$((deleted + 1))
+            else
+              echo "::warning::could not delete artifact $id"
+            fi
+          done < /tmp/ids.txt
+          echo "freed $deleted of $found artifacts from this run"

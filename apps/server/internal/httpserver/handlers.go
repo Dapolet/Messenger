@@ -6,7 +6,9 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ import (
 
 	"bloom/server/internal/auth"
 	"bloom/server/internal/chats"
+	"bloom/server/internal/config"
 	"bloom/server/internal/messages"
 	"bloom/server/internal/rpc"
 	"bloom/server/internal/store"
@@ -164,6 +167,9 @@ func (h *Handlers) verifyCode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "verification failed")
 		return
 	}
+	// The web build keeps its long-lived token in this cookie instead of JS
+	// storage; the desktop build reads the same token from the response body.
+	h.setRefreshCookie(w, r, res.RefreshToken, h.deps.Config.RefreshTokenTTL)
 	writeJSON(w, http.StatusOK, authJSON(res))
 }
 
@@ -181,18 +187,100 @@ func (h *Handlers) refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	res, err := h.deps.Auth.Refresh(r.Context(), body.RefreshToken, h.ip(r),
+	// The cookie is the web build's transport for the refresh token; the body is
+	// the desktop build's (the keychain path, where the value must not live in a
+	// cookie). An empty body means cookie mode.
+	token := body.RefreshToken
+	if token == "" {
+		if c, err := r.Cookie(refreshCookieName); err == nil {
+			token = c.Value
+		}
+	}
+	res, err := h.deps.Auth.Refresh(r.Context(), token, h.ip(r),
 		auth.DeviceInfo{Name: body.Device.Name, Platform: body.Device.Platform,
 			UserAgent: body.Device.UserAgent, IP: h.ip(r), ID: body.Device.ID})
 	switch {
 	case errors.Is(err, auth.ErrInvalidToken), errors.Is(err, auth.ErrSessionRevoked):
+		// The presented token is gone; drop the cookie so a stale web build does
+		// not keep re-presenting it on every boot.
+		h.clearRefreshCookie(w, r)
 		writeError(w, http.StatusUnauthorized, "invalid session token")
 		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "refresh failed")
 		return
 	}
+	// The rotated token replaces the cookie, keeping web mode in step with the
+	// rotation the body path goes through.
+	h.setRefreshCookie(w, r, res.RefreshToken, h.deps.Config.RefreshTokenTTL)
 	writeJSON(w, http.StatusOK, authJSON(res))
+}
+
+// refreshCookieName is the HttpOnly refresh-token cookie that the web build
+// uses in place of JS-visible storage (localStorage is readable by any injected
+// script). The desktop build never reads it: its requests carry no credentials,
+// so the value is only ever returned in the response body for the keychain.
+// Several tabs on the same device share that device's single session row, so
+// the rotation races here are exactly the ones the shared localStorage scheme
+// already had -- cookie mode is no worse.
+const refreshCookieName = "bloom_refresh"
+
+func (h *Handlers) setRefreshCookie(w http.ResponseWriter, r *http.Request, token string, ttl time.Duration) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isSecureRequest(h.deps.Config, r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(ttl.Seconds()),
+	})
+	w.Header().Add("Vary", "Cookie")
+}
+
+func (h *Handlers) clearRefreshCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     refreshCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isSecureRequest(h.deps.Config, r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
+	w.Header().Add("Vary", "Cookie")
+}
+
+// isSecureRequest reports whether the response travels over TLS, either
+// directly or through a proxy that forwarded the scheme.
+//
+// The forwarded scheme is believed only from a configured trusted proxy, for the
+// same reason ClientIP gates X-Forwarded-For on the same list: the header is
+// attacker-controlled by anyone who can reach the origin directly. Where
+// ClientIP that only weakens a rate-limit key, but here it decides the Secure
+// cookie flag and whether HSTS is armed, so an untrusted hop must not be able to
+// speak for the transport.
+//
+// Trusting nothing is the safe direction. A deployment that terminates TLS at a
+// proxy it has not listed sees a false negative -- the cookie loses Secure and
+// HSTS is skipped -- which degrades transport protection, whereas the false
+// positive would assert https over a plaintext connection.
+func isSecureRequest(cfg *config.Config, r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		return false
+	}
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		peer = r.RemoteAddr
+	}
+	addr, err := netip.ParseAddr(peer)
+	if err != nil || !cfg.TrustsProxy(addr) {
+		return false
+	}
+	return true
 }
 
 func authJSON(res *auth.AuthResult) map[string]any {
@@ -240,6 +328,9 @@ func (h *Handlers) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.deps.Gateway.RevokeSession(r.Context(), sid)
+	// The web build's refresh cookie must not outlive the session it names, or
+	// the next boot would revive a session the user just revoked.
+	h.clearRefreshCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -603,9 +694,17 @@ func chatPageJSON(msgs []*rpc.Message, watermark, peerDelivered, peerRead uint64
 
 // searchKinds maps the client's filter chips onto the stored messages.kind
 // column. "" means "no filter". Unknown values make the handler 400.
+//
+// Every kind that kindFromRow can emit belongs here, because a kind missing from
+// this map is one the index projects (see the file-name leaves in migration
+// 0021) but the API refuses to filter on — the 400 is unreachable-looking from
+// the client's side and invisible to the store-level tests, which call the
+// service directly and never traverse this handler. TestSearchKindsCoversEveryStoredKind
+// keeps the two sets in step.
 var searchKinds = map[string]string{
 	"": "", "text": "text", "media": "media", "file": "file",
 	"voice": "voice", "video": "video", "sticker": "sticker",
+	"gif":      "gif",
 	"location": "location", "contact": "contact", "poll": "poll",
 }
 
@@ -748,6 +847,17 @@ func (h *Handlers) msgErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, messages.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no messages")
+	case errors.Is(err, messages.ErrSendRateLimited):
+		// Retry-After is the whole reason the throttle returns a duration: a
+		// client can stop composing and re-enable its composer on a timer
+		// instead of retrying into another refusal.
+		var throttle *messages.ThrottleError
+		wait := time.Minute
+		if errors.As(err, &throttle) && throttle.RetryAfter > 0 {
+			wait = throttle.RetryAfter
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		writeError(w, http.StatusTooManyRequests, "sending too fast")
 	default:
 		writeError(w, http.StatusInternalServerError, "message query failed")
 	}

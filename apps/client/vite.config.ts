@@ -16,6 +16,11 @@ export default defineConfig({
       "@shared": resolve("../../packages/shared/gen/ts"),
     },
   },
+  server: {
+    // A dev session must not advertise the renderer on the LAN; only the
+    // developer's own browser (or Electron) may reach it.
+    host: "127.0.0.1",
+  },
   build: {
     // Kept out of out/ so electron-builder's `out/**` glob doesn't swallow it.
     outDir: resolve("dist-web"),

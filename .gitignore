@@ -16,12 +16,20 @@ coverage/
 *.log
 .env
 .env.local
+.venv/
+venv/
+__pycache__/
 .DS_Store
 .vite/
+# Host-side Go build cache, bind-mounted into the `server` container by
+# infra/docker-compose.yml. Disposable by design; see that file's note on why it
+# is not a named volume.
+.docker-cache/
 apps/server/bin/
 apps/server/tmp/
 *.tsbuildinfo
 docs
 notes.md
-Uni(IGNORE)
+.opencode
+.vscode
 

@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -16,10 +16,12 @@ import (
 
 	"bloom/server/internal/auth"
 	"bloom/server/internal/chats"
+	"bloom/server/internal/config"
 	"bloom/server/internal/messages"
 	"bloom/server/internal/observability"
 	"bloom/server/internal/presence"
 	pushsvc "bloom/server/internal/push"
+	"bloom/server/internal/ratelimit"
 	"bloom/server/internal/rpc"
 	"bloom/server/internal/store"
 	internalSync "bloom/server/internal/sync"
@@ -32,6 +34,7 @@ import (
 // socket via classifyChannel.
 type Gateway struct {
 	logger   *slog.Logger
+	cfg      *config.Config
 	rdb      *redis.Client
 	db       *store.DB
 	metrics  *observability.Metrics
@@ -43,6 +46,11 @@ type Gateway struct {
 	sync     *internalSync.Detector
 	users    *users.Service
 	push     *pushsvc.Service
+
+	// wsLimiter bounds upgrade attempts per client address so the (cheap)
+	// handshake path cannot be used to hammer token validation or spin up
+	// unbounded sockets.
+	wsLimiter *ratelimit.Limiter
 
 	mu      sync.RWMutex
 	clients map[*Client]struct{}
@@ -64,8 +72,11 @@ type lastSeenEntry struct {
 	fetchedAt time.Time
 }
 
-// New wires the gateway with the service composition used by cmd/api.
-func New(logger *slog.Logger, rdb *redis.Client, db *store.DB,
+// New wires the gateway with the service composition used by cmd/api. cfg feeds
+// the handshake rate limit and the production Origin allowlist; rdb is shared
+// with the auth service so session liveness and the per-IP limits are one view
+// of Redis.
+func New(logger *slog.Logger, cfg *config.Config, rdb *redis.Client, db *store.DB,
 	metrics *observability.Metrics, authSvc *auth.AuthService,
 	chatsSvc *chats.Service, messagesSvc *messages.Service,
 	presenceSvc *presence.Service, typingSvc *typing.Service,
@@ -73,36 +84,67 @@ func New(logger *slog.Logger, rdb *redis.Client, db *store.DB,
 ) *Gateway {
 
 	return &Gateway{
-		logger:    logger,
-		rdb:       rdb,
-		db:        db,
-		metrics:   metrics,
-		auth:      authSvc,
-		chats:     chatsSvc,
-		messages:  messagesSvc,
-		presence:  presenceSvc,
-		typing:    typingSvc,
-		sync:      syncSvc,
-		users:     usersSvc,
-		clients:   make(map[*Client]struct{}),
-		subbed:    make(map[string]struct{}),
-		privChats: make(map[string]lastSeenEntry),
+		logger:     logger,
+		cfg:        cfg,
+		rdb:        rdb,
+		db:         db,
+		metrics:    metrics,
+		auth:       authSvc,
+		chats:      chatsSvc,
+		messages:   messagesSvc,
+		presence:   presenceSvc,
+		typing:     typingSvc,
+		sync:       syncSvc,
+		users:      usersSvc,
+		wsLimiter:  ratelimit.New(rdb, "ws", cfg.WSHandshakeLimit, time.Minute),
+		clients:    make(map[*Client]struct{}),
+		subbed:     make(map[string]struct{}),
+		privChats:  make(map[string]lastSeenEntry),
 	}
 }
 
-// clientIP best-effort extracts the peer address behind the reverse proxy.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			return strings.TrimSpace(xff[:i])
+// wsPrefix is the Sec-WebSocket-Protocol subprotocol that carries the access
+// token ("bloom.auth.<jwt>"). The token used to ride in the query string, where
+// nginx, HAProxy and every access-log collector record it verbatim; the
+// subprotocol is negotiated only on the upgrade and is not part of the request
+// line or the URL field most log formats emit.
+const wsPrefix = "bloom.auth."
+
+// wsToken extracts the access token offered as a Sec-WebSocket-Protocol
+// subprotocol, tolerating a list (a client may offer other protocols too).
+func wsToken(r *http.Request) string {
+	for _, v := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for _, sp := range strings.Split(v, ",") {
+			if t, ok := strings.CutPrefix(strings.TrimSpace(sp), wsPrefix); ok {
+				return t
+			}
 		}
-		return strings.TrimSpace(xff)
 	}
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return ip
+	return ""
+}
+
+func wsSubprotocol(token string) string { return wsPrefix + token }
+
+// wsOriginPatterns converts the CORS allowlist into the host patterns the
+// websocket library matches an Origin header against (it compares `host`, not
+// the full origin, so the scheme is stripped). Browsers always send Origin on a
+// WebSocket upgrade; desktop clients commonly send none, and authenticateOrigin
+// admits an absent Origin -- which is safe for a credentialed endpoint because
+// a cross-site *browser* request cannot omit it.
+//
+// Production cannot reach here with an empty list (config.validateProduction
+// refuses the boot); outside production the origin is unchecked by the same
+// permissive rule the HTTP CORS reflection uses.
+func (g *Gateway) wsOriginPatterns() []string {
+	out := make([]string, 0, len(g.cfg.CORSOrigins))
+	for _, o := range g.cfg.CORSOrigins {
+		if u, err := url.Parse(o); err == nil && u.Host != "" {
+			out = append(out, u.Host)
+			continue
+		}
+		out = append(out, strings.Trim(o, "/"))
 	}
-	return r.RemoteAddr
+	return out
 }
 
 // HandleWS upgrades an authenticated request into a Client connection.
@@ -146,7 +188,19 @@ func (g *Gateway) Stop() {
 }
 
 func (g *Gateway) HandleWS(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
+	// One identity feeds every per-IP ceiling: the handshake limiter below and
+	// the auth service's OTP limits share Config.ClientIP, so a caller cannot
+	// mint a fresh budget for the websocket by varying a header the REST side
+	// would not believe.
+	ip := g.cfg.ClientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	if ok, _, err := g.wsLimiter.Allow(r.Context(), ip); err != nil {
+		g.logger.Warn("ws: handshake rate limit check failed", "error", err)
+	} else if !ok {
+		http.Error(w, "handshake rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
+
+	token := wsToken(r)
 	if token == "" {
 		http.Error(w, "missing token", http.StatusUnauthorized)
 		return
@@ -156,17 +210,35 @@ func (g *Gateway) HandleWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid token", http.StatusUnauthorized)
 		return
 	}
-	uid := claims.Subject
-	sessionID := claims.SessionID
+	// The JWT alone says the token was signed by us; liveness is a separate
+	// property and must be checked on the socket too, or a revoked session
+	// stays able to connect until the access token expires. This mirrors the
+	// requireAuth middleware on the REST side.
+	uid, err := g.auth.ResolveSession(r.Context(), claims.SessionID)
+	if err != nil {
+		http.Error(w, "session revoked", http.StatusUnauthorized)
+		return
+	}
+
 	// The socket must outlive the HTTP request: net/http cancels r.Context()
 	// as soon as the handler returns, so derive from Background instead.
 	ctx, cancel := context.WithCancel(context.Background())
 
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		// TLS terminates at the reverse proxy in production; Origin is
-		// intentionally unchecked for the desktop/dev client.
-		InsecureSkipVerify: true,
-	})
+	opts := &websocket.AcceptOptions{
+		// Echo the negotiated subprotocol so the browser and the Go client see
+		// an unambiguous agreement rather than a silent no-pick.
+		Subprotocols: []string{wsSubprotocol(token)},
+	}
+	if g.cfg.AppEnv == "production" {
+		// TLS terminates at the reverse proxy; the Origin allowlist is the
+		// cross-site check that replaces the old blanket InsecureSkipVerify.
+		opts.OriginPatterns = g.wsOriginPatterns()
+	} else {
+		// One-box dev: desktop clients send no Origin, and the browser build on
+		// localhost:5173 is not in any allowlist yet.
+		opts.InsecureSkipVerify = true
+	}
+	conn, err := websocket.Accept(w, r, opts)
 	if err != nil {
 		cancel()
 		return
@@ -184,8 +256,8 @@ func (g *Gateway) HandleWS(w http.ResponseWriter, r *http.Request) {
 		gw:           g,
 		conn:         conn,
 		userID:       uid,
-		sessionID:    sessionID,
-		ip:           clientIP(r),
+		sessionID:    claims.SessionID,
+		ip:           ip,
 		chatIDs:      chatIDs,
 		presenceSubs: make(map[string]struct{}),
 		out:          make(chan []byte, 64),
@@ -198,7 +270,7 @@ func (g *Gateway) HandleWS(w http.ResponseWriter, r *http.Request) {
 		c.sendHello(users.ToProto(u, true))
 	}
 	g.metrics.WSConnections.Inc()
-	g.logger.Info("ws connected", "user", uid, "session", sessionID, "ip", clientIP(r))
+	g.logger.Info("ws connected", "user", uid, "session", claims.SessionID, "ip", ip)
 
 	go c.writeLoop()
 	go c.readLoop()

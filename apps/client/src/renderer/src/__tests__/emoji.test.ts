@@ -1,21 +1,15 @@
 import { describe, expect, it } from "vitest"
-import { readFileSync } from "node:fs"
-import { fileURLToPath } from "node:url"
 
 import { insertEmojiAtCursor } from "../ui/helpers"
+import { PICKER_EMOJI } from "../ui/conversation/pickerData"
 
 /**
- * The picker list is a plain array in Conversation.tsx, read as source rather
- * than imported: it is not exported, and importing Conversation.tsx would pull
- * the whole component tree (and its Electron-only imports) into a unit test for
- * what is really a data-integrity check.
+ * The picker list used to be scraped out of Conversation.tsx as source text,
+ * because it was unexported and importing that module would have dragged the
+ * whole component tree into a unit test for what is really a data-integrity
+ * check. Now that the data lives in its own module, the import is honest and
+ * the test no longer breaks when the file is split up.
  */
-const source = readFileSync(
-  fileURLToPath(new URL("../ui/Conversation.tsx", import.meta.url)),
-  "utf8",
-)
-const block = source.split("const PICKER_EMOJI = [")[1]?.split("\n]")[0] ?? ""
-const PICKER_EMOJI: string[] = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1] ?? "")
 
 /** Mirrors maxEmojiLen in apps/server/internal/messages/service.go. */
 const SERVER_EMOJI_RUNE_CAP = 16

@@ -5,6 +5,7 @@ import { SendMessageSchema, type Message as MessageShape } from "@bloom/shared"
 import * as api from "../api"
 import { messagesStore, useStore } from "../stores"
 import { msgExcerpt, displayName } from "./helpers"
+import { Button } from "./primitives"
 import * as I from "./icons"
 
 /**
@@ -113,17 +114,19 @@ export function ChannelPostFooter({
 
   return (
     <div ref={elRef} className="mt-1 pl-1">
-      <div className="flex items-center gap-3 text-xs text-muted">
+      <div className="flex items-center gap-3 text-meta text-muted">
         <span>{t("group.views", { count: views })}</span>
         {showDiscussion && (
-          <button
+          <Button
+            size="sm"
+            variant="ghost"
             onClick={() => setExpanded((v) => !v)}
             aria-expanded={expanded}
-            className="flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 transition hover:bg-elevated hover:text-text"
+            className="px-1.5 hover:bg-elevated active:bg-elevated"
           >
             <I.ReplyIcon className="h-3.5 w-3.5" />
             {count === 0 ? t("group.newThread") : t("group.comments", { count })}
-          </button>
+          </Button>
         )}
       </div>
 
@@ -361,18 +364,18 @@ function ReplyThread({
         <button
           onClick={() => void loadOlder()}
           disabled={loadingOlder}
-          className="mt-1.5 text-xs text-accent transition hover:underline disabled:opacity-50"
+          className="mt-1.5 text-meta text-accent transition hover:underline disabled:opacity-50"
         >
           {loadingOlder ? t("group.loadingReplies") : t("group.loadOlderReplies")}
         </button>
       )}
 
       {loading ? (
-        <p className="py-1.5 text-xs text-muted">{t("group.loadingReplies")}</p>
+        <p className="py-1.5 text-meta text-muted">{t("group.loadingReplies")}</p>
       ) : merged.length > 0 ? (
         <ul className="grid gap-1.5 py-1.5">
           {merged.map((r) => (
-            <li key={r.id} className="text-xs leading-snug">
+            <li key={r.id} className="text-meta leading-snug">
               {/* The name is blank only while the lookup is in flight, which is
                   brief and does not shift the row. */}
               <span className="font-medium text-text">{names[r.senderId] ?? ""}</span>{" "}
@@ -381,10 +384,10 @@ function ReplyThread({
           ))}
         </ul>
       ) : (
-        <p className="py-1.5 text-xs text-muted">{t("group.noComments")}</p>
+        <p className="py-1.5 text-meta text-muted">{t("group.noComments")}</p>
       )}
 
-      {error && <p className="py-1 text-xs text-danger">{error}</p>}
+      {error && <p className="py-1 text-meta text-danger">{error}</p>}
 
       {canReply ? (
         <div className="flex items-end gap-2 pb-1.5">
@@ -398,21 +401,23 @@ function ReplyThread({
               }
             }}
             rows={1}
+            aria-label={t("group.commentPlaceholder")}
             placeholder={t("group.commentPlaceholder")}
-            className="min-h-[2rem] flex-1 resize-none rounded-lg border border-border bg-elevated px-2 py-1.5 text-sm text-text outline-none focus:border-accent"
+            className="min-h-[2rem] flex-1 resize-none rounded-lg border border-border bg-elevated px-2 py-1.5 text-body text-text outline-none focus:border-accent"
           />
-          <button
+          <Button
+            size="sm"
+            variant="primary"
             onClick={() => void submit()}
             disabled={sending || text.trim() === ""}
-            className="rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-white transition disabled:opacity-40"
           >
             {t("group.sendComment")}
-          </button>
+          </Button>
         </div>
       ) : discussionsEnabled ? (
         // A subscriber who cannot reply still reads the discussion. Saying so is
         // better than an input that silently refuses every send.
-        <p className="pb-1.5 text-xs text-muted">{t("group.cannotReply")}</p>
+        <p className="pb-1.5 text-meta text-muted">{t("group.cannotReply")}</p>
       ) : null}
     </div>
   )

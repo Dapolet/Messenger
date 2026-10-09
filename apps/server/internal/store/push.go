@@ -24,12 +24,19 @@ type PushTarget struct {
 	Auth           string
 }
 
+// UpsertPushSubscription stores a subscription for the caller. The
+// on-conflict upsert keeps the endpoint owned by the user who first registered
+// it: the update branch is guarded with `where user_id = $1`, so re-subscribing
+// on the same endpoint (browser refresh, token rotation) refreshes the keys for
+// the rightful owner while an attacker who knows someone else's endpoint cannot
+// overwrite the user_id to hijack their push stream.
 func (db *DB) UpsertPushSubscription(ctx context.Context, userID, endpoint, p256dh, authKey string) error {
 	_, err := db.Pool.Exec(ctx, `
 		insert into push_subscriptions (user_id, endpoint, p256dh, auth)
 		values ($1::uuid, $2, $3, $4)
 		on conflict (endpoint) do update
-		set user_id = $1::uuid, p256dh = $3, auth = $4, updated_at = now()`,
+		set user_id = $1::uuid, p256dh = $3, auth = $4, updated_at = now()
+		where push_subscriptions.user_id = $1::uuid`,
 		userID, endpoint, p256dh, authKey)
 	return err
 }

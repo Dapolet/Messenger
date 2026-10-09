@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"bloom/server/internal/rpc"
 )
@@ -109,6 +110,47 @@ func TestMarshalContentTextEntities(t *testing.T) {
 	// Unknown entity types are rejected.
 	if _, _, err := marshalContent(textWithEntities("hi", []*rpc.TextEntity{ent(rpc.EntityType(99), 0, 2)})); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("unknown type: err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestMarshalContentURLEntitySchemes(t *testing.T) {
+	// A URL entity renders as an anchor in the client, so only http(s) spans
+	// may be stored (see safeURLEntity). Every other scheme — and a span that
+	// does not parse as an absolute URL at all — must be refused so a message
+	// can never carry a clickable script or file.
+	urlEntity := func(url, text string) *rpc.MessageContent {
+		offset := strings.Index(text, url)
+		return textWithEntities(text, []*rpc.TextEntity{ent(rpc.EntityType_ENTITY_TYPE_URL, uint32(offset), uint32(len(url)))})
+	}
+
+	for _, url := range []string{
+		"https://bloom.dev/x?q=1",
+		"https://example.com/a%20b",
+		"http://192.168.0.2:9000/obj",
+		"HTTP://EXAMPLE.com/Uppercase",
+	} {
+		if _, _, err := marshalContent(urlEntity(url, "see "+url+" now")); err != nil {
+			t.Errorf("url %q: err = %v, want accepted", url, err)
+		}
+	}
+
+	for _, url := range []string{
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"file:///etc/hosts",
+		"ftp://example.com/file",
+		"about:blank",
+		"example.com/no-scheme",
+	} {
+		if _, _, err := marshalContent(urlEntity(url, "go "+url)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("url %q: err = %v, want ErrInvalid", url, err)
+		}
+	}
+
+	// A whole-text entity equal to a plain http(s) URL with no surrounding
+	// prose is the common compose shape and stays accepted.
+	if _, _, err := marshalContent(urlEntity("https://bloom.dev", "https://bloom.dev")); err != nil {
+		t.Errorf("bare url: err = %v, want accepted", err)
 	}
 }
 
@@ -459,5 +501,80 @@ func TestMarshalContentPoll(t *testing.T) {
 	}
 	if stored.GetOptions()[0].GetId() != 1 || stored.GetOptions()[0].GetVotes() != 0 {
 		t.Fatalf("options not stripped/renumbered: %+v", stored.GetOptions()[0])
+	}
+}
+
+// TestResolveContentLocation pins that a location survives the send path.
+//
+// marshalContent has always handled this case; resolveContent -- which every
+// send path actually calls -- did not, so a location fell to the default arm and
+// was refused as "empty content" while the client shipped a LocationBubble, a
+// sendLocation helper and a "location" outbox kind. Nothing failed loudly, so the
+// gap survived. The kind assertion is the part that matters: an arm that
+// resolved but stored the wrong kind would still render as the wrong bubble.
+func TestResolveContentLocation(t *testing.T) {
+	s := &Service{}
+
+	b, kind, err := s.resolveContent(context.Background(), "owner", locationContent(51.5, -0.12, "London"))
+	if err != nil {
+		t.Fatalf("resolve location: %v", err)
+	}
+	if kind != "location" {
+		t.Fatalf("kind = %q, want location", kind)
+	}
+	var out rpc.MessageContent
+	if err := protojson.Unmarshal(b, &out); err != nil {
+		t.Fatalf("unmarshal location: %v", err)
+	}
+	loc := out.GetLocation()
+	if loc == nil {
+		t.Fatalf("stored payload has no location: %s", b)
+	}
+	if loc.GetLatitude() != 51.5 || loc.GetLongitude() != -0.12 || loc.GetName() != "London" {
+		t.Fatalf("location mangled: %+v", loc)
+	}
+}
+
+// TestResolveContentLocationStillValidated guards the reason the arm is thin:
+// there is no file to resolve, so marshalContent's bounds are the only check.
+func TestResolveContentLocationStillValidated(t *testing.T) {
+	s := &Service{}
+	for _, tc := range []struct {
+		name string
+		in   *rpc.MessageContent
+	}{
+		{"lat out of range", locationContent(91, 0, "")},
+		{"lng out of range", locationContent(0, 181, "")},
+		{"oversize name", locationContent(0, 0, strings.Repeat("n", maxLocationNameLen+1))},
+	} {
+		if _, _, err := s.resolveContent(context.Background(), "owner", tc.in); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", tc.name, err)
+		}
+	}
+}
+
+// TestResolveContentEmptyVersusUnsupported keeps the two default-arm failures
+// distinct. One message for both is what made the missing Location arm read as
+// a malformed payload instead of a missing feature.
+func TestResolveContentEmptyVersusUnsupported(t *testing.T) {
+	s := &Service{}
+	_, _, err := s.resolveContent(context.Background(), "owner", nil)
+	if err == nil || !strings.Contains(err.Error(), "empty content") {
+		t.Fatalf("absent oneof: err = %v, want empty content", err)
+	}
+
+	// Built from binary, because that is how the gateway decodes. A oneof
+	// carrying oneof field 11 -- a kind this build has no arm for -- leaves
+	// GetType nil but preserves the bytes as unknown fields. protojson would
+	// have refused the same payload outright, so the test has to use the
+	// permissive decoder the real path uses.
+	raw := []byte{0x5a, 0x02, 0x0a, 0x00} // field 11, LEN 2, inner field 1 LEN 0
+	unknown := &rpc.MessageContent{}
+	if err := proto.Unmarshal(raw, unknown); err != nil {
+		t.Fatalf("build unknown-kind content: %v", err)
+	}
+	_, _, err = s.resolveContent(context.Background(), "owner", unknown)
+	if err == nil || !strings.Contains(err.Error(), "unsupported content kind") {
+		t.Fatalf("unknown kind: err = %v, want unsupported content kind", err)
 	}
 }

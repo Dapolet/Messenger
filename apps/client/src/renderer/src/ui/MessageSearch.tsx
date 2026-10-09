@@ -4,6 +4,7 @@ import type { Message, User } from "@bloom/shared"
 import * as api from "../api"
 import { fmtChatTime, isSelf, msgExcerpt } from "./helpers"
 import { Avatar } from "./Avatar"
+import { IconButton, useEscape, useFocusTrap } from "./primitives"
 import * as I from "./icons"
 
 const DEBOUNCE_MS = 220
@@ -56,6 +57,12 @@ export function MessageSearch({
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const inputRef = useRef<HTMLInputElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  // Full-bleed overlay rather than a centred card, so it keeps its own shell --
+  // but it is still modal, and it needs the trap and the document-level Escape
+  // that the old input-local handler could not provide.
+  useFocusTrap(panelRef, true)
+  useEscape(true, onClose)
 
   const q = query.trim()
 
@@ -116,8 +123,10 @@ export function MessageSearch({
 
   return (
     <div
+      ref={panelRef}
       className="absolute inset-0 z-30 flex flex-col bg-bg/95 backdrop-blur-sm"
       role="dialog"
+      aria-modal="true"
       aria-label={t("search.title")}
     >
       <div className="flex items-center gap-2 border-b border-border px-4 py-3">
@@ -125,53 +134,45 @@ export function MessageSearch({
           ref={inputRef}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault()
-              onClose()
-            }
-          }}
           placeholder={t("search.placeholder")}
           aria-label={t("search.placeholder")}
-          className="flex-1 bg-transparent text-sm text-text outline-none placeholder:text-muted/60"
+          className="flex-1 bg-transparent text-body text-text outline-none placeholder:text-placeholder"
         />
-        <button
-          onClick={onClose}
-          className="rounded-lg p-1.5 text-muted transition hover:bg-elevated hover:text-text"
-          aria-label={t("common.close")}
-        >
+        {/* Escape used to be bound to the input alone, so it stopped working the
+            moment focus moved to a result row. */}
+        <IconButton onClick={onClose} label={t("common.close")} size="sm">
           <I.CloseIcon className="h-4 w-4" />
-        </button>
+        </IconButton>
       </div>
 
       <div className="flex-1 overflow-y-auto px-2 py-2">
         {!q ? (
-          <p className="px-2 py-6 text-center text-sm text-muted">{t("search.hint")}</p>
+          <p className="px-2 py-6 text-center text-body text-muted">{t("search.hint")}</p>
         ) : error ? (
-          <p className="px-2 py-6 text-center text-sm text-danger">{error}</p>
+          <p className="px-2 py-6 text-center text-body text-danger">{error}</p>
         ) : busy && hits.length === 0 ? (
-          <p className="px-2 py-6 text-center text-sm text-muted">{t("search.searching")}</p>
+          <p className="px-2 py-6 text-center text-body text-muted">{t("search.searching")}</p>
         ) : hits.length === 0 ? (
-          <p className="px-2 py-6 text-center text-sm text-muted">{t("search.empty")}</p>
+          <p className="px-2 py-6 text-center text-body text-muted">{t("search.empty")}</p>
         ) : (
           <>
             {rendered.map(({ msg, parts }) => (
               <button
                 key={msg.id}
                 onClick={() => onPick(msg.seq)}
-                className="flex w-full items-start gap-3 rounded-xl px-2 py-2 text-left transition hover:bg-elevated"
+                className="flex w-full items-start gap-3 rounded-xl px-2 py-2 text-left transition hover:bg-elevated active:bg-elevated"
               >
                 <Avatar name={isSelf(msg, self.id) ? t("search.you") : t("search.someone")} size="sm" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="truncate text-xs font-medium text-muted">
+                    <span className="truncate text-meta font-medium text-muted">
                       {isSelf(msg, self.id) ? t("search.you") : t("search.someone")}
                     </span>
-                    <span className="shrink-0 text-[11px] text-muted">
+                    <span className="shrink-0 text-micro text-muted">
                       {fmtChatTime(new Date(Number(msg.createdAt)))}
                     </span>
                   </div>
-                  <p className="truncate text-sm text-text">
+                  <p className="truncate text-body text-text">
                     {parts[0]}
                     {parts[1] && <mark className="rounded bg-accent/30 px-0.5 text-text">{parts[1]}</mark>}
                     {parts[2]}
@@ -183,7 +184,7 @@ export function MessageSearch({
               <button
                 onClick={() => void loadMore()}
                 disabled={loadingMore}
-                className="mt-2 w-full rounded-lg py-2 text-sm text-accent transition hover:bg-elevated disabled:opacity-50"
+                className="mt-2 w-full rounded-lg py-2 text-body text-accent transition hover:bg-elevated active:bg-elevated disabled:opacity-50"
               >
                 {loadingMore ? t("search.loadingMore") : t("search.loadMore")}
               </button>

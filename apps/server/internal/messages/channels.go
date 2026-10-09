@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/perms"
 	"bloom/server/internal/rpc"
 	"bloom/server/internal/store"
@@ -253,7 +254,20 @@ func (s *Service) SetDiscussions(ctx context.Context, uid, chatID string, enable
 	if kind != "channel" {
 		return fmt.Errorf("%w: discussions are a channel feature", ErrInvalid)
 	}
-	return s.db.SetDiscussionsEnabled(ctx, chatID, enabled)
+	if err := s.db.SetDiscussionsEnabled(ctx, chatID, enabled); err != nil {
+		return err
+	}
+	// Turning discussions off closes the reply surface for every subscriber of
+	// the channel at once, which is a moderation act rather than a preference, so
+	// it is worth a row of its own even though the write is one boolean.
+	audit.Record(ctx, s.audit, audit.Entry{
+		Actor:      uid,
+		Action:     audit.ActionDiscussionsSet,
+		TargetKind: audit.TargetChat,
+		TargetID:   chatID,
+		Detail:     map[string]any{"enabled": enabled},
+	})
+	return nil
 }
 
 // chatKind reads a conversation's kind inside a caller's transaction.

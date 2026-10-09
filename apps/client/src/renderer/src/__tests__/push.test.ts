@@ -242,6 +242,32 @@ describe("registerServiceWorker", () => {
     expect(register).toHaveBeenCalledWith("/sw.js", { scope: "/" })
   })
 
+  it("waits for the freshly-registered worker to activate before returning", async () => {
+    // Regression: pushManager.subscribe rejects with an InvalidStateError while
+    // the worker is still installing — which surfaced as "Your browser could
+    // not subscribe to push notifications." even though permission was granted.
+    // register() resolves early on a first visit, so the registration must be
+    // handed on only once ready resolves.
+    stubBrowser()
+    const push = await loadPush()
+    const reg = { pushManager: {} }
+    let settleReady: () => void = () => {}
+    const ready = new Promise<typeof reg>((resolve) => {
+      settleReady = () => resolve(reg)
+    })
+    stubServiceWorker({ register: vi.fn().mockResolvedValue(reg), ready })
+
+    const pending = push.registerServiceWorker()
+    let settled = false
+    void pending.then(() => {
+      settled = true
+    })
+    await new Promise((r) => setTimeout(r, 5))
+    expect(settled).toBe(false)
+    settleReady()
+    expect(await pending).toBe(reg)
+  })
+
   it("returns null instead of throwing when registration is refused", async () => {
     stubBrowser()
     const push = await loadPush()

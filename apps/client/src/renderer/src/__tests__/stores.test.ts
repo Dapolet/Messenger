@@ -246,14 +246,55 @@ describe("chats store", () => {
     expect(chatsStore.get().items[0]!.isPinned).toBe(false)
   })
 
-  it("search stores results and clears them on next query", async () => {
+  it("search stores results and leaves searchQuery to the input", async () => {
     const bob = { id: "u2", username: "bob" } as unknown as User
     apiMocks.searchUsers.mockResolvedValue([bob])
 
     await chats.search("bob")
     expect(chatsStore.get().search).toEqual([bob])
-    expect(chatsStore.get().searchQuery).toBe("bob")
+    expect(chatsStore.get().searching).toBe(false)
+    // The input owns this field. search() writing the trimmed value back ate a
+    // trailing space mid-keystroke and jumped the cursor.
+    expect(chatsStore.get().searchQuery).toBe("")
     expect(cacheMocks.cacheUsers).toHaveBeenCalledWith([bob])
+  })
+
+  it("search runs a query issued while another is still in flight", async () => {
+    // The old guard compared against chatsStore.searchQuery, which the input had
+    // already advanced by the time the debounce fired, so this second call was
+    // discarded outright and nothing retried it.
+    const alice = { id: "u1", username: "alice" } as unknown as User
+    const alicia = { id: "u3", username: "alicia" } as unknown as User
+    let releaseFirst: (u: User[]) => void = () => {}
+    apiMocks.searchUsers
+      .mockImplementationOnce(() => new Promise<User[]>((r) => (releaseFirst = r)))
+      .mockResolvedValueOnce([alicia])
+
+    const first = chats.search("ali")
+    const second = chats.search("alicia")
+
+    expect(apiMocks.searchUsers).toHaveBeenCalledTimes(2)
+    // The superseded response lands last and must not clobber the newer results.
+    releaseFirst([alice])
+    await Promise.all([first, second])
+
+    expect(chatsStore.get().search).toEqual([alicia])
+    expect(chatsStore.get().searching).toBe(false)
+  })
+
+  it("clearSearch abandons a search that is still in flight", async () => {
+    const bob = { id: "u2", username: "bob" } as unknown as User
+    let release: (u: User[]) => void = () => {}
+    apiMocks.searchUsers.mockImplementation(() => new Promise<User[]>((r) => (release = r)))
+
+    const pending = chats.search("bob")
+    chats.clearSearch()
+    release([bob])
+    await pending
+
+    // Otherwise erasing the box brings the dropdown back on its own.
+    expect(chatsStore.get().search).toEqual([])
+    expect(chatsStore.get().searching).toBe(false)
   })
 
   it("search failure falls back to an empty result set", async () => {
@@ -494,6 +535,24 @@ describe("conversation store: server message application", () => {
     expect(media.caption).toBe("caption!")
     expect(cacheMocks.enqueueOutbox).toHaveBeenCalledWith(
       expect.objectContaining({ clientMessageId: "cm-m", kind: "media", file }),
+    )
+  })
+
+  it("enqueueGif builds a gif message and persists a gif outbox row", () => {
+    messagesStore.set({ ...messagesStore.get(), chatId: "c1", selfId: "self1" })
+    const file = create(FileSchema, { id: "f1", name: "gif.gif", kind: MediaKind.PHOTO, size: 8n })
+
+    conversation.enqueueGif(file, "cm-g", "self1")
+
+    const item = messagesStore.get().items.at(-1)!
+    // Kind GIF, not MEDIA: this is what every other client keys off to animate
+    // the message, and the outbox row has to agree or a queued gif replays as
+    // media and becomes a still frame on reconnect.
+    expect(item.msg.kind).toBe(MessageKind.GIF)
+    expect(item.msg.content?.type.case).toBe("gif")
+    expect(item.optimistic).toBe(true)
+    expect(cacheMocks.enqueueOutbox).toHaveBeenCalledWith(
+      expect.objectContaining({ clientMessageId: "cm-g", kind: "gif", file }),
     )
   })
 

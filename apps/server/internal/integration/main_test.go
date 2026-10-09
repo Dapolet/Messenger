@@ -1,9 +1,9 @@
 //go:build integration
 
 // Package integration exercises the store and service layers against the
-// real dockerized PostgreSQL + Redis stack (docker-compose.yml). A dedicated
-// `bloom_test` database and Redis DB 15 are used so day-to-day dev data is never
-// touched.
+// real dockerized PostgreSQL + Redis stack (infra/docker-compose.yml). A
+// dedicated `bloom_test` database and Redis DB 15 are used so day-to-day dev
+// data is never touched.
 //
 // The suite skips only when the stack itself is unreachable. It fails loudly
 // when the stack is up but the schema does not apply or the services do not
@@ -30,7 +30,9 @@ import (
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/auth"
+	"bloom/server/internal/bots"
 	"bloom/server/internal/chats"
 	"bloom/server/internal/config"
 	"bloom/server/internal/files"
@@ -75,6 +77,8 @@ type testEnv struct {
 	messages *messages.Service
 	folders  *folders.Service
 	auth     *auth.AuthService
+	audit    *audit.Service
+	bots     *bots.Service
 
 	// files is non-nil only when MinIO is reachable; media tests gate on it.
 	files *files.Service
@@ -99,6 +103,17 @@ var errInfraUnreachable = errors.New("infra unreachable")
 // visible only to someone reading the log. A suite that cannot test the thing
 // it exists to test must not report success.
 func TestMain(m *testing.M) {
+	// The harness assembles its own config -- it opens the bucket with an
+	// explicit config.S3 and reads BLOOM_DATABASE_URL directly -- so it never
+	// reaches config.Load, and the checkout's .env has to be applied explicitly
+	// or the object-store credentials in it would never reach the suite. A
+	// malformed file is fatal here for the same reason a failed setup is: the
+	// suite would otherwise fall back to development defaults and report a pass
+	// that tested nothing.
+	if err := config.LoadEnvFile(); err != nil {
+		fmt.Fprintf(os.Stderr, "integration: %v\n", err)
+		os.Exit(1)
+	}
 	env, err := setup()
 	switch {
 	case errors.Is(err, errInfraUnreachable):
@@ -169,7 +184,25 @@ func setup() (*testEnv, error) {
 	// Object storage is optional for most integration tests: media tests skip
 	// unless MinIO is reachable, everything else runs without it. The resolver
 	// passed to messages falls back to a stub that rejects media references.
-	filesSvc, medres := openFilesOrStub(db)
+	filesSvc, medres := openFilesOrStub(db, metrics)
+
+	// Composed exactly as cmd/api does, including the audit recorder wiring, so
+	// that a test which creates a group and then reads the log is exercising the
+	// same graph production runs rather than a hand-assembled one.
+	auditSvc := audit.New(db, metrics)
+	usersSvc.SetAuditor(auditSvc)
+	chatsSvc := chats.New(db, usersSvc, presenceSvc)
+	chatsSvc.SetAuditor(auditSvc)
+	msgSvc := messages.New(db, metrics, medres)
+	msgSvc.SetAuditor(auditSvc)
+	// The bots link, closed the same way cmd/api closes it. Both directions are
+	// needed before any test can observe a command reaching a bot, so a test that
+	// found the queue empty would be testing a half-wired graph rather than the
+	// dispatch decision.
+	botSvc := bots.New(db, rdb, metrics)
+	botSvc.SetAuditRecorder(auditSvc)
+	botSvc.SetSender(msgSvc)
+	msgSvc.SetBotDispatcher(botSvc)
 	return &testEnv{
 		db:       db,
 		rdb:      rdb,
@@ -178,9 +211,11 @@ func setup() (*testEnv, error) {
 		presence: presenceSvc,
 		files:    filesSvc,
 		typing:   typing.New(rdb),
-		chats:    chats.New(db, usersSvc, presenceSvc),
-		messages: messages.New(db, metrics, medres),
+		chats:    chatsSvc,
+		messages: msgSvc,
 		folders:  folders.New(db),
+		audit:    auditSvc,
+		bots:     botSvc,
 		auth: auth.New(db, rdb, &config.Config{
 			AppEnv:          "test",
 			JWTSecret:       []byte(testJWTSecret),
@@ -194,16 +229,25 @@ func setup() (*testEnv, error) {
 
 // openFilesOrStub returns a real files service when MinIO is up, otherwise a
 // stub resolver so constructing messages never blocks on storage.
-func openFilesOrStub(db *store.DB) (*files.Service, messages.MediaResolver) {
+//
+// The credentials come from BLOOM_S3_*, the same variables the server and the e2e
+// suite read, rather than being hardcoded. They used to be minioadmin, which made
+// the suite silently only work against a default-credential object store: point
+// .env at a real key and every media test failed with "Access Denied", which
+// reads like a broken server rather than a test that was asking for the wrong
+// password. See the note in .env.example -- the objectstore credentials exist
+// twice, as MINIO_ROOT_* for the container and as BLOOM_S3_* for the server, and
+// they are meant to hold the same value.
+func openFilesOrStub(db *store.DB, metrics *observability.Metrics) (*files.Service, messages.MediaResolver) {
 	bucket, err := storage.Open(ctx, config.S3{
-		Endpoint:  "localhost:9000",
-		AccessKey: "minioadmin",
-		SecretKey: "minioadmin",
+		Endpoint:  envOr("BLOOM_S3_ENDPOINT", "localhost:9000"),
+		AccessKey: envOr("BLOOM_S3_ACCESS_KEY", "minioadmin"),
+		SecretKey: envOr("BLOOM_S3_SECRET_KEY", "minioadmin"),
 		Bucket:    "bloom-media",
 		Region:    "us-east-1",
 	})
 	if err == nil {
-		return files.New(db, bucket, 25<<20), files.New(db, bucket, 25<<20)
+		return files.New(db, metrics, bucket, 25<<20), files.New(db, metrics, bucket, 25<<20)
 	}
 	return nil, noopMedia{}
 }
@@ -240,6 +284,15 @@ func ensureDatabase(pgURL string) (string, error) {
 	}
 	u.Path = "/" + dbName
 	return u.String(), nil
+}
+
+// envOr reads a variable, falling back to the default compose also defaults to,
+// so a test and the stack it talks to cannot disagree about a credential.
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
 }
 
 // newUser mints a throwaway user with a unique principal.

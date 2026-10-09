@@ -11,7 +11,10 @@ func TestPushSubscribeRoundTrip(t *testing.T) {
 	s := start(t)
 	alice := s.signUp(t, "push-alice@example.com", "Alice")
 
-	res := s.request(t, "GET", "/v1/push/key", "", nil)
+	// The VAPID public key is credentials-adjacent (it names the push
+	// keypair the server signs with), so it now answers only to an
+	// authenticated caller like the rest of /v1.
+	res := s.request(t, "GET", "/v1/push/key", alice.AccessToken, nil)
 	var key struct {
 		PublicKey string `json:"publicKey"`
 		Enabled   bool   `json:"enabled"`

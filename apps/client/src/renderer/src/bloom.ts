@@ -12,6 +12,9 @@ import {
   ForwardMessageSchema,
   HeartbeatSchema,
   Hello,
+  InlineKeyboardContentSchema,
+  KeyboardButtonSchema,
+  KeyboardRowSchema,
   LocationContentSchema,
   MediaContentSchema,
   Message,
@@ -22,6 +25,7 @@ import {
   ReadUpToSchema,
   SendMessageSchema,
   ServerEnvelopeSchema,
+  GifContentSchema,
   StickerContentSchema,
   SyncQuerySchema,
   TypingSchema,
@@ -34,6 +38,13 @@ import {
 // the heartbeat lease, and the decode/routing of every server envelope into
 // the typed event surface the UI store subscribes to. It does NOT own the
 // access token lifecycle or reconnection policy; RealtimeConnection does.
+
+// The access token rides in the Sec-WebSocket-Protocol subprotocol, never the
+// URL. The old ?token= query string was recorded verbatim by every reverse
+// proxy and access-log collector on the path; the subprotocol is negotiated on
+// the upgrade and does not land in the request line or the log fields most
+// formats emit. Must match wsgateway.wsPrefix on the server.
+export const WS_AUTH_SUBPROTOCOL = "bloom.auth."
 
 export interface AckEvent {
   requestId: string
@@ -125,7 +136,7 @@ export class BloomSocket {
   }
 
   connect(): void {
-    const ws = new WebSocket(`${this.wsURL}?token=${encodeURIComponent(this.accessToken)}`)
+    const ws = new WebSocket(this.wsURL, [WS_AUTH_SUBPROTOCOL + this.accessToken])
     ws.binaryType = "arraybuffer"
     this.ws = ws
 
@@ -284,6 +295,29 @@ export class BloomSocket {
     })
   }
 
+  sendGif(
+    conversationId: string,
+    clientMessageId: string,
+    file: FileShape,
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "gif",
+            value: create(GifContentSchema, { file }),
+          },
+        },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
   sendLocation(
     conversationId: string,
     clientMessageId: string,
@@ -348,6 +382,48 @@ export class BloomSocket {
             case: "poll",
             value: create(PollContentSchema, {
               poll: { question: poll.question, options: poll.options, anonymous: poll.anonymous },
+            }),
+          },
+        },
+        replyToSeq,
+        clientTs: BigInt(Date.now()),
+      }),
+    })
+  }
+
+  /**
+   * Send a text message with an inline keyboard attached.
+   *
+   * The keyboard travels in the same content oneof as the text, in its own arm,
+   * so this is one frame and one server-side authorization — not a text message
+   * plus a follow-up. The server validates the grid shape (row and button counts,
+   * label and callback-data lengths) and rejects the whole message otherwise, so
+   * a client cannot ship a keyboard the renderer could not draw.
+   */
+  sendInlineKeyboard(
+    conversationId: string,
+    clientMessageId: string,
+    text: string,
+    rows: { text: string; callbackData: string }[][],
+    replyToSeq?: bigint,
+  ): void {
+    this.send({
+      case: "sendMessage",
+      value: create(SendMessageSchema, {
+        conversationId,
+        clientMessageId,
+        content: {
+          type: {
+            case: "inlineKeyboard",
+            value: create(InlineKeyboardContentSchema, {
+              text: { text },
+              inlineKeyboard: rows.map((buttons) =>
+                create(KeyboardRowSchema, {
+                  buttons: buttons.map((b) =>
+                    create(KeyboardButtonSchema, { text: b.text, callbackData: b.callbackData }),
+                  ),
+                }),
+              ),
             }),
           },
         },

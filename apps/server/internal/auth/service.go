@@ -11,6 +11,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/config"
 	"bloom/server/internal/observability"
 	"bloom/server/internal/ratelimit"
@@ -54,6 +55,11 @@ type AuthService struct {
 	metrics *observability.Metrics
 	users   *users.Service
 
+	// auditor is optional and set after construction. It used to write straight
+	// to the store through a private helper, which meant auth's five events were
+	// invisible to the metrics that now count every other event.
+	auditor audit.Recorder
+
 	codePerDest *ratelimit.Limiter
 	codePerIP   *ratelimit.Limiter
 	verifyPerIP *ratelimit.Limiter
@@ -71,6 +77,9 @@ func New(db *store.DB, rdb *redis.Client, cfg *config.Config, metrics *observabi
 		verifyPerIP: ratelimit.New(rdb, "rl:verify:ip", 10, 10*time.Minute),
 	}
 }
+
+// SetAuditor wires the audit recorder in after construction.
+func (s *AuthService) SetAuditor(a audit.Recorder) { s.auditor = a }
 
 // sessionKey is the Redis key caching session liveness for authenticated paths.
 func sessionKey(sessionID string) string { return "auth:session:" + sessionID }
@@ -116,16 +125,43 @@ func (s *AuthService) RequestCode(ctx context.Context, rawDest, kind, ip string)
 		return fmt.Errorf("auth: store code: %w", err)
 	}
 
+	// The destination is the subject, and that is the point: without it there is
+	// no trace at all of an address book being walked, one request-code call per
+	// address and no two requests for the same person.
+	//
+	// This is the one audit row an unauthenticated caller can provoke, so it is
+	// bounded by the same ceilings as the code itself -- three per destination
+	// and ten per address per ten minutes, in Redis, checked above. The rejected
+	// paths deliberately do NOT write a row: letting an attacker who has already
+	// exhausted their budget also spend database writes would turn the audit log
+	// into the amplification target it exists to help investigate. The rate-limit
+	// counter is the signal there, not the log.
+	//
+	// The destination is also the log's only personal data beyond the caller's
+	// address, so it inherits the retention story of the users table: a deployment
+	// that has to answer "delete this person's data" has to answer it here too.
+	s.record(ctx, audit.Entry{
+		Action:     audit.ActionCodeRequested,
+		TargetKind: audit.TargetSignIn,
+		TargetID:   dest,
+		Detail:     map[string]any{"kind": kind},
+		IP:         ip,
+	})
 	if kind == "email" {
 		if err := s.sendOTPEmail(dest, code); err != nil {
 			slog.Warn("auth: otp email delivery failed", "destination", dest, "error", err)
 		}
 	} else {
-		// Phone delivery (SMS gateway) arrives in Phase 2; the code is still
-		// issued and can be read from dev logs or the audit trail.
-		slog.Warn("auth: phone codes not yet delivered via SMS gateway",
-			"destination", dest, "dev_code", code)
+		// Phone delivery (SMS gateway) arrives in Phase 2; the code is issued
+		// and verified normally but never written to the log stream -- a code
+		// there is an account takeover for anyone with log access.
+		slog.Warn("auth: phone code delivery not yet wired", "destination", dest)
 	}
+	// OTPDevPrint exists so a bare dev shell can sign in without a mail
+	// server. The emitted code is the only way development and the e2e suite
+	// recover a one-time code -- the login_codes table stores an HMAC, not the
+	// plaintext -- and the flag itself is forced off in production
+	// (config.validateProduction), so the code cannot reach a prod log stream.
 	if s.cfg.OTPDevPrint && kind == "email" {
 		slog.Info("auth: otp code", "destination", dest, "code", code)
 	}
@@ -169,6 +205,17 @@ func (s *AuthService) VerifyCode(ctx context.Context, rawDest, kind, code, ip st
 	if subtle.ConstantTimeCompare([]byte(expected), []byte(lc.Hash)) != 1 {
 		_ = s.db.IncrementLoginAttempts(ctx, lc.ID)
 		s.metrics.AuthFailures.Inc()
+		// A wrong code is the only brute-force signal that was leaving no trace:
+		// the metrics counted it and the log said nothing, so "was this address
+		// being guessed at last Tuesday" had no answer. The attempt counter is in
+		// the detail because a single failure is noise and the fifth is not.
+		s.record(ctx, audit.Entry{
+			Action:     audit.ActionCodeFailed,
+			TargetKind: audit.TargetSignIn,
+			TargetID:   dest,
+			Detail:     map[string]any{"kind": kind, "attempts": lc.Attempts + 1},
+			IP:         ip,
+		})
 		return nil, ErrInvalidCode
 	}
 	if err := s.db.ConsumeLoginCode(ctx, lc.ID); err != nil {
@@ -187,13 +234,32 @@ func (s *AuthService) VerifyCode(ctx context.Context, rawDest, kind, code, ip st
 		return nil, err
 	}
 	s.metrics.AuthLogins.Inc()
-	s.audit(ctx, user.ID, "", "auth.login", map[string]any{"kind": kind}, ip)
+	s.record(ctx, audit.Entry{
+		Actor:  user.ID,
+		Action: audit.ActionLogin,
+		Detail: map[string]any{"kind": kind},
+		IP:     ip,
+	})
 	return res, nil
+}
+
+// defaultRefreshReuseWindow applies when the operator left
+// BLOOM_REFRESH_TOKEN_REUSE_WINDOW unset: 30 seconds is long enough for a
+// second tab's racing refresh to land, short enough that a stolen token stops
+// working almost immediately.
+const defaultRefreshReuseWindow = 30 * time.Second
+
+// reuseWindow returns how long a displaced verifier stays spendable.
+func (s *AuthService) reuseWindow() time.Duration {
+	if s.cfg.RefreshReuseWindow > 0 {
+		return s.cfg.RefreshReuseWindow
+	}
+	return defaultRefreshReuseWindow
 }
 
 // Refresh rotates the refresh token and returns a fresh token pair.
 func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip string, dev DeviceInfo) (*AuthResult, error) {
-	sess, err := s.db.SessionByTokenLookup(ctx, lookupHash(refreshToken))
+	sess, err := s.db.SessionByRefreshLookup(ctx, lookupHash(refreshToken))
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, ErrInvalidToken
 	}
@@ -207,8 +273,23 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip string, dev 
 		return nil, ErrInvalidToken
 	}
 	if !verifyRefreshToken(refreshToken, sess.RefreshHash) {
-		s.metrics.AuthFailures.Inc()
-		return nil, ErrInvalidToken
+		// The presented token is the disabled one (another tab raced this
+		// rotation). Accept it within the reuse window and rotate forward
+		// rather than signing the holder out; anything else is a wrong or
+		// stolen token.
+		reused := sess.PreviousRefreshAt != nil &&
+			time.Since(*sess.PreviousRefreshAt) <= s.reuseWindow() &&
+			verifyRefreshToken(refreshToken, sess.PreviousRefreshHash)
+		if !reused {
+			s.metrics.AuthFailures.Inc()
+			return nil, ErrInvalidToken
+		}
+		s.record(ctx, audit.Entry{
+			Actor:   sess.UserID,
+			Session: sess.ID,
+			Action:  audit.ActionRefreshReuse,
+			IP:      ip,
+		})
 	}
 
 	user, err := s.db.GetUserByID(ctx, sess.UserID)
@@ -224,11 +305,20 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip string, dev 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.db.RotateSessionToken(ctx, sess.ID, lookupHash(newToken), newHash); err != nil {
+	// The verifier that was current before this rotation becomes the reused one:
+	// that is the presented token on the normal path and the just-superceded one
+	// on the reuse path, and in both cases its lookup/verifier are what the row
+	// held as "current" when the request arrived.
+	if err := s.db.RotateSessionToken(ctx, sess.ID, sess.RefreshLookup, sess.RefreshHash, lookupHash(newToken), newHash); err != nil {
 		return nil, fmt.Errorf("auth: rotate session: %w", err)
 	}
 	s.cacheSession(ctx, sess.ID, user.ID)
-	s.audit(ctx, user.ID, sess.ID, "auth.refresh", map[string]any{}, ip)
+	s.record(ctx, audit.Entry{
+		Actor:   user.ID,
+		Session: sess.ID,
+		Action:  audit.ActionRefresh,
+		IP:      ip,
+	})
 
 	res := &AuthResult{
 		RefreshToken: newToken,
@@ -384,7 +474,11 @@ func (s *AuthService) Revoke(ctx context.Context, userID, sessionID string) (boo
 	if ok {
 		s.ClearSessionCache(ctx, sessionID)
 		s.metrics.SessionRevokes.Inc()
-		s.audit(ctx, userID, sessionID, "session.revoke", map[string]any{}, "")
+		s.record(ctx, audit.Entry{
+			Actor:   userID,
+			Session: sessionID,
+			Action:  audit.ActionSessionRevoke,
+		})
 	}
 	return ok, nil
 }
@@ -399,21 +493,19 @@ func (s *AuthService) Logout(ctx context.Context, userID, sessionID string) (boo
 	if ok {
 		s.ClearSessionCache(ctx, sessionID)
 		s.metrics.SessionRevokes.Inc()
-		s.audit(ctx, userID, sessionID, "session.logout", map[string]any{}, "")
+		s.record(ctx, audit.Entry{
+			Actor:   userID,
+			Session: sessionID,
+			Action:  audit.ActionSessionLogout,
+		})
 	}
 	return ok, nil
 }
 
-func (s *AuthService) audit(ctx context.Context, actorID, sessionID, action string, detail map[string]any, ip string) {
-	if err := s.db.InsertAudit(ctx, store.AuditEntry{
-		ActorID:   actorID,
-		SessionID: sessionID,
-		Action:    action,
-		Detail:    detail,
-		IP:        ip,
-	}); err != nil {
-		slog.Warn("auth: audit write failed", "action", action, "error", err)
-	}
+// record appends one audit event. The write is deliberately not the caller's
+// problem: a failure must not fail a login, a refresh or a logout.
+func (s *AuthService) record(ctx context.Context, e audit.Entry) {
+	audit.Record(ctx, s.auditor, e)
 }
 
 // displayFromDestination derives a friendly initial display name.

@@ -4,19 +4,20 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"bloom/server/internal/audit"
 	"bloom/server/internal/auth"
+	"bloom/server/internal/bots"
 	"bloom/server/internal/chats"
 	"bloom/server/internal/config"
 	"bloom/server/internal/files"
 	"bloom/server/internal/folders"
+	"bloom/server/internal/gifs"
 	"bloom/server/internal/messages"
 	"bloom/server/internal/observability"
 	"bloom/server/internal/push"
@@ -39,6 +40,13 @@ type Deps struct {
 	Folders  *folders.Service
 	Gateway  *wsgateway.Gateway
 	Push     *push.Service
+	Audit    *audit.Service
+	Bots     *bots.Service
+	// Gifs is an interface rather than a concrete service because the feature is
+	// optional: it is nil unless a provider is configured, and the route reads
+	// that nil as "not offered" rather than as a crash. A concrete type would
+	// have to be a valid zero value for the same reason.
+	Gifs gifs.Provider
 }
 
 // NewRouter assembles the chi router with security/observability middleware.
@@ -47,8 +55,8 @@ func NewRouter(d *Deps) http.Handler {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
 	r.Use(realIP(d.Config))
-	r.Use(securityHeaders)
-	r.Use(devCORS(d.Config))
+	r.Use(securityHeaders(d.Config))
+	r.Use(cors(d.Config))
 	r.Use(accessLog(d.Metrics))
 
 	r.Get("/healthz", d.Checker.Handle)
@@ -61,17 +69,23 @@ func NewRouter(d *Deps) http.Handler {
 		v.Post("/auth/request-code", h.requestCode)
 		v.Post("/auth/verify-code", h.verifyCode)
 		v.Post("/auth/refresh", h.refresh)
-		v.Get("/push/key", h.pushKey)
 
 		v.Group(func(a chi.Router) {
 			a.Use(h.requireAuth)
 			a.Get("/me", h.me)
 			a.Patch("/me", h.patchMe)
 			a.Get("/permissions", h.permissionCatalogue)
+			// Optional by configuration: the handler answers 404 when no provider
+			// is set, which is how the client learns to hide the tab. Registering it
+			// unconditionally keeps the surface honest — a route that appears only
+			// when an operator sets an environment variable cannot be documented,
+			// tested, or reasoned about.
+			a.Get("/gifs", h.gifSearch)
 			a.Get("/users/search", h.userSearch)
 			a.Get("/users/contacts", h.userContacts)
 			a.Get("/users/{id}", h.userGet)
 			a.Get("/auth/sessions", h.listSessions)
+			a.Get("/push/key", h.pushKey)
 			a.Post("/auth/sessions/{id}/revoke", h.revokeSession)
 			a.Post("/auth/logout", h.logout)
 
@@ -126,7 +140,58 @@ func NewRouter(d *Deps) http.Handler {
 
 			a.Post("/push/subscribe", h.pushSubscribe)
 			a.Post("/push/unsubscribe", h.pushUnsubscribe)
+
+			// The only route gated by configuration rather than by chat
+			// membership, so it sits in the authed group (it needs a caller to
+			// check against BLOOM_AUDIT_ADMINS) but carries its own 403.
+			a.Get("/admin/audit", h.auditList)
+
+			// Bot ownership routes. Scoped by owner_user_id in the query rather
+			// than by a permission: "may manage this bot" is a fact about the row,
+			// not a thing to hang off a conversation.
+			a.Post("/bots", h.botRegister)
+			a.Get("/bots", h.botList)
+			a.Get("/bots/{id}", h.botGet)
+			a.Delete("/bots/{id}", h.botDelete)
+			a.Post("/bots/{id}/token", h.botRotateToken)
+			a.Put("/bots/{id}/webhook", h.botSetWebhook)
+			a.Post("/chats/{id}/bots", h.botAddToChat)
+			a.Delete("/chats/{id}/bots/{botId}", h.botRemoveFromChat)
+			// The tap. Authenticated as a user, because the tap comes from a
+			// person in the conversation; the bot is resolved from the message
+			// that carries the button, not from the request.
+			a.Post("/chats/{id}/messages/{messageId}/callback", h.messageCallback)
 		})
+
+		// Bot-token routes: a bearer credential with no session, so they sit
+		// outside the authed group and carry their own authentication.
+		// "me" is the token's own bot, for callers that hold the token alone.
+		v.Post("/bots/{id}/messages", h.botSendMessage)
+		v.Get("/bots/{id}/updates", h.botGetUpdates)
+		// Edit, so an inline keyboard can answer in place instead of appending a
+		// message under the one carrying the buttons. Bot-token only because a
+		// bot has no session and the socket edit path authenticates one; the
+		// counterpart of the {id:me} pair below.
+		v.Patch("/bots/{id}/messages/{messageId}", h.botEditMessage)
+		// The constraint is what makes these safe rather than a second way past
+		// requireThisBot: "me" still arrives as the id param, so the check runs
+		// and matches the token's own bot. A literal /bots/me route would leave
+		// the param absent instead. Callers write /v1/bots/me/messages.
+		v.Post("/bots/{id:me}/messages", h.botSendMessage)
+		v.Get("/bots/{id:me}/updates", h.botGetUpdates)
+		v.Patch("/bots/{id:me}/messages/{messageId}", h.botEditMessage)
+		// "Who am I", for a bot holding nothing but its token. A token is opaque,
+		// so without this a bot cannot learn its own user id until the first
+		// message it sends comes back, which is one step too late for a log line
+		// or a health check. Authenticated as the bot rather than as its owner:
+		// this answers about the caller, and the caller is the token.
+		v.Get("/bots/{id:me}", h.botMe)
+
+		// The webhook ingress, in the public group: the caller is a bot's own
+		// server, which has no session and by definition is not a member of
+		// anything, so the path secret is the authorization. Same reasoning as
+		// an invite link.
+		v.Post("/bots/{id}/webhook/{secret}", h.botWebhookIngress)
 
 		v.Get("/ws", d.Gateway.HandleWS)
 	})
@@ -146,65 +211,78 @@ func NewRouter(d *Deps) http.Handler {
 // ignored entirely and the peer address is used, which is the fail-closed
 // direction: a shared bucket is inconvenient, an unbounded one is not.
 //
-// The leftmost entry is the original client, since each proxy appends.
+// The leftmost entry is the original client, since each proxy appends. The
+// resolve logic lives on Config.ClientIP so the websocket handshake keys on the
+// very same identity.
 func realIP(cfg *config.Config) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			host, _, err := net.SplitHostPort(r.RemoteAddr)
-			if err != nil {
-				host = r.RemoteAddr
-			}
-			ip := host
-
-			if peer, perr := netip.ParseAddr(host); perr == nil && cfg.TrustsProxy(peer) {
-				if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-					first := strings.TrimSpace(strings.Split(fwd, ",")[0])
-					// The entry is a bare address; a proxy that rewrote it with a
-					// port or a non-address would otherwise become the rate-limit
-					// key, so keep the connection address in that case.
-					if addr, aerr := netip.ParseAddr(first); aerr == nil {
-						ip = addr.String()
-					}
-				}
-			}
-			ctx := context.WithValue(r.Context(), ctxIP{}, ip)
+			ctx := context.WithValue(r.Context(), ctxIP{}, cfg.ClientIP(
+				r.RemoteAddr, r.Header.Get("X-Forwarded-For")))
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
 
-func securityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:")
-		next.ServeHTTP(w, r)
-	})
+func securityHeaders(cfg *config.Config) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:")
+			// HSTS, only once the response is actually over TLS. Emitting it on a
+			// plaintext origin is not a weaker version of the header: a browser
+			// would refuse to bypass it, which bricks the local `go run` stack and
+			// any operator still terminating TLS elsewhere. `isSecureRequest`
+			// accepts X-Forwarded-Proto, so this arms as soon as a proxy does --
+			// but only from an address in the configured trusted-proxy list.
+			//
+			// The access token rides an Authorization header and the refresh token
+			// a cookie, so an https->http downgrade on any request after the first
+			// would expose both. preload is deliberately omitted: it is not
+			// undoable once a browser has seen it.
+			if isSecureRequest(cfg, r) {
+				w.Header().Set("Strict-Transport-Security",
+					"max-age=31536000")
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
-// devCORS is permissive in development; production would pin a domain list.
-func devCORS(cfg *config.Config) func(http.Handler) http.Handler {
-	if cfg.AppEnv != "production" {
-		return func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				origin := r.Header.Get("Origin")
-				if origin != "" {
-					w.Header().Set("Access-Control-Allow-Origin", origin)
-					w.Header().Set("Access-Control-Allow-Credentials", "true")
-					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-					w.Header().Set("Access-Control-Max-Age", "3600")
-					if r.Method == http.MethodOptions {
-						w.WriteHeader(http.StatusNoContent)
-						return
-					}
-				}
-				next.ServeHTTP(w, r)
-			})
-		}
+// cors serves the allowlist of exact browser origins from BLOOM_CORS_ORIGINS.
+//
+// The refresh flow carries a credentials-mode cookie (the web build's storage
+// for the long-lived token), so Access-Control-Allow-Credentials can never be
+// paired with a reflected origin. Outside production the list may be empty and
+// the request origin is reflected for the one-box `go run` dev stack; in
+// production the config guard (config.validateProduction) refuses a boot
+// without the allowlist, so an unlisted origin simply gets no CORS headers and
+// the browser blocks the response.
+func cors(cfg *config.Config) func(http.Handler) http.Handler {
+	allowed := make(map[string]bool, len(cfg.CORSOrigins))
+	for _, o := range cfg.CORSOrigins {
+		allowed[o] = true
 	}
-	return func(next http.Handler) http.Handler { return next }
+	reflectUnknown := cfg.AppEnv != "production"
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+			if origin != "" && (allowed[origin] || reflectUnknown) {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Max-Age", "3600")
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func accessLog(metrics *observability.Metrics) func(http.Handler) http.Handler {

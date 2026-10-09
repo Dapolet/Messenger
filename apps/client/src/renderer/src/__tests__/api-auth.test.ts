@@ -123,13 +123,24 @@ describe("token storage", () => {
     vi.resetModules()
   })
 
-  it("starts with a refresh token already loaded from storage", async () => {
+  it("never treats a legacy localStorage token as a session", async () => {
+    // The refresh token lives in the server's HttpOnly cookie, not in JS-visible
+    // storage. A token readable by injected script is exactly the exposure
+    // cookie mode removes, so finding one here must not report a session.
     stubStorage({ existing: { [REFRESH_KEY]: "stored-refresh" } })
     const api = await freshApi()
 
-    // Read at import time, not lazily: hasRefreshToken() is what gates session
-    // restore on boot, and it must not report "no session" for a signed-in user.
-    expect(api.hasRefreshToken()).toBe(true)
+    expect(api.hasRefreshToken()).toBe(false)
+  })
+
+  it("removes a legacy localStorage token at boot", async () => {
+    // The one cleanup window that needs no server: clearing an HttpOnly cookie
+    // requires a request, but a JS-visible copy can be dropped the moment we
+    // know we are in cookie mode.
+    const store = stubStorage({ existing: { [REFRESH_KEY]: "stored-refresh" } })
+    await freshApi()
+
+    expect(store.has(REFRESH_KEY)).toBe(false)
   })
 
   it("reports no refresh token when storage is empty", async () => {
@@ -155,15 +166,14 @@ describe("token storage", () => {
     expect(api.getAccessToken()).toBeNull()
   })
 
-  it("clears both tokens and removes the stored refresh token", async () => {
-    const store = stubStorage({ existing: { [REFRESH_KEY]: "stored-refresh" } })
+  it("clears the access token without needing to touch storage", async () => {
+    stubStorage()
     const api = await freshApi()
 
     api.clearTokens()
 
     expect(api.getAccessToken()).toBeNull()
     expect(api.hasRefreshToken()).toBe(false)
-    expect(store.has(REFRESH_KEY)).toBe(false)
   })
 
   it("clears tokens without throwing when storage refuses to write", async () => {
@@ -174,19 +184,24 @@ describe("token storage", () => {
     expect(api.hasRefreshToken()).toBe(false)
   })
 
-  it("persists the new refresh token on verify-code", async () => {
+  it("does not persist the refresh token issued by verify-code", async () => {
+    // The cookie the server set on this response is the storage; duplicating
+    // the value into localStorage would recreate the XSS-exposed long-lived
+    // credential this whole mode exists to remove.
     const store = stubStorage()
-    stubFetch([{ body: AUTH_OK }])
+    const calls = stubFetch([{ body: AUTH_OK }])
     const api = await freshApi()
 
     await api.verifyCode("ada@example.com", "123456")
 
-    expect(store.get(REFRESH_KEY)).toBe("refresh-1")
+    expect(store.has(REFRESH_KEY)).toBe(false)
     expect(api.getAccessToken()).toBe("access-1")
+    // The request that earned the token ran with the cookie round-trip on.
+    expect(calls[0]?.init.credentials).toBe("include")
   })
 
-  it("sends the stored refresh token and device info when refreshing", async () => {
-    stubStorage({ existing: { [REFRESH_KEY]: "refresh-0" } })
+  it("refreshes with device info and the cookie, not the token, in the body", async () => {
+    stubStorage()
 
     const calls = stubFetch([{ status: 401 }, { body: AUTH_OK }, { body: USER_JSON }])
     const api = await freshApi()
@@ -194,7 +209,6 @@ describe("token storage", () => {
     await api.me()
 
     expect(JSON.parse(calls[1]?.init.body as string)).toEqual({
-      refresh_token: "refresh-0",
       device: {
         name: "Bloom Web",
         platform: "test-platform",
@@ -202,6 +216,7 @@ describe("token storage", () => {
         id: expect.any(String),
       },
     })
+    expect(calls[1]?.init.credentials).toBe("include")
   })
 
 })
@@ -515,17 +530,21 @@ describe("restoreSession", () => {
     vi.resetModules()
   })
 
-  it("returns null without calling the server when there is no refresh token", async () => {
+  it("probes the refresh once on boot even when no local token exists", async () => {
+    // Web mode cannot see the cookie, so a signed-out boot costs one 401. That
+    // is the price of not keeping the credential where injected script could
+    // read it.
     stubStorage()
-    const calls = stubFetch([])
+    const calls = stubFetch([{ status: 401, body: { error: "no cookie" } }])
     const api = await freshApi()
 
     expect(await api.restoreSession()).toBeNull()
-    expect(calls).toHaveLength(0)
+    expect(calls).toHaveLength(1)
+    expect(pathOf(calls[0])).toBe("/v1/auth/refresh")
   })
 
   it("refreshes, then loads the current user", async () => {
-    stubStorage({ existing: { [REFRESH_KEY]: "refresh-0" } })
+    stubStorage()
     const calls = stubFetch([{ body: AUTH_OK }, { body: USER_JSON }])
     const api = await freshApi()
 
@@ -536,47 +555,39 @@ describe("restoreSession", () => {
     expect(pathOf(calls[1])).toBe("/v1/me")
   })
 
-  it("discards the stored refresh token when it is no longer valid", async () => {
-    // A revoked or expired refresh token would otherwise be retried on every boot,
-    // leaving the app stuck in a failing restore loop instead of the sign-in screen.
-    const store = stubStorage({ existing: { [REFRESH_KEY]: "refresh-0" } })
+  it("returns null when the refresh is rejected", async () => {
+    // A revoked or expired cookie would otherwise be retried on every boot,
+    // leaving the app stuck in a failing restore loop instead of the sign-in
+    // screen. There is no local token to clear: the server drops the cookie.
+    stubStorage()
     stubFetch([{ status: 401, body: { error: "revoked" } }])
     const api = await freshApi()
 
     expect(await api.restoreSession()).toBeNull()
     expect(api.hasRefreshToken()).toBe(false)
-    expect(store.has(REFRESH_KEY)).toBe(false)
   })
 
-  it("clears the stored refresh token when the follow-up /v1/me call fails", async () => {
-    // Only a failed *refresh* used to clear the token. A refresh that succeeds
-    // followed by a failing /v1/me -- a deleted or suspended account, a proxy
-    // blip -- rejected out of restoreSession with the token still persisted, so
-    // every subsequent boot repeated the same failure instead of landing on the
-    // sign-in screen. Keeping the token is defensible in isolation (it really is
-    // still valid), but the caller sees an exception rather than a null, and the
-    // state being reported is "signed out".
-    const store = stubStorage({ existing: { [REFRESH_KEY]: "refresh-0" } })
+  it("clears local state when the follow-up /v1/me call fails", async () => {
+    // A refresh that succeeds then a failing /v1/me -- a deleted or suspended
+    // account, a proxy blip -- is still reported as "signed out" rather than an
+    // exception, so the boot path lands on the sign-in screen next time.
+    stubStorage()
     stubFetch([{ body: AUTH_OK }, { status: 403, body: { error: "banned" } }])
     const api = await freshApi()
 
-    // A null, not an exception: the boot path branches on this.
     await expect(api.restoreSession()).resolves.toBeNull()
-    // And the token is gone, so the next boot is a clean sign-in instead of the
-    // same replay.
-    expect(api.hasRefreshToken()).toBe(false)
-    expect(store.has(REFRESH_KEY)).toBe(false)
   })
 
   it("still restores normally when /v1/me succeeds", async () => {
-    // The guard must not swallow a healthy session.
-    const store = stubStorage({ existing: { [REFRESH_KEY]: "refresh-0" } })
+    // The guard must not swallow a healthy session. The web build keeps no
+    // JS-visible token afterwards -- the server's cookie is the state.
+    stubStorage()
     stubFetch([{ body: AUTH_OK }, { body: USER_JSON }])
     const api = await freshApi()
 
     await expect(api.restoreSession()).resolves.toMatchObject({ id: "me" })
-    expect(api.hasRefreshToken()).toBe(true)
-    expect(store.get(REFRESH_KEY)).toBe("refresh-1")
+    expect(api.getAccessToken()).toBe("access-1")
+    expect(api.hasRefreshToken()).toBe(false)
   })
 })
 
@@ -614,6 +625,8 @@ describe("logoutSession", () => {
     expect(api.logoutSession()).toBeUndefined()
     expect(pathOf(calls[0])).toBe("/v1/auth/logout")
     expect(headerOf(calls[0], "Authorization")).toBe("Bearer access-1")
+    // The Set-Cookie that clears bloom_refresh on this response must be honored.
+    expect(calls[0]?.init.credentials).toBe("include")
   })
 
   it("uses the token it captured, not one cleared before the response lands", async () => {
@@ -791,27 +804,28 @@ describe("refreshTokens", () => {
     vi.resetModules()
   })
 
-  it("returns false without calling the server when there is no refresh token", async () => {
+  it("returns false when the cookie refresh is rejected", async () => {
+    // Web mode has no local token to short-circuit on, so a signed-out call
+    // costs one 401 round-trip to learn "no cookie".
     stubStorage()
-    const calls = stubFetch([])
+    const calls = stubFetch([{ status: 401, body: { error: "no cookie" } }])
     const api = await freshApi()
 
     expect(await api.refreshTokens()).toBe(false)
-    expect(calls).toHaveLength(0)
+    expect(calls).toHaveLength(1)
   })
 
-  it("returns true and stores the rotated tokens", async () => {
-    const store = stubStorage({ existing: { [REFRESH_KEY]: "refresh-0" } })
+  it("returns true and rotates the access token", async () => {
+    stubStorage()
     stubFetch([{ body: AUTH_OK }])
     const api = await freshApi()
 
     expect(await api.refreshTokens()).toBe(true)
-    expect(store.get(REFRESH_KEY)).toBe("refresh-1")
     expect(api.getAccessToken()).toBe("access-1")
   })
 
   it("returns false when the server rejects the token", async () => {
-    stubStorage({ existing: { [REFRESH_KEY]: "refresh-0" } })
+    stubStorage()
     stubFetch([{ status: 401, body: { error: "revoked" } }])
     const api = await freshApi()
 
@@ -819,7 +833,7 @@ describe("refreshTokens", () => {
   })
 
   it("returns false on a network failure", async () => {
-    stubStorage({ existing: { [REFRESH_KEY]: "refresh-0" } })
+    stubStorage()
     stubFetch([{ reject: new Error("offline") }])
     const api = await freshApi()
 

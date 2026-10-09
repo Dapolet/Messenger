@@ -1,68 +1,29 @@
+# Development infrastructure entry point.
+#
+# The stack itself lives in infra/docker-compose.yml. This stub exists for one
+# reason, and deleting it breaks local development in a quiet way:
+#
+#   Docker Compose resolves .env relative to the *project directory*, which is
+#   the directory holding the compose file — not the shell's working directory.
+#   Running `docker compose -f infra/docker-compose.yml` from the repo root
+#   therefore stops finding the root .env, and every credential silently falls
+#   back to the ${VAR:-default} in the file. Postgres comes up as bloom/bloom
+#   and object storage as minioadmin/minioadmin even though .env says
+#   otherwise — no error, just a server that cannot reach the database it was
+#   configured for.
+#
+# Keeping this one-line file at the root pins the project directory to the repo
+# root, so .env is found and the familiar `docker compose up -d` keeps working
+# with no extra flags. `name:` must stay in step with infra/docker-compose.yml:
+# it is what makes every container and volume `bloom-*`, and changing it orphans
+# the pgdata / redisdata / miniodata volumes. Both files declare it for that
+# reason; verify they still agree before editing either.
+#
+# Run `--project-directory .` instead if you ever prefer to invoke the real file
+# directly:
+#
+#   docker compose --project-directory . -f infra/docker-compose.yml up -d
+include:
+  - infra/docker-compose.yml
+
 name: bloom
-
-services:
-  postgres:
-    image: postgres:16-alpine
-    pull_policy: if_not_present
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-bloom}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bloom}
-      POSTGRES_DB: ${POSTGRES_DB:-bloom}
-    ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bloom} -d ${POSTGRES_DB:-bloom}"]
-      interval: 3s
-      timeout: 3s
-      retries: 10
-
-  redis:
-    image: redis:7-alpine
-    pull_policy: if_not_present
-    command: ["redis-server", "--appendonly", "yes"]
-    ports:
-      - "6379:6379"
-    volumes:
-      - redisdata:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 3s
-      timeout: 2s
-      retries: 10
-
-  # MinIO's Docker Hub repository now refuses anonymous pulls, so this is
-  # rustfs, an S3-compatible server the minio-go client talks to unchanged:
-  # same ports, same minioadmin/minioadmin credentials, and it still answers
-  # /minio/health/live. Pinned rather than :latest so a future image change
-  # cannot break the integration and e2e lanes the way minio/minio:latest did.
-  objectstore:
-    image: rustfs/rustfs:1.0.0
-    pull_policy: if_not_present
-    command: ["server", "/data", "--console-address", ":9001"]
-    environment:
-      RUSTFS_ACCESS_KEY: ${S3_ROOT_USER:-minioadmin}
-      RUSTFS_SECRET_KEY: ${S3_ROOT_PASSWORD:-minioadmin}
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    volumes:
-      - miniodata:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
-  mailpit:
-    image: axllent/mailpit:latest
-    pull_policy: if_not_present
-    ports:
-      - "1025:1025"
-      - "8025:8025"
-
-volumes:
-  pgdata:
-  redisdata:
-  miniodata:

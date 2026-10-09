@@ -355,6 +355,8 @@ export async function flushOutbox(): Promise<void> {
           row.sourceMessageId,
           row.replyToSeq,
         )
+      } else if (row.kind === "gif" && row.file) {
+        socket.sendGif(row.chatId, row.clientMessageId, row.file, row.replyToSeq)
       } else if (row.kind === "video" && row.file) {
         socket.sendVideo(row.chatId, row.clientMessageId, row.file, row.durationMs ?? 0, row.replyToSeq)
       } else if (row.kind === "voice" && row.file) {
@@ -449,6 +451,17 @@ export function sendSticker(
   return true
 }
 
+export function sendGif(
+  chatId: string,
+  clientMessageId: string,
+  file: FileShape,
+  replyToSeq?: bigint,
+): boolean {
+  if (!selfId) return false
+  if (socket?.isOpen()) socket.sendGif(chatId, clientMessageId, file, replyToSeq)
+  return true
+}
+
 export function sendLocation(
   chatId: string,
   clientMessageId: string,
@@ -481,6 +494,26 @@ export function sendPoll(
 ): boolean {
   if (!selfId) return false
   if (socket?.isOpen()) socket.sendPoll(chatId, clientMessageId, poll, replyToSeq)
+  return true
+}
+
+/**
+ * Send a text message with an inline keyboard attached.
+ *
+ * Not a bot-only path: any member can post one, which is what makes a keyboard
+ * preview possible from a bot-management screen and what lets a future client
+ * action be a callback rather than a bespoke endpoint. Returns false when the
+ * socket is closed, so the caller can fall back to the outbox or tell the user.
+ */
+export function sendInlineKeyboard(
+  chatId: string,
+  clientMessageId: string,
+  text: string,
+  rows: { text: string; callbackData: string }[][],
+  replyToSeq?: bigint,
+): boolean {
+  if (!selfId) return false
+  if (socket?.isOpen()) socket.sendInlineKeyboard(chatId, clientMessageId, text, rows, replyToSeq)
   return true
 }
 

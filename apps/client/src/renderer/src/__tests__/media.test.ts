@@ -45,6 +45,30 @@ describe("uploadAttachment pipeline (Slice F)", () => {
     expect(api.linkThumbnail).not.toHaveBeenCalled()
   })
 
+  it("uploads a gif's original bytes, uncompressed and unpreviewed", async () => {
+    // The GIF picker sends through this function, and this is the only thing
+    // standing between a GIF and a JPEG of its first frame: preparePhoto
+    // recompresses jpeg/png/webp, and anything outside that set must pass
+    // through untouched. A re-encoded "gif" uploads cleanly and then plays as a
+    // still image, which is exactly the bug this guards.
+    const gif = new File([new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])], "g.gif", {
+      type: "image/gif",
+    })
+    const prepared = await preparePhoto(gif)
+    expect(prepared.processed).toBe(false)
+    expect(prepared.thumb).toBeUndefined()
+    expect(prepared.full).toBe(gif)
+
+    const out = await uploadAttachment(gif, vi.fn())
+
+    expect(out).toBe(FILE)
+    // The very same File object, not a derived one.
+    expect(api.uploadFile).toHaveBeenCalledWith(gif, "photo", expect.any(Function), false, undefined)
+    // No preview is generated or linked: there is no still frame to link.
+    expect(api.uploadFileResumable).not.toHaveBeenCalled()
+    expect(api.linkThumbnail).not.toHaveBeenCalled()
+  })
+
   it("routes big files to the resumable chunked uploader", async () => {
     // 2 MiB puts us at/above SMALL_UPLOAD.
     const file = smallFile(2 << 20, "big.bin")
