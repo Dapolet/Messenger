@@ -1,33 +1,39 @@
-# Bloom
+# 🌸 Bloom
 
-Realtime end-to-end messenger for desktop and web.
+**Realtime end-to-end messenger for desktop and web.**
+
+Fast, private, and just a little bit lovely. A sakura-pink accent on a
+near-black UI, realtime delivery over a protobuf WebSocket, and a
+conversation model that says far more than plain text — voice, live polls,
+stickers, location, contacts, GIFs and bots.
 
 A Go gateway (`apps/server`, module `bloom/server`) serves a REST API, a
-protobuf WebSocket endpoint, and attachment storage (S3-compatible), fanning message
-delivery out over Redis pub/sub. A pnpm workspace hosts the Electron/React
-client (`apps/client`) and the shared generated protobuf code
-(`packages/shared`, `@bloom/shared`).
+protobuf WebSocket endpoint, and attachment storage (S3-compatible), fanning
+message delivery out over Redis pub/sub. A pnpm workspace hosts the
+Electron/React client (`apps/client`), the shared generated protobuf code
+(`packages/shared`, `@bloom/shared`), and a free-standing marketing page
+(`landing/`).
 
-## Feature set
+## ✨ Feature set
 
-**Server**
-- REST API: auth (email OTP + JWT access/refresh), users + profiles, direct
+**🚀 Server**
+- 🔐 REST API: auth (email OTP + JWT access/refresh), users + profiles, direct
   chats, messages, presence, settings/privacy, sessions, attachments.
-- WebSocket gateway (`/v1/ws`): typed `ClientEnvelope`/`ServerEnvelope` oneofs,
+- ⚡ WebSocket gateway (`/v1/ws`): typed `ClientEnvelope`/`ServerEnvelope` oneofs,
   per-chat Redis fan-out, heartbeats, presence, typing, read/delivered
   receipts, sync-gap detection, reactions, and poll sync (`PollUpdated`).
-- Rich message kinds over a single `MessageContent` oneof: text/media/photo,
+- 💬 Rich message kinds over a single `MessageContent` oneof: text/media/photo,
   **voice**, **sticker**, **location**, **contact share**, and interactive
   **polls** (2–10 options, anonymous mode, per-user single vote,
   change-your-vote, creator-only close).
-- Poll subsystem: `poll_votes` table (one vote per user enforced by PK), bulk
+- 📊 Poll subsystem: `poll_votes` table (one vote per user enforced by PK), bulk
   per-observer `mine` projection on every read/send path, broadcast on vote.
-- **Chat folders**: user-defined named folders that filter the chat list
+- 🗂️ **Chat folders**: user-defined named folders that filter the chat list
   (unread-only and/or include/exclude specific chats, archived chats never
   shown). Filter lives as JSONB on the folder; membership is derived. Tab order
   via `position`; cross-device sync via the `FoldersUpdated` WS envelope
   (clients refetch `GET /v1/folders`). REST CRUD + reorder.
-- **Bots**: a bot is a `users` row with an `is_bot` marker and its own token,
+- 🤖 **Bots**: a bot is a `users` row with an `is_bot` marker and its own token,
   so it needs no separate identity type and every permission, push and sync path
   works unchanged. Slash commands dispatch to bots in the chat, delivered by
   outbound webhook or Redis-backed long-poll; dispatch runs on a bounded worker
@@ -35,44 +41,44 @@ client (`apps/client`) and the shared generated protobuf code
   button tap is an authenticated `POST` back to the bot rather than a socket
   frame, because the server resolves which bot owns the button from the message.
   See **`BOTS_README.md`**.
-- **Audit log**: every security-relevant mutation — membership, role changes,
+- 📜 **Audit log**: every security-relevant mutation — membership, role changes,
   permission grants, invites, moderation, profile edits, push endpoints — writes
   one row through a closed set of typed actions, with a Prometheus counter per
   action. Writes never fail the mutation they describe. Readable via
   `GET /v1/admin/audit`, gated on an operator-supplied `BLOOM_AUDIT_ADMINS` list
   because the system has no instance-admin concept.
-- Attachments: multipart upload → object storage (images + audio/WebM), sha256 + image
+- 📎 Attachments: multipart upload → object storage (images + audio/WebM), sha256 + image
   dimensions, authed on-demand download gated to owner / conversation
   participants.
-- Observability: Prometheus `/metrics`, `/healthz`, `/readyz`. Embedded SQL
+- 📈 Observability: Prometheus `/metrics`, `/healthz`, `/readyz`. Embedded SQL
   migrations (run automatically at boot).
-- Tested state: unit + integration + e2e suites all green (run with `-race`).
+- ✅ Tested state: unit + integration + e2e suites all green (run with `-race`).
 
-**Client**
-- Electron desktop app (electron-vite) + plain browser dev mode, React 19 +
+**🖥️ Client**
+- 🪟 Electron desktop app (electron-vite) + plain browser dev mode, React 19 +
   Tailwind v4, typed protobuf-es transport, dark theme.
-- Optimistic sends with an IndexedDB-backed outbox (`Dexie`) that replays
+- ⚡ Optimistic sends with an IndexedDB-backed outbox (`Dexie`) that replays
   pending messages on reconnect — every rich kind included.
-- Paperclip attachment menu: media / file / **location** (GPS share +
+- 📎 Paperclip attachment menu: media / file / **location** (GPS share +
   Open-in-Maps) / **contact** (share a Bloom user) / **poll composer**.
-- Voice messages: press-and-hold microphone → `MediaRecorder` → upload →
+- 🎙️ Voice messages: press-and-hold microphone → `MediaRecorder` → upload →
   bubble with an amplitude waveform, tap-to-play, seek, and duration. The
   waveform is decoded once per clip and cached, and the bar's length tracks the
   clip's duration, so a long recording visibly reads as longer.
-- Sticker pack (bundled PNGs) + Unicode emoji picker with cursor insertion,
+- 🪄 Sticker pack (bundled PNGs) + Unicode emoji picker with cursor insertion,
   and a **GIF tab** beside them when the server has a provider configured: type
   a term, results animate in a grid, tap to send. Preview fetches are deferred
   until a tile scrolls into view, so a search does not pull every thumbnail
   before you have chosen anything.
-- Interactive poll bubbles with live results, per-observer highlights, and
+- 📊 Interactive poll bubbles with live results, per-observer highlights, and
   creator "close poll".
-- Folder tab bar over the chat list: filter by a saved folder, manage folders
+- 🗂️ Folder tab bar over the chat list: filter by a saved folder, manage folders
   (create/rename, unread-only toggle, pick chats, reorder, delete) from settings;
   live membership recomputed locally and refreshed on `FoldersUpdated`.
-- Electron permission handling: minimal grant set for mic/geolocation plus the
+- 🔒 Electron permission handling: minimal grant set for mic/geolocation plus the
   packaged-app `NSMicrophoneUsageDescription` usage string.
 
-## Repository layout
+## 📁 Repository layout
 
 ```
 apps/server      Go gateway — REST + WebSocket + Redis pub/sub + object storage
@@ -80,13 +86,14 @@ apps/server/e2e  end-to-end WS tests (run against the live compose stack)
 apps/client      Electron/Vite desktop client (React 19 + Tailwind v4)
 packages/shared  bloom.v1 protobuf — Go (buf) + TS (protobuf-es v2) via @bloom/shared
 infra/           PostgreSQL + Redis + object storage + Mailpit dev stack
+landing/         free-standing marketing page (pure HTML/CSS + brand SVG, no build step)
 docker-compose.yml  stub that includes infra/ so `docker compose` finds .env
 apps/server/Dockerfile.dev  dev image for the API container (`dev` profile)
 scripts/         launchd installer for the `dev:web` auto-start job
 .github/workflows/  CI on every push, installers on a v* tag
 ```
 
-## Prerequisites
+## 🧰 Prerequisites
 
 | Tool     | Version        | Notes                                            |
 | -------- | -------------- | ------------------------------------------------ |
@@ -103,7 +110,7 @@ pnpm install    # approve electron/esbuild build scripts when prompted
 
 ---
 
-## Launching the infrastructure
+## 🚀 Launching the infrastructure
 
 All development dependencies (database, cache, object storage, mail sink) run
 as a single Docker Compose stack, defined in
@@ -191,7 +198,7 @@ running perfectly well.
 > same doubled form to match. Generate passwords from letters, digits and
 > `!._-` and the problem cannot arise.
 
-### Stopping and resetting
+### 🧹 Stopping and resetting
 
 ```sh
 docker compose stop        # keep containers + data
@@ -207,7 +214,7 @@ docker compose down -v     # ALSO delete all named volumes (fresh slate)
 > (`GET /v1/files/{id}`), so the bucket needs no public-read policy — an earlier
 > `minio-init` job set one and was removed. The object storage console (below) is
 > the way to inspect objects when debugging.
-## Server configuration
+## ⚙️ Server configuration
 
 The server reads **`BLOOM_*` environment variables**; every key defaults to the
 local compose stack, so `go run ./cmd/api` works with zero configuration once
@@ -215,7 +222,7 @@ the infrastructure is up. A key that is *set* but unparseable (a misspelt
 boolean, a duration like `15 minutes`, a malformed CIDR) fails the boot and names
 itself, rather than quietly reverting to a default.
 
-### Behind a reverse proxy
+### 🛡️ Behind a reverse proxy
 
 Set `BLOOM_TRUSTED_PROXIES` to the addresses of the hops in front of the server:
 
@@ -254,7 +261,7 @@ will not be pinned. That includes listing the proxy above: trusting no peers is
 the fail-closed default and reads a genuine TLS-terminating deployment as
 plaintext, which costs the `Secure` flag and this header.
 
-### Ceilings, and what they do not cover
+### ⏱️ Ceilings, and what they do not cover
 
 Two per-user ceilings are on by default, and both are enforced in Redis, so a
 horizontally scaled deployment shares one budget:
@@ -304,7 +311,7 @@ than anything user- or route-supplied, so the label set cannot grow without
 bound. Both paths increment it, so a non-zero counter means the ceiling is
 actually firing on sends and on uploads alike.
 
-### At-rest encryption for attachments
+### 🔒 At-rest encryption for attachments
 
 Attachment bytes live in object storage, not in Postgres. `BLOOM_S3_SSE` asks
 the object store to encrypt them with a key it holds:
@@ -373,7 +380,7 @@ supported: it would put the key in the same backups as the metadata it protects.
 | `BLOOM_GIF_PROVIDER`      | *(empty)*                                        | `tenor`, `giphy`, or empty to disable the GIF tab entirely |
 | `BLOOM_GIF_API_KEY`       | *(empty)*                                        | provider API key; required when a provider is set |
 
-### Reading the security log
+### 🔍 Reading the security log
 
 Moderation-relevant events — group creation, membership and role changes,
 ownership transfers, message deletion, profile and username edits, push
@@ -405,7 +412,7 @@ down otherwise. Dropped writes are counted in
 `bloom_audit_write_failures_total` and logged at `warn`, so the gap is visible
 without being fatal.
 
-## Run the server
+## ▶️ Run the server
 
 ```sh
 pnpm dev:server     # equivalent to: cd apps/server && go run ./cmd/api
@@ -424,7 +431,7 @@ There is also a container for this, which restarts itself when Docker starts —
 [Running the dev stack on Docker launch](#running-the-dev-stack-on-docker-launch).
 Either way the API is on `http://localhost:8080`.
 
-## Run the client
+## 🖥️ Run the client
 
 In a second terminal (server must be up):
 
@@ -451,7 +458,7 @@ dependencies out of pnpm's isolated `node_modules` layout and fails with an
 that ships its binaries without the executable bit. v26 dropped the package
 entirely, so `pnpm-workspace.yaml` no longer needs the override.)
 
-## Running the dev stack on Docker launch
+## 🔁 Running the dev stack on Docker launch
 
 Both dev servers can come up by themselves when Docker Desktop starts: the API as
 a container the Docker daemon owns, the web dev server as a launchd job. Neither
@@ -463,7 +470,7 @@ having to open two terminals every morning.
 | API (`dev:server`) | container `bloom-server-1`, `restart: unless-stopped` | crash, Docker restart |
 | Web (`dev:web`)    | LaunchAgent `com.bloom.devweb`        | login only (see below) |
 
-### The API as a container
+### 🐳 The API as a container
 
 ```sh
 docker compose up -d                       # infrastructure, unchanged
@@ -505,7 +512,7 @@ Notes worth knowing before you rely on it:
   `8080` on **loopback only**, and does not rewrite `BLOOM_PUBLIC_URL`: that value
   is what the browser and outbound mail see, and the port is published.
 
-### The web dev server as a launchd job
+### 🕒 The web dev server as a launchd job
 
 `dev:web` stays on the host. It has to: Vite is what serves the browser tab, and
 its config deliberately binds `127.0.0.1` so the renderer is never advertised on
@@ -544,7 +551,7 @@ Three things that are deliberate and will otherwise look like bugs:
   listener that is *not* this checkout's is never killed — you get a warning and
   Vite's own port fallback.
 
-## Testing
+## 🧪 Testing
 
 Tests reuse the same compose infrastructure. A build-tagged run with the
 infrastructure down **fails** rather than skipping, because a suite that tested
@@ -594,7 +601,7 @@ fake, because the thing being tested *is* the real dependency:
   deliberate trade rather than an oversight, so it is pinned by a test: a
   limiter outage must degrade the ceiling, not refuse to send.
 
-## CI/CD
+## 🤖 CI/CD
 
 Two workflows, no secrets required for either (release creation uses the
 repository's own `GITHUB_TOKEN`).
@@ -660,7 +667,7 @@ job refuses to publish if any of the three `latest*.yml` files is missing,
 because a release whose metadata is absent installs fine and then never learns
 that a newer version exists.
 
-### Cutting a release
+### 🏷️ Cutting a release
 
 ```sh
 pnpm --filter @bloom/client build     # so a broken tree is caught locally first
@@ -687,7 +694,7 @@ start signing. Apple notarization additionally needs `APPLE_ID`,
 `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID` wired into
 `electron-builder`'s `notarize` options.
 
-## API & realtime wire
+## 🔌 API & realtime wire
 
 **REST** (`Content-Type: application/json`, auth via `Authorization: Bearer <accessToken>`):
 
@@ -824,7 +831,7 @@ the ordinary attachment path. That is not incidental: the renderer CSP is
 recompression for anything outside JPEG/PNG/WebP, because a recompressed "GIF"
 uploads cleanly and then plays as a still frame.
 
-## Docs
+## 📚 Docs
 
 `BOTS_README.md` — the bot platform: shape, the five constraints, auth, and
 the inline-keyboard content type. It is tracked in git, so it is the one
@@ -834,6 +841,6 @@ This used to defer to a `docs/` directory as well, but it is gitignored:
 those were scratch notes, absent from a fresh clone, and free to drift from the
 code without anyone noticing. Anything worth knowing at runtime belongs in this
 README, so it does. The OTP flow is currently the real gap — the two endpoints
-are listed under [API & realtime wire](#api-realtime-wire) and the dev-log
+are listed under [API & realtime wire](#api--realtime-wire) and the dev-log
 shortcut is under [Testing](#testing), but the step-by-step flow and its failure
 modes are not written down anywhere tracked.

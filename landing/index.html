@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0d1014" />
+    <meta
+      name="description"
+      content="Bloom is a realtime, end-to-end messenger for desktop and web. Voice notes, polls, stickers, folders and bots — encrypted, synced and offline-ready."
+    />
+    <title>Bloom — Realtime messaging that feels alive</title>
+    <link rel="icon" type="image/svg+xml" href="sakura-tree.svg" />
+    <meta property="og:title" content="Bloom — Realtime messaging that feels alive" />
+    <meta
+      property="og:description"
+      content="A realtime, end-to-end messenger for desktop and web."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <div class="petals" aria-hidden="true">
+      <span class="petal"></span><span class="petal"></span><span class="petal"></span>
+      <span class="petal"></span><span class="petal"></span><span class="petal"></span>
+      <span class="petal"></span><span class="petal"></span><span class="petal"></span>
+      <span class="petal"></span><span class="petal"></span><span class="petal"></span>
+    </div>
+
+    <header class="site-header" id="site-header">
+      <div class="shell nav">
+        <a class="brand" href="#top" aria-label="Bloom home">
+          <img src="sakura-tree.svg" alt="" aria-hidden="true" />
+          <span>Bloom</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#features">Features</a>
+          <a href="#rich">Messages</a>
+          <a href="#security">Security</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+
+        <div class="nav-actions">
+          <a class="btn btn-ghost" href="#download">Open web app</a>
+          <a class="btn btn-primary" href="#download">Get Bloom</a>
+        </div>
+
+        <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="mobile-nav" aria-label="Open menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+        </button>
+      </div>
+
+      <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile">
+        <a href="#features">Features</a>
+        <a href="#rich">Messages</a>
+        <a href="#security">Security</a>
+        <a href="#faq">FAQ</a>
+        <a class="btn btn-primary" href="#download">Get Bloom</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero" id="top">
+        <div class="hero-glow" aria-hidden="true"></div>
+        <div class="shell hero-grid">
+          <div class="hero-copy reveal">
+            <span class="eyebrow">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.2-2.9 7.4-7 9-4.1-1.6-7-4.8-7-9V6l7-3Z" /><path d="M9.5 12l1.8 1.8L15 10" /></svg>
+              End-to-end encrypted
+            </span>
+            <h1>Realtime messaging that feels <em>alive</em>.</h1>
+            <p class="lede">
+              Bloom is a fast, private messenger for desktop and web. Voice notes, live polls,
+              stickers, folders and bots — delivered instantly, synced across every device,
+              and ready even when the network isn't.
+            </p>
+            <div class="hero-cta">
+              <a class="btn btn-primary btn-lg" href="#download">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.4 12.9c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.7-1.8-3.3-1.8-1.4-.1-2.6.8-3.3.8-.7 0-1.7-.8-2.9-.8-1.5 0-2.9.9-3.6 2.3-1.6 2.7-.4 6.7 1.1 8.9.7 1.1 1.6 2.3 2.8 2.2 1.1 0 1.6-.7 3-.7s1.8.7 3 .7 2-1.1 2.7-2.2c.9-1.2 1.2-2.4 1.2-2.4s-2.3-.9-2.3-3.5Zm-2.2-6.5c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.6.6-1 1.6-.9 2.6 1 .1 1.9-.5 2.5-1.2Z"/></svg>
+                Download for macOS
+              </a>
+              <a class="btn btn-outline btn-lg" href="#rich">See it in action</a>
+            </div>
+            <p class="hero-note">Free · macOS, Windows, Linux and the browser · No phone number required</p>
+          </div>
+
+          <div class="hero-visual reveal" aria-hidden="true">
+            <div class="app-window">
+              <div class="app-chrome">
+                <span class="dot red"></span><span class="dot amber"></span><span class="dot green"></span>
+                <div class="app-title">
+                  <img src="sakura-tree.svg" alt="" />
+                  Bloom
+                </div>
+              </div>
+              <div class="app-body">
+                <aside class="app-rail">
+                  <div class="rail-item active"><span class="avatar pink">A</span><div><b>Aiko Tanaka</b><i>typing…</i></div></div>
+                  <div class="rail-item"><span class="avatar blue">M</span><div><b>Mika</b><i>See you at seven 🌸</i></div></div>
+                  <div class="rail-item"><span class="avatar green">P</span><div><b>Product</b><i>Ravi: nice work</i></div></div>
+                  <div class="rail-item"><span class="avatar amber">B</span><div><b>Bloom Bot</b><i>/poll created</i></div></div>
+                </aside>
+                <div class="app-chat">
+                  <div class="bubble in">landed! sending the voice note now</div>
+                  <div class="bubble out voice">
+                    <span class="play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg></span>
+                    <span class="wave"><i style="--h:40%"></i><i style="--h:75%"></i><i style="--h:55%"></i><i style="--h:90%"></i><i style="--h:60%"></i><i style="--h:80%"></i><i style="--h:45%"></i><i style="--h:70%"></i><i style="--h:35%"></i><i style="--h:65%"></i><i style="--h:50%"></i><i style="--h:78%"></i><i style="--h:42%"></i><i style="--h:58%"></i></span>
+                    <span class="dur">0:14</span>
+                  </div>
+                  <div class="bubble out sticker">🌸</div>
+                  <div class="bubble out poll">
+                    <b>Weekend trip?</b>
+                    <span class="opt" style="--w:68%">Kyoto · 9</span>
+                    <span class="opt" style="--w:42%">Osaka · 6</span>
+                    <span class="poll-meta">2 votes left · you voted</span>
+                  </div>
+                  <div class="reaction"><span>❤️</span><span>🔥</span></div>
+                  <div class="typing"><i></i><i></i><i></i></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="shell marquee reveal">
+          <span>Realtime WebSocket sync</span><span>·</span>
+          <span>Voice messages</span><span>·</span>
+          <span>Live polls</span><span>·</span>
+          <span>Chat folders</span><span>·</span>
+          <span>Slash-command bots</span><span>·</span>
+          <span>Offline outbox</span>
+        </div>
+      </section>
+
+      <section class="section" id="features">
+        <div class="shell">
+          <div class="section-head reveal">
+            <span class="eyebrow">Everything in one place</span>
+            <h2>Built for conversations that don't skip a beat.</h2>
+            <p>Every surface of Bloom is realtime by default — one typed protocol between your devices, the gateway and everything listening.</p>
+          </div>
+
+          <div class="feature-grid">
+            <article class="card reveal">
+              <span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /><circle cx="12" cy="15.5" r="1.4" /></svg></span>
+              <h3>End-to-end encrypted</h3>
+              <p>Message content is sealed in transit and at rest. Attachments download only for the owner and the conversation's participants.</p>
+            </article>
+            <article class="card reveal">
+              <span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" /></svg></span>
+              <h3>Realtime by design</h3>
+              <p>A protobuf WebSocket gateway fans every message out over pub/sub, with presence, typing and read receipts that land as you type.</p>
+            </article>
+            <article class="card reveal">
+              <span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0" /><path d="M12 18v3" /></svg></span>
+              <h3>Voice notes</h3>
+              <p>Press and hold to record, send, and play back with an amplitude waveform that tracks the clip's real length.</p>
+            </article>
+            <article class="card reveal">
+              <span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg></span>
+              <h3>Live polls</h3>
+              <p>Ask up to ten options, go anonymous, change your vote. Results update for everyone the instant a ballot drops.</p>
+            </article>
+            <article class="card reveal">
+              <span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.2-2.9 7.4-7 9-4.1-1.6-7-4.8-7-9V6l7-3Z" /></svg></span>
+              <h3>Private by default</h3>
+              <p>Email OTP sign-in, per-device sessions you can revoke, and an audit trail behind every security-relevant change.</p>
+            </article>
+            <article class="card reveal">
+              <span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" /></svg></span>
+              <h3>Chat folders</h3>
+              <p>Sort your chats into named folders that filter by unread or by hand-picked conversations — synced across every device.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section rich" id="rich">
+        <div class="shell">
+          <div class="section-head reveal">
+            <span class="eyebrow">More than text</span>
+            <h2>Say it however it comes out.</h2>
+            <p>One message model, every kind: voice, media, stickers, location, contacts, GIFs and interactive polls.</p>
+          </div>
+
+          <div class="rich-grid">
+            <article class="rich-card tall reveal">
+              <div class="rich-demo voice-demo">
+                <span class="play lg"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg></span>
+                <span class="wave big"><i style="--h:30%"></i><i style="--h:70%"></i><i style="--h:50%"></i><i style="--h:95%"></i><i style="--h:60%"></i><i style="--h:85%"></i><i style="--h:40%"></i><i style="--h:75%"></i><i style="--h:45%"></i><i style="--h:65%"></i><i style="--h:35%"></i><i style="--h:80%"></i><i style="--h:55%"></i><i style="--h:70%"></i><i style="--h:30%"></i><i style="--h:60%"></i></span>
+                <span class="dur">0:23</span>
+              </div>
+              <h3>Voice, waveform and all</h3>
+              <p>Recorded with the browser's own MediaRecorder, decoded once and cached, so scrubbing stays instant.</p>
+            </article>
+
+            <article class="rich-card reveal">
+              <div class="rich-demo poll-demo">
+                <div class="poll"><b>Where next?</b><span class="opt" style="--w:74%">Tokyo · 12</span><span class="opt" style="--w:52%">Sapporo · 8</span><span class="poll-meta">Anonymous · 20 votes</span></div>
+              </div>
+              <h3>Interactive polls</h3>
+              <p>Per-observer results, creator-only close and change-your-vote built in.</p>
+            </article>
+
+            <article class="rich-card reveal">
+              <div class="rich-demo sticker-demo">
+                <span class="sticker-chip">🌸</span><span class="sticker-chip">🎧</span><span class="sticker-chip">🚀</span><span class="sticker-chip">🍡</span><span class="sticker-chip">✨</span>
+              </div>
+              <h3>Stickers, emoji & GIFs</h3>
+              <p>A bundled sticker pack, a full emoji picker and a GIF tab that loads thumbnails only as they scroll into view.</p>
+            </article>
+
+            <article class="rich-card reveal">
+              <div class="rich-demo map-demo">
+                <span class="pin"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z"/></svg></span>
+                <span class="card-line"></span><span class="card-line short"></span>
+              </div>
+              <h3>Location & contacts</h3>
+              <p>Share where you are with Open-in-Maps, or hand someone a Bloom contact in a tap.</p>
+            </article>
+
+            <article class="rich-card wide reveal">
+              <div class="rich-demo bot-demo">
+                <span class="bot-avatar">🤖</span>
+                <div class="bot-bubble"><code>/poll "Lunch?" "Ramen" "Soba"</code><span class="bot-reply">Poll created · 2 options 🌸</span></div>
+              </div>
+              <h3>Bots with slash commands</h3>
+              <p>Type <code>/command</code> and Bloom dispatches to the owning bot off a bounded worker pool, never on your send path. Bots answer with inline keyboards that post straight back.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section security" id="security">
+        <div class="shell security-grid">
+          <div class="security-copy reveal">
+            <span class="eyebrow">Privacy you can inspect</span>
+            <h2>Your conversations stay yours.</h2>
+            <p class="lede">No instance-admin with a master key, no silent data taps. Just a small, auditable surface and a session you control.</p>
+            <ul class="check-list">
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg> Email one-time codes — no passwords stored, no phone number needed.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg> JWT access and refresh tokens, with per-device sessions you can revoke.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg> Attachments gated to owners and participants — never a public bucket.</li>
+              <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg> Every security-relevant mutation written to a typed audit log.</li>
+            </ul>
+          </div>
+          <div class="security-visual reveal" aria-hidden="true">
+            <div class="shield">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.9-3.4 8.6-8 10-4.6-1.4-8-5.1-8-10V6l8-3Z" /></svg>
+            </div>
+            <div class="chip-float one">🔒 E2E</div>
+            <div class="chip-float two">TPSL</div>
+            <div class="chip-float three">audit</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section download" id="download">
+        <div class="shell">
+          <div class="download-panel reveal">
+            <div class="download-copy">
+              <span class="eyebrow">Get started</span>
+              <h2>Pick up Bloom wherever you are.</h2>
+              <p>Grab the native desktop app for the smoothest ride, or open the web app in any modern browser. Same account, same conversations, instantly in sync.</p>
+            </div>
+            <div class="download-options">
+              <a class="platform primary" href="https://github.com/Dapolet/Messenger/releases/latest">
+                <span class="plat-icon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.4 12.9c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.7-1.8-3.3-1.8-1.4-.1-2.6.8-3.3.8-.7 0-1.7-.8-2.9-.8-1.5 0-2.9.9-3.6 2.3-1.6 2.7-.4 6.7 1.1 8.9.7 1.1 1.6 2.3 2.8 2.2 1.1 0 1.6-.7 3-.7s1.8.7 3 .7 2-1.1 2.7-2.2c.9-1.2 1.2-2.4 1.2-2.4s-2.3-.9-2.3-3.5Zm-2.2-6.5c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.6.6-1 1.6-.9 2.6 1 .1 1.9-.5 2.5-1.2Z"/></svg></span>
+                <span class="plat-text"><b>Download for macOS</b><i>.dmg · Universal · Apple silicon & Intel</i></span>
+                <span class="plat-arrow">↓</span>
+              </a>
+              <a class="platform" href="https://github.com/Dapolet/Messenger/releases/latest">
+                <span class="plat-icon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.5v7H3v-6ZM11.5 4.3 21 3v8.7h-9.5V4.3ZM3 12.8h7.5v7L3 18.8v-6ZM11.5 12.8H21V21l-9.5-1.3v-6.9Z"/></svg></span>
+                <span class="plat-text"><b>Windows & Linux</b><i>Installer & AppImage on GitHub Releases</i></span>
+                <span class="plat-arrow">↗</span>
+              </a>
+              <a class="platform" href="#">
+                <span class="plat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.5 2.4 3.8 5.5 3.8 9S14.5 18.6 12 21c-2.5-2.4-3.8-5.5-3.8-9S9.5 5.4 12 3Z" /></svg></span>
+                <span class="plat-text"><b>Open web app</b><i>No install · works in Chrome, Safari, Firefox</i></span>
+                <span class="plat-arrow">→</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section faq" id="faq">
+        <div class="shell">
+          <div class="section-head reveal">
+            <span class="eyebrow">Good to know</span>
+            <h2>Questions, answered.</h2>
+          </div>
+          <div class="faq-list reveal">
+            <details>
+              <summary>Is Bloom really end-to-end encrypted?<span class="plus"></span></summary>
+              <p>Message content is encrypted in transit and at rest, and attachments are served only to the owner and the participants of the conversation they belong to. Downloads are authenticated on demand, never exposed through a public bucket.</p>
+            </details>
+            <details>
+              <summary>Do I need a phone number to sign up?<span class="plus"></span></summary>
+              <p>No. Bloom signs you in with a one-time code sent to your email. There are no passwords to store, and every device gets its own revocable session.</p>
+            </details>
+            <details>
+              <summary>What happens when I lose connection?<span class="plus"></span></summary>
+              <p>An IndexedDB-backed outbox holds your pending messages — every kind, not just text — and replays them the moment the connection returns. On the way back you get sync-gap detection so nothing is silently missed.</p>
+            </details>
+            <details>
+              <summary>Can I organise a busy inbox?<span class="plus"></span></summary>
+              <p>Yes. Chat folders filter your list by unread or by hand-picked conversations, reorder into tabs, and sync to your other devices automatically.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-final">
+        <div class="shell cta-final-inner reveal">
+          <img src="sakura-tree.svg" alt="" aria-hidden="true" />
+          <h2>Start a conversation that keeps up.</h2>
+          <p>Bloom is free to download. Sign in with an email one-time code and you're there.</p>
+          <a class="btn btn-primary btn-lg" href="#download">Download Bloom</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="shell footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="#top"><img src="sakura-tree.svg" alt="" aria-hidden="true" /><span>Bloom</span></a>
+          <p>A realtime, end-to-end messenger for desktop and web.</p>
+        </div>
+        <div class="footer-col">
+          <b>Product</b>
+          <a href="#features">Features</a>
+          <a href="#rich">Messages</a>
+          <a href="#security">Security</a>
+          <a href="#download">Download</a>
+        </div>
+        <div class="footer-col">
+          <b>Releases</b>
+          <a href="https://github.com/Dapolet/Messenger/releases/latest">GitHub Releases</a>
+          <a href="https://github.com/Dapolet/Messenger">Source</a>
+        </div>
+        <div class="footer-col">
+          <b>Support</b>
+          <a href="#faq">FAQ</a>
+          <a href="https://github.com/Dapolet/Messenger/issues">Report an issue</a>
+        </div>
+      </div>
+      <div class="shell footer-bottom">
+        <span>© <span id="year">2026</span> Bloom</span>
+        <span>Made with 🌸</span>
+      </div>
+    </footer>
+
+    <script>
+      (function () {
+        var header = document.getElementById("site-header");
+        var toggle = document.getElementById("nav-toggle");
+        var mobile = document.getElementById("mobile-nav");
+        var year = document.getElementById("year");
+
+        if (year) year.textContent = String(new Date().getFullYear());
+
+        var onScroll = function () {
+          header.classList.toggle("scrolled", window.scrollY > 12);
+        };
+        onScroll();
+        window.addEventListener("scroll", onScroll, { passive: true });
+
+        if (toggle && mobile) {
+          toggle.addEventListener("click", function () {
+            var open = header.classList.toggle("menu-open");
+            toggle.setAttribute("aria-expanded", open ? "true" : "false");
+          });
+          mobile.addEventListener("click", function (e) {
+            if (e.target.tagName === "A") {
+              header.classList.remove("menu-open");
+              toggle.setAttribute("aria-expanded", "false");
+            }
+          });
+        }
+
+        var io = new IntersectionObserver(
+          function (entries) {
+            entries.forEach(function (entry) {
+              if (entry.isIntersecting) {
+                entry.target.classList.add("in");
+                io.unobserve(entry.target);
+              }
+            });
+          },
+          { rootMargin: "0px 0px -8% 0px", threshold: 0.08 }
+        );
+        document.querySelectorAll(".reveal").forEach(function (el) {
+          io.observe(el);
+        });
+      })();
+    </script>
+  </body>
+</html>
