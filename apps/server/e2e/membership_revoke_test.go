@@ -270,7 +270,9 @@ func TestRemovedMemberCannotPublish(t *testing.T) {
 	// through the closed connection is expected to fail and is not the assertion.
 	if info := f.bobWS.isClosedOrClosing(); !info {
 		t.Log("socket still open; sending to prove the per-request check refuses it")
-		sendText(f.bobWS, "after-revocation", f.chatID, "still here?")
+		if err := trySendTextID(f.bobWS, "after-revocation", f.chatID, uuid.NewString(), "still here?"); err != nil {
+			t.Logf("best-effort send raced the close: %v", err)
+		}
 	}
 
 	// Nothing may be acked, and no error envelope may be read off a socket the

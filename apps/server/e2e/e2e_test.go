@@ -40,6 +40,23 @@ func sendTextID(c *wsClient, reqID, chatID, clientID, text string) {
 	})
 }
 
+// trySendTextID is sendTextID's tolerant twin: it returns the write error
+// instead of failing the test. Revocation tests send through a socket the
+// server may be closing at that exact instant, where the failure is the point.
+func trySendTextID(c *wsClient, reqID, chatID, clientID, text string) error {
+	msg := &rpc.SendMessage{
+		ConversationId:  chatID,
+		ClientMessageId: clientID,
+		Content:         textContent(text),
+	}
+	return c.trySend(&rpc.ClientEnvelope{
+		RequestId: reqID,
+		Msg: &rpc.ClientEnvelope_SendMessage{
+			SendMessage: msg,
+		},
+	})
+}
+
 func TestFullMessagingJourney(t *testing.T) {
 	s := start(t)
 

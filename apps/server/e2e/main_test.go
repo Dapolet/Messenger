@@ -604,15 +604,23 @@ func (c *wsClient) awaitHello(timeout time.Duration) {
 
 func (c *wsClient) send(env *rpc.ClientEnvelope) {
 	c.t.Helper()
+	if err := c.trySend(env); err != nil {
+		c.t.Fatalf("ws write: %v", err)
+	}
+}
+
+// trySend marshals and writes a client envelope without failing the test.
+// TestRemovedMemberCannotPublish must write through a socket the server is
+// actively closing, where a write failure is the expected outcome rather than a
+// defect, so it uses this to keep the race from becoming a crash.
+func (c *wsClient) trySend(env *rpc.ClientEnvelope) error {
 	b, err := proto.Marshal(env)
 	if err != nil {
-		c.t.Fatalf("marshal client envelope: %v", err)
+		return err
 	}
 	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := c.conn.Write(wctx, websocket.MessageBinary, b); err != nil {
-		c.t.Fatalf("ws write: %v", err)
-	}
+	return c.conn.Write(wctx, websocket.MessageBinary, b)
 }
 
 // receive returns the next envelope matching subkind, skipping any others.
